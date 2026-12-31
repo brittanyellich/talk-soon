@@ -431,7 +431,7 @@ async function writePage() {
         el("a", { href: "#/about/privacy" }, "Who can read my letters?")),
       text,
       date.node, how.node, error,
-      el("div", { class: "actions" }, el("button", {}, "Seal letter"))),
+      el("div", { class: "actions" }, el("button", { class: "seal" }, "Seal letter"))),
   ];
 }
 
