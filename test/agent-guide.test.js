@@ -39,7 +39,7 @@ async function start(t, guide) {
   const mcp = (query, headers) => fetch(`${base}/mcp${query}`, {
     method: "POST", headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
-  return { get, mcp, token: reminders.addAgent(robin, "Helper").token };
+  return { base, reminders, get, mcp, token: reminders.addAgent(robin, "Helper").token };
 }
 
 test("before the online sign-in exists, nothing says an agent can connect", async (t) => {
@@ -52,16 +52,33 @@ test("before the online sign-in exists, nothing says an agent can connect", asyn
     assert.equal((await s.get(path)).status, 404, path);
   const settings = JSON.parse((await s.get("/api/settings", { authorization: `Pretend ${robin}` })).text);
   assert.equal("agentPage" in settings, false);
-  assert.equal((await s.mcp("", {})).headers.get("www-authenticate"), "Bearer");
 });
 
-test("a connected agent gets every rule, before and after the online sign-in exists", async (t) => {
-  for (const guide of [createAgentGuide(), createAgentGuide({ connection })]) {
-    const s = await start(t, guide);
-    const { result } = await (await s.mcp("?codemode=false", { authorization: `Bearer ${s.token}` })).json();
-    for (const rule of RULES) assert.ok(result.instructions.includes(rule), rule);
-    assert.match(result.instructions, /never re-post a write/);
+test("before the online sign-in exists, the server refuses agents, even with a token that works later", async (t) => {
+  const missing = { error: "NotFound", message: "Not found." };
+  const s = await start(t);
+  for (const headers of [{}, { authorization: `Bearer ${s.token}` }]) {
+    const res = await s.mcp("", headers);
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("www-authenticate"), null);
+    assert.deepEqual(await res.json(), missing);
   }
+  const person = { authorization: `Pretend ${robin}`, "content-type": "application/json" };
+  for (const [method, body] of [["GET"], ["POST", { name: "Helper" }], ["DELETE", { id: "1" }]]) {
+    const res = await fetch(`${s.base}/api/agents`, { method, headers: person, body: body && JSON.stringify(body) });
+    assert.equal(res.status, 404, method);
+  }
+  assert.equal(s.reminders.agents(robin).length, 1);
+  // They can't disconnect it one by one, but deleting the account still removes it.
+  assert.equal((await fetch(`${s.base}/api/me`, { method: "DELETE", headers: person, body: "{}" })).status, 200);
+  assert.equal(s.reminders.agents(robin).length, 0);
+});
+
+test("a connected agent gets every rule", async (t) => {
+  const s = await start(t, createAgentGuide({ connection }));
+  const { result } = await (await s.mcp("?codemode=false", { authorization: `Bearer ${s.token}` })).json();
+  for (const rule of RULES) assert.ok(result.instructions.includes(rule), rule);
+  assert.match(result.instructions, /never re-post a write/);
 });
 
 test("once it exists, llms.txt, the page and the sign-in details agree", async (t) => {

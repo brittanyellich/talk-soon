@@ -138,7 +138,7 @@ Letter text does pass through our server here. It's never saved, logged, counted
 
 **What agents are told** comes from one file, `src/agent-guide.js`. It writes the instructions sent when an agent connects, `/llms.txt`, the page people can share at `/agents`, the sign-in details, and the reply to an agent that isn't signed in. The wording and format come from agent-app-kit, copied into `src/vendor`.
 
-Until agents can connect online, the app doesn't mention them, `/agents` and the sign-in details don't exist, and `/llms.txt` describes only the website. The kit's code won't start without real session lengths.
+Until agents can connect online, the server refuses them: `/mcp` and `/api/agents` answer as if they don't exist, even with a token made earlier. The app doesn't mention agents, `/agents` and the sign-in details don't exist, and `/llms.txt` describes only the website. The kit's code won't start without real session lengths.
 
 **What's pretend:** connecting gives the person a token to paste. The real version needs its own sign-in and consent page for agents, and a separate permission from the person's account host, stored so that our database alone can't use it. The app's wording describes that real version. None of it is built.
 

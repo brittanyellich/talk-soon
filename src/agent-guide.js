@@ -2,10 +2,10 @@
 // instructions, /llms.txt, the page people can share, and the sign-in details.
 //
 // `connection` holds the facts about the online sign-in. Until that exists it's
-// null, and nothing here says an agent can connect.
+// null: nothing here says an agent can connect, and the server refuses them.
 import { AGENT_ACCESS, AGENT_PRIVACY } from "./shared/agent-words.js";
 import {
-  REREAD_RULE, assertConfigured, esc, forAgentsBlock, llmsTxt, mcpUrl, metadataPaths,
+  assertConfigured, esc, forAgentsBlock, llmsTxt, mcpUrl, metadataPaths,
   protectedResourceMetadata, serverInstructions, unauthorized,
 } from "./vendor/for-agents.js";
 
@@ -91,18 +91,7 @@ const page = (config, { brand, preview }) => `<!doctype html>
 `;
 
 export function createAgentGuide({ connection = null, preview = false } = {}) {
-  if (!connection)
-    return {
-      online: false,
-      instructions: [PURPOSE, `First call: \`${FIRST_CALL.tool}\`: it ${FIRST_CALL.why}.`, REREAD_RULE, ...RULES].join("\n"),
-      llms: NOT_ONLINE,
-      metadata: new Map(),
-      refuse: () => ({
-        status: 401,
-        headers: { "content-type": "application/json", "cache-control": "no-store", "www-authenticate": "Bearer" },
-        body: JSON.stringify({ error: "Unauthorized", message: "This agent isn't connected. Connect it again in Talk Soon." }),
-      }),
-    };
+  if (!connection) return { online: false, llms: NOT_ONLINE, metadata: new Map() };
   const config = assertConfigured({
     name: "Talk Soon",
     purpose: PURPOSE,
