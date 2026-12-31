@@ -29,6 +29,11 @@ export const STEPS = [
    CREATE TABLE IF NOT EXISTS totals (
      week TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL,
      PRIMARY KEY (week, name)) STRICT;`,
+  `-- Who's signed in, as a hash of their cookie.
+   CREATE TABLE sessions (id TEXT PRIMARY KEY, did TEXT NOT NULL, ends INTEGER NOT NULL) STRICT;
+   CREATE INDEX sessions_did ON sessions (did);
+   -- Sign-in tokens that were used, until they would have ended anyway.
+   CREATE TABLE used_tokens (id TEXT PRIMARY KEY, ends INTEGER NOT NULL) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

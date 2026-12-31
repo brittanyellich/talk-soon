@@ -1,0 +1,39 @@
+// Talk Soon with real sign-in. For now it only runs on this computer, and
+// reminders still go to a pretend outbox. Settings come from the environment.
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { readAdmins } from "./admins.js";
+import { createIdentity } from "./identity.js";
+import { openDatabase } from "./node-database.js";
+import { createRealSignIn } from "./real-sign-in.js";
+import { createReminders } from "./reminders.js";
+import { createFakeSenders } from "./senders.js";
+import { startApp } from "./server.js";
+import { createSessions } from "./sessions.js";
+import { SERVICE } from "./shared/permissions.js";
+
+const { ORIGIN: origin = "http://127.0.0.1:4362", PLC_URL: plcUrl, LOCAL_HANDLES: localHandles } = process.env;
+const DATA = process.env.DATA_DIR ?? fileURLToPath(new URL("../data/real", import.meta.url));
+// Only these people can sign in.
+const invited = readAdmins(process.env.INVITED);
+mkdirSync(DATA, { recursive: true, mode: 0o700 });
+
+const now = Date.now;
+const db = openDatabase(`${DATA}/reminders.db`);
+const senders = createFakeSenders({
+  file: `${DATA}/outbox.json`, people: [...invited].map((did) => ({ did, dms: "all" })), now });
+const reminders = createReminders({ db, now, senders, appUrl: origin });
+const identity = createIdentity({ plcUrl, localHandles });
+await startApp({
+  reminders,
+  signIn: createRealSignIn({
+    origin, service: SERVICE, identity, invited, plcUrl,
+    sessions: createSessions({ db, now, service: SERVICE, identity }),
+    connect: process.env.CONNECT,
+  }),
+  admins: readAdmins(process.env.ADMIN_DIDS),
+  clock: { now },
+  port: Number(new URL(origin).port),
+});
+setInterval(() => reminders.tick().catch((error) => console.error(`tick failed: ${error.name}`)), 30_000);
+console.log(`Talk Soon is running at ${origin}. ${invited.size} people can sign in.`);
