@@ -12,10 +12,10 @@ You need Node 24 or later. There's nothing to install.
 npm start
 ```
 
-Open http://localhost:4310. **Test controls** at the bottom of the page let you:
+Open http://localhost:4310. You start signed out, on the home page. **Test controls** at the bottom of the page let you:
 
 - jump to a letter's opening day
-- switch between made-up people
+- switch between made-up people, or sign out
 - turn the reminder server off and on
 - read the pretend DMs and emails
 
@@ -42,6 +42,6 @@ The page people can share about agents stays hidden until agents can connect onl
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.
 
-The logo is drawn from [Leckerli One](licenses/leckerli-one-OFL.txt), under the SIL Open Font License.
+The logo and Ernest's signature are drawn from [Leckerli One](licenses/leckerli-one-OFL.txt), under the SIL Open Font License.
 
 See [the design](docs/design.md) for the reasons and what's left before going online.

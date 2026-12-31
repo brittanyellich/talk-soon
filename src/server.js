@@ -25,6 +25,8 @@ const FILES = new Map([
   ["/", "public/index.html"],
   ["/style.css", "public/style.css"],
   ["/start.js", "public/start.js"],
+  ["/home.css", "public/home.css"],
+  ["/home.js", "public/home.js"],
   ["/app.js", "public/app.js"],
   ["/agents.js", "public/agents.js"],
   ...["names", "dates", "letters", "agent-words"].map((n) => [

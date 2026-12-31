@@ -18,6 +18,8 @@ To prove who is calling, the browser would send the reminder server a short-live
 
 Colors are CSS variables in `public/style.css`, each with a light and a dark value. `public/start.js` runs before the page is drawn and applies someone's own choice of light or dark, kept only in their browser. Shared pieces are `.mail` (the airmail banner), `.art` (a picture from `post.webp`), `.mark` (the postmark), `.label` and `.link`.
 
+People who aren't signed in see the home page at `/`. Its words are in `public/index.html`, so search engines and link previews can read them without running the app. `public/start.js` hides it before drawing if someone is signed in or asked for another page. Only About and confirming an email work signed out. Any other address shows the sign-in page without changing the address, so signing in leads to the page they wanted. A stamp picked on the home page travels the same way, as `#/write/5y`.
+
 ## Records
 
 The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. Nothing is published under it and its DNS isn't set up. `src/shared/lexicons.js` builds these from it.

@@ -6,6 +6,7 @@ import { ADMIN, PEOPLE } from "../src/people.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
+import { PRESETS } from "../src/shared/dates.js";
 
 async function start(t, admins = new Set([ADMIN])) {
   const senders = createFakeSenders({ people: PEOPLE, now: Date.now });
@@ -189,4 +190,17 @@ test("the look chosen in Settings is applied before the page is drawn", async (t
   assert.ok(html.indexOf('<script src="/start.js"></script>') < html.indexOf("</head>"));
   for (const path of ["/start.js", "/ernest-wave.webp", "/ernest-smile.webp"])
     assert.equal((await fetch(base + path)).status, 200, path);
+});
+
+test("the home page can be read without running the app", async (t) => {
+  const { base } = await start(t);
+  const html = await (await fetch(base)).text();
+  const home = html.slice(html.indexOf('<main id="home"'), html.indexOf('<main id="main"'));
+  for (const words of ["Write to your future self", "How soon is soon?", "Who can read my letters?", "Talk Soon never receives them"])
+    assert.ok(home.includes(words), words);
+  assert.ok(html.includes("Dear friend,"));
+  // Every stamp and "pick your own date" leads to a choice the write page has.
+  const stamps = [...home.matchAll(/#\/write\/(\w+)/g)].map(([, id]) => id);
+  assert.deepEqual(stamps, [...PRESETS.map((p) => p.id), "custom"]);
+  for (const path of ["/home.css", "/home.js"]) assert.equal((await fetch(base + path)).status, 200, path);
 });

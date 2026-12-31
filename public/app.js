@@ -65,6 +65,12 @@ async function request(url, method, token, input) {
   return value;
 }
 const api = (method, path, input) => request(path, method, me, input);
+const signOut = () => {
+  me = letters = null;
+  pastDraft = "";
+  sessionStorage.removeItem("person");
+  draft = { text: "", choice: "1y", custom: "" };
+};
 const signIn = (did) => {
   me = did;
   pastDraft = "";
@@ -441,7 +447,34 @@ function reminderChoices(settings) {
   };
 }
 
-async function writePage() {
+function signInPage() {
+  const person = el("select", { id: "who" }, test.people.map((p) => el("option", { value: p.did }, `${p.name} (${p.note})`)));
+  const error = errorLine();
+  return [
+    el("h1", {}, "Sign in"),
+    el("p", {}, "Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces."),
+    el("form", { onsubmit: act(error, async () => {
+      signIn(person.value);
+      $("person").value = me;
+      // The address never changed, so this is the page they asked for.
+      await render();
+      main.focus();
+      scrollTo(0, 0);
+    }) },
+      el("label", { for: "who" }, "Made-up person"), person,
+      el("p", { class: "soft" }, "The prototype doesn't use real accounts. The real version will ask for your handle."),
+      error,
+      el("div", { class: "actions" }, el("button", {}, "Sign in"))),
+  ];
+}
+
+async function writePage(choice) {
+  // A stamp picked on the home page. It's in the address so it lasts through
+  // signing in, then taken out so it can't undo a later choice.
+  if (choice === "custom" || PRESETS.some((p) => p.id === choice)) {
+    draft.choice = choice;
+    history.replaceState(null, "", "#/write");
+  }
   // Finds out now, not after writing, if Spaces won't work.
   const already = await letters.list();
   const settings = await api("GET", "/api/settings");
@@ -784,7 +817,7 @@ function confirmPage(token) {
       await request("/api/confirm", "POST", null, { token });
       // We don't keep dates until there's an address to use. Add them now. If
       // this fails, or the link was for another account, the next visit does it.
-      await letters.list().then(matchReminders).catch(() => {});
+      if (me) await letters.list().then(matchReminders).catch(() => {});
       go("#/reminders", "Email confirmed.");
     }) }, "Confirm email"),
     error,
@@ -845,22 +878,24 @@ async function render() {
   $("notice").classList.toggle("receipt", nextNote.startsWith("Sealed."));
   nextNote = "";
   const [, page = "", value] = location.hash.split("/");
-  markPage(page);
+  // Signed out: the home page, or signing in on the way to anything private.
+  const home = !me && !page;
+  const signInFirst = !me && page && !["about", "ernest", "confirm"].includes(page);
   let nodes;
   try {
     // Letters come from the person's own account, so they still open when our
     // server is down.
-    const mySettings = await api("GET", "/api/settings").catch(() => null);
+    const mySettings = me && await api("GET", "/api/settings").catch(() => null);
     isAdmin = !!mySettings?.admin;
     agentPage = !!mySettings?.agentPage;
     $("admin-link").hidden = !isAdmin;
-    nodes = await ({
+    nodes = home ? [] : signInFirst ? signInPage() : await ({
       past: pastPage,
       add: addPage,
       about: aboutPage,
       agents: agentsPage,
       ernest: aboutPage, // The page's old address.
-      write: writePage,
+      write: () => writePage(value),
       letter: () => letterPage(value),
       settings: remindersPage,
       reminders: remindersPage,
@@ -875,7 +910,10 @@ async function render() {
       el("button", { type: "button", onclick: render }, "Try again"),
     ];
   }
-  if (mine === turn) show(nodes);
+  if (mine !== turn) return;
+  document.documentElement.classList.toggle("in-app", !home);
+  markPage(home ? "home" : page);
+  show(nodes);
 }
 
 // Everything below is for trying the prototype, not part of the app.
@@ -896,15 +934,17 @@ function setTest(state) {
   $("controls").replaceChildren(
     el("label", { for: "person" }, "Signed in as"),
     el("select", { id: "person", onchange: (e) => {
-      signIn(e.target.value);
+      if (e.target.value) signIn(e.target.value);
+      else signOut();
       go("#/");
-    } }, state.people.map((p) =>
+    } }, el("option", { value: "", selected: !me }, "Signed out"), state.people.map((p) =>
       el("option", { value: p.did, selected: p.did === me }, `${p.name} (${p.note})`))),
     el("p", {}, el("br"), "Pretend time: ", el("strong", { id: "clock" },
       new Date(state.now).toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" })),
       state.changed ? "" : " (real time)"),
     el("div", { class: "actions" },
       button("Next letter's day", "/test/clock", async () => {
+        if (!me) throw new Error("Sign in first.");
         const waiting = (await letters.list()).map(nudgeAt).filter((at) => at > now());
         if (!waiting.length) throw new Error("No sealed letters are waiting.");
         return { now: Math.min(...waiting) };
@@ -943,11 +983,12 @@ addEventListener("beforeunload", (event) => {
 addEventListener("hashchange", async () => {
   await render();
   if (location.hash === "#/about/privacy") return $("privacy")?.focus();
-  main.focus();
+  (main.checkVisibility() ? main : $("home")).focus();
   scrollTo(0, 0);
 });
 
 test = await request("/test/state", "GET");
-signIn(test.people.some((p) => p.did === me) ? me : test.people[0].did);
+if (test.people.some((p) => p.did === me)) signIn(me);
+else signOut();
 setTest(test);
 await render();
