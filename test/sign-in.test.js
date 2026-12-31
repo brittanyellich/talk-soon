@@ -121,6 +121,9 @@ test("sessions end by themselves, and only a hash of the cookie is kept", async 
   later(SESSION_LENGTH);
   assert.equal(sessions.who(cookie), undefined);
   assert.equal(sessions.who(undefined), undefined);
+  // Settings says it's deleted by then, even if nobody else signs in.
+  sessions.tidy();
+  assert.deepEqual(db.all("SELECT * FROM sessions"), []);
   const [one, two] = [sessions.open(ROBIN), sessions.open(ROBIN)];
   sessions.close(one);
   assert.equal(sessions.who(one), undefined);

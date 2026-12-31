@@ -844,6 +844,7 @@ async function settingsPage(person) {
       : "Your letter goes straight from your browser to your account. We never receive the words.",
       agentPage && el("a", { href: "#/about/agents" }, "How agents work")),
     el("p", {}, "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
+    session.kept && el("p", {}, session.kept),
     agentPage && el("p", {}, "For each agent you connect, we keep its name and when you connected it."),
     el("p", {}, "We also count letters sealed and reminders sent, as totals that don't say who."),
     el("h3", { id: "download", tabindex: "-1" }, "Your letters"),
