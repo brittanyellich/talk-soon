@@ -10,7 +10,7 @@ const EMAILS = {
   "Your letter is ready": letterReady({ openUrl, unsubscribeUrl, writtenOn: "2021-03-04" }),
   "Your letter is ready, date unknown": letterReady({ openUrl, unsubscribeUrl }),
   "Confirm your email": confirmEmail({ confirmUrl: `${APP}/#/confirm/made-up-Zk3vQ8sWm1xT5yRb7nLc2dHf9gJa4pUe6` }),
-  "Address changed, sent to the old address": addressChanged({ settingsUrl: `${APP}/#/reminders` }),
+  "Address changed, sent to the old address": addressChanged({ settingsUrl: `${APP}/#/settings/reminders` }),
 };
 const VIEWS = [
   ["Computer", 640, {}],
