@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { answer } from "./mcp.js";
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TYPES = {
   ".png": "image/png",
@@ -28,12 +30,20 @@ const FILES = new Map([
   ]),
 ]);
 
+const MAX_BODY = 1_000_000;
 async function body(req) {
-  let text = "";
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    text += chunk;
-    if (text.length > 1_000_000) throw Object.assign(new Error("Too large"), { status: 413 });
+    size += chunk.length;
+    // Read a little past the limit without keeping it, so the answer gets
+    // through. Hang up on anything far bigger.
+    if (size > 10 * MAX_BODY) break;
+    if (size <= MAX_BODY) chunks.push(chunk);
   }
+  if (size > MAX_BODY) throw Object.assign(new Error("Too large"), { status: 413 });
+  // Joined first: a character can be split between two chunks.
+  const text = Buffer.concat(chunks).toString("utf8");
   if (!text) return {};
   try {
     return JSON.parse(text);
@@ -113,7 +123,7 @@ export async function startHost({ host, people, port, origin }) {
   return listen(handler, port);
 }
 
-export async function startApp({ reminders, people, admins, clock, test, port, hostUrl }) {
+export async function startApp({ reminders, people, admins, clock, test, port, hostUrl, callHost, log = console.error }) {
   // Checked on every request. Gives the admin's DID, or nothing.
   const adminOf = (req) => {
     try {
@@ -136,6 +146,12 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     // Says only that a letter was sealed in the browser. Not which one.
     "POST /api/sealed": () => {
       reminders.countSealed("browser");
+      return {};
+    },
+    "GET /api/agents": (did) => ({ agents: reminders.agents(did) }),
+    "POST /api/agents": (did, { name }) => reminders.addAgent(did, name),
+    "DELETE /api/agents": (did, { id }) => {
+      reminders.removeAgent(did, id);
       return {};
     },
     "POST /api/imported": () => {
@@ -206,10 +222,35 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     "POST /test/asleep": ({ asleep }) => test.sleep(!!asleep),
     "POST /test/start-over": () => test.startOver(),
   };
+  // Agents. Each request brings the token its person was given when connecting.
+  const agentOwner = (req) => {
+    const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    return token && reminders.agentOwner(token);
+  };
+  const mcp = async (req, res) => {
+    const refuse = () => reply(res, 401,
+      { error: "Unauthorized", message: "This agent isn't connected. Connect it again in Talk Soon." },
+      { "www-authenticate": "Bearer" });
+    if (req.method !== "POST")
+      return reply(res, 405, { error: "MethodNotAllowed", message: "Use POST." }, { allow: "POST" });
+    if (!agentOwner(req)) return refuse();
+    const message = await body(req);
+    // Again, in case it was disconnected while the message was arriving.
+    const did = agentOwner(req);
+    if (!did) return refuse();
+    const result = await answer(message, {
+      did, reminders, log, now: clock.now(), appUrl: `http://${req.headers.host}`,
+      call: async (_, name, input) => callHost(did, name, input),
+    });
+    if (result) return reply(res, 200, result);
+    res.writeHead(202);
+    res.end();
+  };
   const handler = async (req, res, actual) => {
     guard(req, actual, `http://${req.headers.host}`);
     const path = new URL(req.url, "http://localhost").pathname;
     const route = `${req.method} ${path}`;
+    if (path === "/mcp") return mcp(req, res);
     if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
     if (Object.hasOwn(routes, route)) {
       const did = caller(req, people);

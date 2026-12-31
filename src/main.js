@@ -81,7 +81,7 @@ const test = {
 
 try {
   await startHost({ host, people: PEOPLE, port: HOST_PORT, origin: appUrl });
-  await startApp({ reminders, people: PEOPLE, admins, clock, test, port: PORT, hostUrl });
+  await startApp({ reminders, people: PEOPLE, admins, clock, test, port: PORT, hostUrl, callHost: host.call });
 } catch (error) {
   if (error.code !== "EADDRINUSE") throw error;
   console.error(`Port ${error.port} is in use. Try: PORT=4320 npm start`);

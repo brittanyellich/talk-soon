@@ -22,6 +22,22 @@ export function newKey(now) {
   return out;
 }
 
+// The same id always gives the same key, so a retry finds the first letter.
+// Never sort by these: they say nothing about when a letter was written.
+export async function keyFromId(did, id) {
+  const bytes = new TextEncoder().encode(["talk-soon letter", did, id].join("\n"));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  let value = 0n;
+  for (const byte of digest.subarray(0, 17)) value = (value << 8n) | BigInt(byte);
+  value >>= 6n; // 130 bits, which is 26 characters.
+  let out = "";
+  for (let i = 0; i < 26; i++) {
+    out = TID[Number(value & 31n)] + out;
+    value >>= 5n;
+  }
+  return out;
+}
+
 const dayOf = (time, letter) => localDate(Date.parse(time), letter.timeZone);
 
 // Added by hand after it had already been delivered. If it was still to come
@@ -47,7 +63,7 @@ export class LetterError extends Error {}
 
 // Everything the app does with a person's letters. `call(method, name, input)`
 // makes one request to their account host, signed in as them.
-export function createLetters({ did, call }) {
+export function createLetters({ did, call, mayCreateSpace = true }) {
   let space;
 
   const uri = `at:space/${did}/${SPACE_TYPE}/${SPACE_KEY}`;
@@ -73,7 +89,9 @@ export function createLetters({ did, call }) {
 
   async function ready() {
     if (space) return space;
-    if (!(await find()))
+    if (!(await find())) {
+      if (!mayCreateSpace)
+        throw new LetterError("The person needs to open Talk Soon in their browser and write a letter there first.");
       try {
         await call("POST", "com.atproto.space.createSpace", {
           spaceType: SPACE_TYPE,
@@ -84,6 +102,7 @@ export function createLetters({ did, call }) {
         // Another tab may have made it first.
         if (error.code !== "SpaceAlreadyExists" || !(await find())) throw error;
       }
+    }
     space = uri;
     return space;
   }
@@ -136,11 +155,38 @@ export function createLetters({ did, call }) {
   }
 
   return {
-    async seal({ text, opensOn, timeZone, now }) {
+    // Safe to repeat with the same id.
+    async sealOnce({ id, ...input }) {
+      const key = await keyFromId(did, id);
+      const saved = async () => {
+        try {
+          const envelope = await read(ENVELOPE, key);
+          const { text } = await read(LETTER, key);
+          if (envelope.importedAt || text !== input.text ||
+              envelope.opensOn !== input.opensOn || envelope.timeZone !== input.timeZone)
+            throw new LetterError("That id was already used for a letter with different words or a different date. Nothing was changed.");
+          return { letter: { key, ...envelope }, isNew: false };
+        } catch (error) {
+          if (error.code === "RecordNotFound") return null;
+          throw error;
+        }
+      };
+      const before = await saved();
+      if (before) return before;
+      try {
+        return { letter: await this.seal({ ...input, key }), isNew: true };
+      } catch (error) {
+        // Another try with this id got there first.
+        const other = error.code === "RecordAlreadyExists" && (await saved());
+        if (other) return other;
+        throw error;
+      }
+    },
+
+    async seal({ text, opensOn, timeZone, now, key = newKey(now) }) {
       checkText(text);
       const problem = dateProblem(opensOn, timeZone, now);
       if (problem) throw new LetterError(problem);
-      const key = newKey(now);
       const envelope = {
         writtenAt: new Date(now).toISOString(),
         opensOn,
