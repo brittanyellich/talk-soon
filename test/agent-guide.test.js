@@ -6,6 +6,7 @@ import test from "node:test";
 import { RULES, createAgentGuide } from "../src/agent-guide.js";
 import { TOOLS } from "../src/agent-tools.js";
 import { createFakeHost } from "../src/fake-host.js";
+import { openDatabase } from "../src/node-database.js";
 import { PEOPLE } from "../src/people.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
@@ -26,7 +27,7 @@ async function start(t, guide) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
   const now = () => Date.parse("2026-12-31T20:00:00Z");
   const reminders = createReminders({
-    file: join(dir, "r.db"), now, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
+    db: openDatabase(join(dir, "r.db")), now, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
   const server = await startApp({
     reminders, people: PEOPLE, admins: new Set(), clock: { now }, test: {}, port: 0,
     hostUrl: "http://localhost:1", callHost: createFakeHost({ people: PEOPLE }).call, guide });

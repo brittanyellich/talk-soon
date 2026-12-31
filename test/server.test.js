@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import test from "node:test";
 import { readAdmins } from "../src/admins.js";
+import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
@@ -10,7 +11,7 @@ import { PRESETS } from "../src/shared/dates.js";
 
 async function start(t, admins = new Set([ADMIN])) {
   const senders = createFakeSenders({ people: PEOPLE, now: Date.now });
-  const reminders = createReminders({ now: Date.now, senders, appUrl: "http://localhost:1" });
+  const reminders = createReminders({ db: openDatabase(), now: Date.now, senders, appUrl: "http://localhost:1" });
   const server = await startApp({ reminders, people: PEOPLE, admins, clock: {}, test: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
   const base = `http://localhost:${server.address().port}`;

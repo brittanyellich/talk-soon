@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { openDatabase } from "../src/node-database.js";
 import { PEOPLE } from "../src/people.js";
 import { createReminders, TEST_DELAY } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
@@ -17,7 +18,7 @@ function setup({ file, senders } = {}) {
   const time = { now: Date.parse("2026-12-31T20:00:00Z") };
   const now = () => time.now;
   senders ??= createFakeSenders({ people: PEOPLE, now });
-  const reminders = createReminders({ file, now, senders, appUrl: "http://localhost:1" });
+  const reminders = createReminders({ db: openDatabase(file), now, senders, appUrl: "http://localhost:1" });
   const nudges = () => senders.outbox().filter((m) => !m.key.startsWith("confirm/"));
   const status = (did = robin) => reminders.list(did)[0]?.deliveries.map((d) => d.status);
   return { time, senders, reminders, nudges, status };
@@ -384,7 +385,7 @@ test("a log that breaks doesn't cause a second message", async () => {
   const time = { now: NINE - 1000 };
   const senders = createFakeSenders({ people: PEOPLE, now: () => time.now });
   const reminders = createReminders({
-    now: () => time.now, senders, appUrl: "http://localhost:1",
+    db: openDatabase(), now: () => time.now, senders, appUrl: "http://localhost:1",
     log: () => { throw new Error("disk full"); },
   });
   await reminders.setDm(robin, true);

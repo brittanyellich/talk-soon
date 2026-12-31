@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { readAdmins } from "./admins.js";
 import { createAgentGuide } from "./agent-guide.js";
 import { createFakeHost } from "./fake-host.js";
+import { openDatabase } from "./node-database.js";
 import { ADMIN, PEOPLE } from "./people.js";
 import { createReminders } from "./reminders.js";
 import { createFakeSenders } from "./senders.js";
@@ -44,7 +45,7 @@ const senders = createFakeSenders({
   print: console.log,
 });
 const reminders = createReminders({
-  file: `${DATA}/reminders.db`,
+  db: openDatabase(`${DATA}/reminders.db`),
   now: clock.now,
   senders,
   appUrl,
