@@ -100,15 +100,21 @@ export async function runTool({ name, input, did, call, reminders, now, appUrl }
         throw new ToolError('"id" needs to be a UUID.');
       if (!isDate(opensOn)) throw new ToolError('"opens_on" needs to be a real date, as YYYY-MM-DD.');
       if (!isTimeZone(timeZone)) throw new ToolError('"time_zone" isn\'t a time zone we know.');
-      const { letter, isNew } = await letters.sealOnce({ id: id.toLowerCase(), text, opensOn, timeZone, now });
+      const { letter, isNew } = await reminders.during(did, async (request) => {
+        const sealed = await letters.sealOnce({ id: id.toLowerCase(), text, opensOn, timeZone, now });
+        // Saving takes a moment. A newer "off" or a deletion wins.
+        const undone = ["account", sealed.letter.key].some((what) => request.stopped.has(what));
+        // Also on a retry, in case the first try stopped before this.
+        if (!undone && !isOpened(sealed.letter)) reminders.set(did, sealed.letter.key, { opensOn, timeZone });
+        return sealed;
+      });
       if (isNew) reminders.countSealed("agent");
-      // Also on a retry, in case the first try stopped before this.
-      if (!isOpened(letter)) reminders.set(did, letter.key, { opensOn, timeZone });
+      const waiting = reminders.list(did).some((r) => r.letter === letter.key && !r.done);
       return {
         saved: isNew ? "new" : "already_saved",
         ...outside(letter, now),
-        reminder: reminders.reachable(did)
-          ? "The person will get a reminder on the day."
+        reminder: waiting ? "The person will get a reminder on the day."
+          : reminders.reachable(did) ? "No reminder is set for this letter."
           : "No reminder will be sent. The person can turn reminders on in Talk Soon.",
         link: `${appUrl}/#/letter/${letter.key}`,
       };

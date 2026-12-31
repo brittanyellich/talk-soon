@@ -93,6 +93,19 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 Off unless the person adds an address and confirms it from a link. Opening the link only shows a button, because mail scanners open links. Removing the address deletes it.
 
+There are three emails: a letter is ready, confirm your address, and your address was changed (sent to the old one). They're designed in `src/emails.js` but not connected to sending yet.
+
+- **Pictures travel inside the email** as attachments shown in place. Loading them from our server would tell us when someone opened it, and possibly their IP address. Many mail apps also block pictures from outside. This adds about 70 KB to the letter email and 6 KB to the others.
+- **No tracking.** Each email loads nothing and links only to Talk Soon. The provider's open and click tracking must be off.
+- **No letter text**, and nothing that hints at it. The letter link holds the letter's key, which only works for someone signed in to that account. The confirmation and unsubscribe links are private to one person.
+- **The new address is never shown** in the email to the old one.
+
+Before connecting them:
+
+- The server doesn't store when a letter was written, so the email leaves the date out unless it's given one.
+- The unsubscribe link needs a page that works without signing in. Like confirming, opening it should only show a button.
+- The old address has to be read before a change replaces it.
+
 ## Agents
 
 `POST /mcp` offers four tools: `create_letter`, `list_future_letters`, `list_past_letters` and `get_letter`. There's no tool to delete a letter, change a date or change settings.
@@ -101,7 +114,7 @@ Off unless the person adds an address and confirms it from a link. Opening the l
 - **Sealed letters:** `get_letter` gives the date instead of the words. Opening one early needs `open_early: true`. That's a request to the agent, not a lock. Opening marks the letter as opened, the same as in the app.
 - **Retries:** the agent makes a random ID for each letter, and the record key is worked out from it. Trying again with the same ID finds the first letter. If the words or date differ, nothing changes. A retry after the person has deleted the letter would save it again.
 - **The person's choice:** the tool asks the agent to show the words and date first. We can't check that it did.
-- **Reminders** follow the person's existing settings, including delivery being off.
+- **Reminders** follow the person's existing settings, including delivery being off. If the person turns off or deletes this reminder, or deletes their Talk Soon account, while the letter is being saved, that newer choice wins.
 - An agent can't create the Space, so the person needs to have written a letter in the browser first.
 
 Letter text does pass through our server here. It's never saved, logged, counted or put in an error. Tests seal a marker phrase, make each step fail with that phrase in the error, and look for it everywhere else.

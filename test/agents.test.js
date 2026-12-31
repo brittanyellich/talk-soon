@@ -138,6 +138,48 @@ test("a retry finds the first letter; changed words or date are refused", async 
   assert.equal((await s.letters().list()).length, 1);
 });
 
+test("the reply about a reminder is about that letter", async (t) => {
+  const s = await start(t);
+  const token = await s.connect();
+  await s.reminders.setDm(robin, true);
+  const letter = draft();
+  const { key } = await s.use(token, "create_letter", letter);
+  s.reminders.turn(robin, key, { on: false, opensOn: letter.opens_on, timeZone: zone });
+  const again = await s.use(token, "create_letter", letter);
+  assert.equal(again.saved, "already_saved");
+  assert.equal(again.reminder, "No reminder is set for this letter.");
+  assert.equal(s.reminders.list(robin)[0].done, true);
+});
+
+test("turning off or deleting something while a letter is being saved wins", async (t) => {
+  const s = await start(t);
+  const letter = draft();
+  const key = await keyFromId(robin, letter.id);
+  const changes = {
+    "removed the reminder": () => s.reminders.remove(robin, key),
+    "turned off the reminder": () => s.reminders.turn(robin, key, { on: false, opensOn: letter.opens_on, timeZone: zone }),
+    "deleted the account, then turned DMs back on": async () => {
+      s.reminders.forget(robin);
+      await s.reminders.setDm(robin, true);
+    },
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    s.reminders.forget(robin);
+    await s.reminders.setDm(robin, true);
+    const token = await s.connect();
+    s.callHost = async (did, name, input) => {
+      const result = s.host.call(did, name, input);
+      if (name.endsWith("applyWrites")) await change();
+      return result;
+    };
+    const sealed = await s.use(token, "create_letter", letter);
+    assert.equal(sealed.saved, "new", what);
+    assert.equal(sealed.reminder, "No reminder is set for this letter.", what);
+    assert.deepEqual(s.reminders.list(robin).filter((r) => !r.done), [], what);
+    await s.letters().remove(key);
+  }
+});
+
 test("a lost reply after saving still ends with one letter", async (t) => {
   const s = await start(t);
   const token = await s.connect();
