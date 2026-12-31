@@ -42,10 +42,12 @@
         <a href="#/about">About</a>
         <a href="#/settings">Settings</a>
         <a href="#/admin" id="admin-link" hidden>Admin</a>
+        <a href="#/sign-in" id="sign-in" hidden>Sign in</a>
+        <button id="sign-out" type="button" hidden>Sign out</button>
       </nav>
     </header>
     <p id="notice" role="status"></p>
-    <!-- The home page, for people who aren't signed in. It's written out here so
+    <!-- The home page. It's written out here so
          search engines and link previews can read it. app.js shows or hides it. -->
     <main id="home" tabindex="-1">
       <section class="intro">
@@ -53,7 +55,7 @@
           <h1>Write to your future self</h1>
           <p>Delivered by Ernest, our very dependable snail.</p>
           <a class="button" href="#/write"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 18l1-5L15 1l4 4L7 17zM12 4l4 4" /></svg>Write a letter</a>
-          <p class="hint">Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces.</p>
+          <p class="hint" id="how-to-sign-in">Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces.</p>
           <a class="link" id="who-link" href="#who-can-read">Who can read my letters?</a>
         </div>
         <img src="/ernest.webp" width="1200" height="800" alt="Ernest the snail postmaster carrying a sealed letter" />

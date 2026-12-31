@@ -15,6 +15,7 @@
 .intro .button { display: inline-flex; align-items: center; gap: .75rem; }
 .intro .button svg { width: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .intro .hint { max-width: 26.25rem; margin: .875rem 0; }
+#who-link { display: block; width: fit-content; margin-top: .875rem; }
 
 .welcome { gap: 7%; padding: 1.5625rem 5% 1.5625rem 0; }
 .welcome .art {
