@@ -157,3 +157,5 @@ textarea { line-height: 2rem; background-image: repeating-linear-gradient(transp
   from { opacity: 0; transform: perspective(700px) rotateX(-14deg) translateY(12px); }
   to { opacity: 1; transform: none; }
 }
+.beside { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; }
+.beside a { font-size: 0.92rem; }

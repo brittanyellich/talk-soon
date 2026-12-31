@@ -183,7 +183,7 @@ const aboutPage = () => [
   el("p", {}, "It's a way to hear from the person you were. Your letters are kept in ",
     el("a", { href: "https://atproto.com" }, "your own account"),
     ", not ours, so they stay with you even if this app goes away."),
-  el("h2", {}, "Who can read your letters"),
+  el("h2", { id: "privacy", tabindex: "-1" }, "Who can read your letters"),
   el("p", {}, "Private, but not end-to-end encrypted. Whoever runs your account host could technically read your letters."),
   el("h2", {}, "About Ernest"),
   ernest(),
@@ -411,7 +411,11 @@ async function writePage() {
       await loadTest();
       go("#/", note);
     }) },
-      el("label", { for: "text" }, "Your letter"), text,
+      el("div", { class: "beside" },
+        el("label", { for: "text" }, "Your letter"),
+        // What they've written so far is still here when they come back.
+        el("a", { href: "#/about/privacy" }, "Who can read my letters?")),
+      text,
       date.node, how.node, error,
       el("div", { class: "actions" }, el("button", {}, "Seal letter"))),
   ];
@@ -825,6 +829,7 @@ addEventListener("beforeunload", (event) => {
 });
 addEventListener("hashchange", async () => {
   await render();
+  if (location.hash === "#/about/privacy") return $("privacy")?.focus();
   main.focus();
   scrollTo(0, 0);
 });
