@@ -165,3 +165,19 @@ test("a newer off leaves unrelated, later and other people's requests alone", as
   const now = (await call("GET", "/api/settings", did)).body;
   assert.deepEqual([now.delivery, now.dm], [true, true]);
 });
+
+test("every icon the page and manifest name is served at the size they say", async (t) => {
+  const { base } = await start(t);
+  const html = await (await fetch(base)).text();
+  const named = [...html.matchAll(/sizes="(\d+)x\d+" href="([^"]+)"/g)].map(([, size, href]) => [href, Number(size)]);
+  const manifest = await fetch(`${base}/site.webmanifest`);
+  assert.equal(manifest.headers.get("content-type"), "application/manifest+json");
+  for (const { src, sizes } of (await manifest.json()).icons) named.push([src, parseInt(sizes)]);
+  assert.deepEqual(named.map(([, size]) => size), [16, 32, 48, 180, 192, 512]);
+  for (const [href, size] of named) {
+    const bytes = Buffer.from(await (await fetch(base + href)).arrayBuffer());
+    assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [size, size], href);
+  }
+  const ico = await fetch(`${base}/favicon.ico`);
+  assert.deepEqual([ico.status, ico.headers.get("content-type")], [200, "image/x-icon"]);
+});

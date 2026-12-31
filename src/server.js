@@ -7,12 +7,15 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TYPES = {
   ".png": "image/png",
   ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".webmanifest": "application/manifest+json",
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
 };
 const FILES = new Map([
-  ...["ernest.webp", "post.webp", "preview.png", "icon-16.png", "icon-32.png"].map((n) => [
+  ...["ernest.webp", "post.webp", "preview.png", "favicon.ico", "site.webmanifest",
+    ...[16, 32, 48, 180, 192, 512].map((size) => `icon-${size}.png`)].map((n) => [
     `/${n}`,
     `public/${n}`,
   ]),
@@ -228,7 +231,7 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
-      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ${hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     });
     res.end(await readFile(join(ROOT, file)));
   };
