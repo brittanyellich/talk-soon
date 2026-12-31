@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createAgentGuide } from "../src/agent-guide.js";
 import { createFakeHost } from "../src/fake-host.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
 import { createReminders } from "../src/reminders.js";
@@ -14,6 +15,14 @@ import { createLetters, keyFromId, newKey } from "../src/shared/letters.js";
 const [robin, sam] = PEOPLE.map((p) => p.did);
 const MARK = "Marmalade-telescope";
 const zone = "America/Los_Angeles";
+// Agents are refused until the online sign-in exists, so these tests pretend it does.
+const guide = createAgentGuide({ connection: {
+  origin: "https://letters.example",
+  authorizationServer: "https://letters.example",
+  registration: { dcr: true, endpoint: "https://letters.example/oauth/register" },
+  accessTokenLifetime: "1 hour",
+  refresh: "made up for this test",
+} });
 
 async function start(t, { space = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
@@ -27,7 +36,7 @@ async function start(t, { space = true } = {}) {
   // Tests swap this to make the account host misbehave.
   const s = { time, host, senders, reminders, logged, dir, callHost: host.call };
   const server = await startApp({
-    reminders, people: PEOPLE, admins: new Set([ADMIN]), clock: { now }, test: {}, port: 0, log,
+    reminders, people: PEOPLE, admins: new Set([ADMIN]), clock: { now }, test: {}, port: 0, log, guide,
     hostUrl: "http://localhost:1", callHost: (...args) => s.callHost(...args),
   });
   t.after(() => { server.close(); reminders.close(); rmSync(dir, { recursive: true }); });

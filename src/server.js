@@ -159,12 +159,14 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
       reminders.countSealed("browser");
       return {};
     },
-    "GET /api/agents": (did) => ({ agents: reminders.agents(did) }),
-    "POST /api/agents": (did, { name }) => reminders.addAgent(did, name),
-    "DELETE /api/agents": (did, { id }) => {
-      reminders.removeAgent(did, id);
-      return {};
-    },
+    ...(guide.online && {
+      "GET /api/agents": (did) => ({ agents: reminders.agents(did) }),
+      "POST /api/agents": (did, { name }) => reminders.addAgent(did, name),
+      "DELETE /api/agents": (did, { id }) => {
+        reminders.removeAgent(did, id);
+        return {};
+      },
+    }),
     "POST /api/imported": () => {
       reminders.countImported();
       return {};
@@ -263,7 +265,7 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     guard(req, actual, `http://${req.headers.host}`);
     const path = new URL(req.url, "http://localhost").pathname;
     const route = `${req.method} ${path}`;
-    if (path === "/mcp") return mcp(req, res);
+    if (path === "/mcp" && guide.online) return mcp(req, res);
     if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
     if (Object.hasOwn(routes, route)) {
       const did = caller(req, people);
