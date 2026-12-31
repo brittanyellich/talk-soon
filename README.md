@@ -31,6 +31,7 @@ Sign in as Morgan to see the admin page: totals, and test letters that arrive in
 - `docs/records.md`: the record format, for other apps
 - `src/rename.js`: carries over letters saved under the first placeholder name
 - `src/reminders.js`: who to nudge, when and how
+- `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.
