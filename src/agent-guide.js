@@ -75,7 +75,7 @@ const page = (config, { brand, preview }) => `<!doctype html>
       <h2>What your agent can do</h2>
       <ul>
         <li>Write a letter with you, and seal it once you say yes to the words and the date.</li>
-        <li>List the letters you have coming up, and the ones you've opened.</li>
+        <li>List your future letters, and past letters you've opened or added.</li>
         <li>Open a letter when you ask. We tell it to leave sealed letters alone unless you ask to open one early.</li>
       </ul>
       <p>It can't change your reminders or settings.</p>
@@ -83,7 +83,7 @@ const page = (config, { brand, preview }) => `<!doctype html>
       <h2>Who can see your letters</h2>
       ${AGENT_PRIVACY.map((text) => `<p>${esc(text)}</p>`).join("\n      ")}
       <h2>Disconnect</h2>
-      <p>In Talk Soon, open <a href="/#/agents">Agents</a> and choose Disconnect. Your agent loses access right away. Your letters stay where they are.</p>
+      <p>In Talk Soon, open <a href="/#/settings/agents">Settings</a> and choose Disconnect. Your agent loses access right away. Your letters stay where they are.</p>
       ${forAgentsBlock({ ...config, docsUrl: null })}
     </main>
   </body>

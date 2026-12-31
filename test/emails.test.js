@@ -9,7 +9,7 @@ const ready = (more) => letterReady({ openUrl, unsubscribeUrl, ...more });
 const all = {
   ready: ready({ writtenOn: "2021-03-04" }),
   confirm: confirmEmail({ confirmUrl: "https://talksoon.at/#/confirm/made-up" }),
-  changed: addressChanged({ settingsUrl: "https://talksoon.at/#/reminders" }),
+  changed: addressChanged({ settingsUrl: "https://talksoon.at/#/settings/reminders" }),
 };
 
 test("emails load nothing from the internet", () => {
@@ -28,7 +28,7 @@ test("emails link only to the addresses they're given", () => {
   const links = ({ html }) => new Set([...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1].replaceAll("&#38;", "&")));
   assert.deepEqual(links(all.ready), new Set([openUrl, unsubscribeUrl]));
   assert.deepEqual(links(all.confirm), new Set(["https://talksoon.at/#/confirm/made-up"]));
-  assert.deepEqual(links(all.changed), new Set(["https://talksoon.at/#/reminders"]));
+  assert.deepEqual(links(all.changed), new Set(["https://talksoon.at/#/settings/reminders"]));
   for (const bad of ["http://talksoon.at/", "javascript:alert(1)", "/letter"])
     assert.throws(() => ready({ openUrl: bad }));
 });
@@ -36,7 +36,7 @@ test("emails link only to the addresses they're given", () => {
 test("the plain text version has the same links and says who we are", () => {
   assert.ok(all.ready.text.includes(openUrl) && all.ready.text.includes(unsubscribeUrl));
   assert.ok(all.confirm.text.includes("https://talksoon.at/#/confirm/made-up"));
-  assert.ok(all.changed.text.includes("https://talksoon.at/#/reminders"));
+  assert.ok(all.changed.text.includes("https://talksoon.at/#/settings/reminders"));
   for (const { text, html } of Object.values(all)) {
     assert.match(text, /Talk Soon keeps letters people write to their future selves\./);
     assert.doesNotMatch(text, /[<>]|&#/);
