@@ -12,7 +12,7 @@ const TYPES = {
   ".js": "text/javascript; charset=utf-8",
 };
 const FILES = new Map([
-  ...["ernest.webp", "post.webp", "icon-16.png", "icon-32.png"].map((n) => [
+  ...["ernest.webp", "post.webp", "preview.png", "icon-16.png", "icon-32.png"].map((n) => [
     `/${n}`,
     `public/${n}`,
   ]),
@@ -133,6 +133,10 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     // Says only that a letter was sealed in the browser. Not which one.
     "POST /api/sealed": () => {
       reminders.countSealed("browser");
+      return {};
+    },
+    "POST /api/imported": () => {
+      reminders.countImported();
       return {};
     },
     "PUT /api/reminder/read": (did, { letter }) => {

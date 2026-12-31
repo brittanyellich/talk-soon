@@ -293,9 +293,11 @@ export function createReminders({
       count(`sealed_${where}`);
     },
 
+    countImported: () => count("imported"),
+
     totals() {
       const weeks = {};
-      const all = { sealed_browser: 0, sealed_agent: 0, sent_dm: 0, sent_email: 0, failed: 0, unsure: 0 };
+      const all = { sealed_browser: 0, sealed_agent: 0, imported: 0, sent_dm: 0, sent_email: 0, failed: 0, unsure: 0 };
       for (const { week, name, count } of q("SELECT * FROM totals ORDER BY week DESC").all()) {
         all[name] += count;
         (weeks[week] ??= {})[name] = count;

@@ -21,7 +21,7 @@ The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domai
 | Name | Kind | Contents |
 |---|---|---|
 | `at.talksoon.space` | Space type, key `literal:self` | collections: envelope, letter |
-| `at.talksoon.envelope` | record, key `tid` | `writtenAt`, `opensOn` (calendar date), `timeZone`, optional `openedAt` |
+| `at.talksoon.envelope` | record, key `tid` | `opensOn` (calendar date), `timeZone`, optional `writtenAt` and `openedAt`; imported letters use `importedAt` and optional `writtenOn` |
 | `at.talksoon.letter` | record, same key as its envelope | `text` (up to 100,000 bytes) |
 
 - One Space per person, in their own account, using `com.atproto.personalspace.policy`.

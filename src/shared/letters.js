@@ -6,7 +6,7 @@ import {
   SPACE_KEY,
   SPACE_TYPE,
 } from "./names.js";
-import { dateProblem, localDate, opensAt } from "./dates.js";
+import { dateProblem, localDate, opensAt, pastDateProblem } from "./dates.js";
 
 const TID = "234567abcdefghijklmnopqrstuvwxyz";
 let lastTid = 0;
@@ -22,11 +22,26 @@ export function newKey(now) {
   return out;
 }
 
-// Opened letters only, most recently opened first.
+const dayOf = (time, letter) => localDate(Date.parse(time), letter.timeZone);
+
+// Added by hand after it had already been delivered. If it was still to come
+// when it was added, it stays sealed like any other letter.
+export const isImported = (letter) =>
+  !!letter.importedAt && letter.opensOn <= dayOf(letter.importedAt, letter);
+export const isOpened = (letter) => !!letter.openedAt || isImported(letter);
+
+// Opened letters only, most recent first. Imported ones only have a day.
+const pastDay = (letter) =>
+  letter.openedAt ? dayOf(letter.openedAt, letter) : letter.opensOn;
 export const pastLetters = (list) =>
   list
-    .filter((letter) => letter.openedAt)
-    .sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt));
+    .filter(isOpened)
+    .sort(
+      (a, b) =>
+        pastDay(b).localeCompare(pastDay(a)) ||
+        Date.parse(b.openedAt ?? 0) - Date.parse(a.openedAt ?? 0) ||
+        b.key.localeCompare(a.key),
+    );
 
 export class LetterError extends Error {}
 
@@ -79,6 +94,11 @@ export function createLetters({ did, call }) {
       repo: did,
       writes,
     });
+  const checkText = (text) => {
+    if (!text.trim()) throw new LetterError("Write something first.");
+    if (new TextEncoder().encode(text).length > MAX_LETTER_BYTES)
+      throw new LetterError("This letter is too long to save. Try trimming it.");
+  };
   const op = (kind, collection, rkey, value) => ({
     $type: `com.atproto.space.applyWrites#${kind}`,
     collection,
@@ -117,9 +137,7 @@ export function createLetters({ did, call }) {
 
   return {
     async seal({ text, opensOn, timeZone, now }) {
-      if (!text.trim()) throw new LetterError("Write something first.");
-      if (new TextEncoder().encode(text).length > MAX_LETTER_BYTES)
-        throw new LetterError("This letter is too long to seal. Try trimming it.");
+      checkText(text);
       const problem = dateProblem(opensOn, timeZone, now);
       if (problem) throw new LetterError(problem);
       const key = newKey(now);
@@ -133,6 +151,25 @@ export function createLetters({ did, call }) {
         op("create", ENVELOPE, key, envelope),
       ]);
       return { key, ...envelope };
+    },
+
+    // Adds a letter that already arrived somewhere else.
+    async addPast({ text, deliveredOn, writtenOn, timeZone, now }) {
+      if (!text.trim()) throw new LetterError("Paste the letter first.");
+      checkText(text);
+      const problem = pastDateProblem({ deliveredOn, writtenOn, timeZone, now });
+      if (problem) throw new LetterError(problem);
+      const key = newKey(now);
+      await write([
+        op("create", LETTER, key, { text }),
+        op("create", ENVELOPE, key, {
+          ...(writtenOn && { writtenOn }),
+          opensOn: deliveredOn,
+          timeZone,
+          importedAt: new Date(now).toISOString(),
+        }),
+      ]);
+      return { key };
     },
 
     // For checking deliveries. The record looks like any other letter; only the
@@ -161,7 +198,7 @@ export function createLetters({ did, call }) {
       if (now < opensAt(envelope) && !early)
         throw new LetterError("This letter is still sealed.");
       const { text } = await read(LETTER, key);
-      if (!envelope.openedAt) {
+      if (!isOpened(envelope)) {
         envelope.openedAt = new Date(now).toISOString();
         await write([op("update", ENVELOPE, key, envelope)]);
       }
@@ -170,7 +207,7 @@ export function createLetters({ did, call }) {
 
     async changeDate(key, { opensOn, timeZone, now }) {
       const { $type, ...envelope } = await read(ENVELOPE, key);
-      if (envelope.openedAt || now >= opensAt(envelope))
+      if (isOpened(envelope) || now >= opensAt(envelope))
         throw new LetterError("This letter has already arrived.");
       const problem = dateProblem(opensOn, timeZone, now);
       if (problem) throw new LetterError(problem);
@@ -199,8 +236,11 @@ export function createLetters({ did, call }) {
       );
       return (await all(ENVELOPE)).map(({ rkey, value }) => ({
         writtenAt: value.writtenAt,
+        writtenOn: value.writtenOn,
         opensOn: value.opensOn,
         timeZone: value.timeZone,
+        openedAt: value.openedAt,
+        importedAt: value.importedAt,
         text: texts.get(rkey) ?? null,
       }));
     },

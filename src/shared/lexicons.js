@@ -23,12 +23,23 @@ export const lexicons = [
         type: "record",
         key: "tid",
         description:
-          "The outside of a sealed letter. Says nothing about what's inside. The letter has the same record key.",
+          "The outside of a letter. Says nothing about what's inside. The letter has the same record key. It counts as opened if it has openedAt, or if it has importedAt and opensOn is no later than the importedAt day in timeZone.",
         record: {
           type: "object",
-          required: ["writtenAt", "opensOn", "timeZone"],
+          required: ["opensOn", "timeZone"],
           properties: {
-            writtenAt: { type: "string", format: "datetime" },
+            writtenAt: {
+              type: "string",
+              format: "datetime",
+              description: "When it was written, if the exact time is known. Don't set writtenOn as well. If both are there, use this one. If neither is, the date is unknown.",
+            },
+            writtenOn: {
+              type: "string",
+              minLength: 10,
+              maxLength: 10,
+              description:
+                "Calendar date it was written, YYYY-MM-DD, if only the day is known.",
+            },
             opensOn: {
               type: "string",
               minLength: 10,
@@ -41,6 +52,12 @@ export const lexicons = [
               description: "IANA time zone name.",
             },
             openedAt: { type: "string", format: "datetime" },
+            importedAt: {
+              type: "string",
+              format: "datetime",
+              description:
+                "When this letter was added by hand, after it had already been delivered. It never needs a reminder.",
+            },
           },
         },
       },
