@@ -180,7 +180,9 @@ async function pastPage() {
 const aboutPage = () => [
   el("h1", {}, "About Talk Soon"),
   el("p", {}, "Talk Soon is for writing letters to your future self. Write one, pick a date, and seal it. When the day comes, you can open it, and we'll send you a reminder if you'd like one."),
-  el("p", {}, "It's a way to hear from the person you were. Your letters are kept in your own account, not ours, so they stay with you even if this app goes away."),
+  el("p", {}, "It's a way to hear from the person you were. Your letters are kept in ",
+    el("a", { href: "https://atproto.com" }, "your own account"),
+    ", not ours, so they stay with you even if this app goes away."),
   el("h2", {}, "Who can read your letters"),
   el("p", {}, "Private, but not end-to-end encrypted. Whoever runs your account host could technically read your letters."),
   el("h2", {}, "About Ernest"),
