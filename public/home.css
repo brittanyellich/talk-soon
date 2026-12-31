@@ -1,0 +1,89 @@
+/* The home page. Shared pieces (.mail, .art, .mark, .label, .link) are in style.css. */
+.in-app #home, :root:not(.in-app) #main { display: none; }
+#home { max-width: none; padding: 0; }
+#home :is(h1, h2) { margin: 0; font-weight: bold; line-height: 1.05; letter-spacing: -.045em; }
+#home h1 { font-size: clamp(3.25rem, 6.6vw, 5.125rem); text-wrap: balance; }
+#home h2 { font-size: clamp(2.25rem, 4vw, 3.1875rem); }
+.hint { color: var(--soft); font-size: .9375rem; line-height: 1.5; }
+
+.intro { display: flex; align-items: center; justify-content: space-between; padding: 2.5rem 0 2.875rem; }
+.intro > div { flex: 1; min-width: 0; }
+/* The heading runs over the empty corner of the picture, as designed. */
+.intro h1 { position: relative; width: max-content; max-width: 7em; }
+.intro img { flex: none; width: 52%; height: auto; }
+.intro h1 + p { margin: 1.5rem 0 1.75rem; font-size: 1.25rem; }
+.intro .button { display: inline-flex; align-items: center; gap: .75rem; }
+.intro .button svg { width: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.intro .hint { max-width: 26.25rem; margin: .875rem 0; }
+
+.welcome { gap: 7%; padding: 1.5625rem 5% 1.5625rem 0; }
+.welcome .art {
+  position: relative; width: 43%; margin: -4% 0; padding: 0; border: 0; background-position: 33.333% 0;
+  transform: rotate(-9deg); filter: drop-shadow(0 6px 3px #5636181a);
+}
+/* The postmark's words shrink with the envelope, so they stay inside the ring. */
+.welcome .art { container-type: inline-size; }
+.welcome .mark { border-width: 4px; font-size: 2.4cqi; white-space: nowrap; }
+.welcome .art:hover { transform: rotate(-4deg) translateY(-6px); }
+.welcome .label { margin: 0; }
+.welcome h2 { margin: .75rem 0 !important; }
+.welcome h2 + p { max-width: 24rem; margin: 0 0 1.125rem; }
+
+.soon { padding: 4.75rem 0 4rem; text-align: center; }
+.soon h2 + p { margin: .875rem 0; }
+.soon > .hint { max-width: 33.75rem; margin: 1.375rem auto 0; }
+.stamps { display: grid; grid-template-columns: repeat(4, 1fr); max-width: 56.5rem; margin: 0 auto 1rem; padding: 0; list-style: none; }
+.stamps a { display: block; color: inherit; text-decoration: none; }
+.stamps strong { display: block; font: bold 1.4375rem var(--serif); }
+.stamps .hint { display: block; margin: .25rem 0 .8rem; }
+.stamps a:hover strong { color: var(--accent); text-decoration: underline; }
+.stamps .art { background-position: var(--x) 100%; transform: rotate(var(--tilt)); }
+.stamps a:hover .art { transform: translateY(-6px) rotate(var(--tilt)); }
+.stamps li:nth-child(1) { --x: 0; --tilt: -5deg; }
+.stamps li:nth-child(2) { --x: 33.333%; --tilt: 4deg; }
+.stamps li:nth-child(3) { --x: 66.667%; --tilt: -3deg; }
+.stamps li:nth-child(4) { --x: 100%; --tilt: 5deg; }
+
+.questions { display: grid; grid-template-columns: 40% 60%; padding: 3.125rem 0 4rem; border-block: 1px solid var(--line); }
+.questions details { padding: 1rem 0; border-bottom: 1px solid var(--line); }
+.questions details:first-child { padding-top: .375rem; }
+.questions summary { display: flex; justify-content: space-between; gap: 1rem; font: bold 1.375rem var(--serif); }
+.questions summary::-webkit-details-marker { display: none; }
+.questions summary:hover { color: var(--accent); }
+.questions summary::after { content: "+" / ""; color: var(--accent); }
+.questions details[open] summary::after { content: "−" / ""; }
+.questions details p { margin: .75rem 0 0; }
+:root:not(.in-app) footer { margin-top: 0; }
+
+#welcome { width: min(34.375rem, 93%); max-width: none; padding: 2.625rem; border-radius: .625rem; }
+#welcome p { margin: 1rem 0; font: 1.1875rem/1.45 var(--serif); }
+#welcome h2 { margin: 0; }
+#welcome .close {
+  position: absolute; top: .5rem; right: .5rem; width: 2.75rem; padding: 0; border: 0;
+  background: none; color: inherit; font-size: 1.75rem; line-height: 1;
+}
+.signed { height: 1.75rem; margin: .4rem 0; fill: var(--accent); }
+
+@media (max-width: 45rem) {
+  .intro { flex-direction: column-reverse; gap: .875rem; padding: 1.375rem 0 2.25rem; text-align: center; }
+  .intro h1 { width: auto; margin-inline: auto !important; }
+  #home h1 { font-size: clamp(2.5rem, 13vw, 3.25rem); }
+  .intro img { width: min(80%, 21.25rem); }
+  .intro h1 + p { margin: 1rem 0; font-size: 1.0625rem; }
+  .intro .hint { margin-inline: auto; }
+  .welcome { flex-direction: column; gap: .875rem; padding: 1.125rem 1.25rem 2.25rem; text-align: center; }
+  .welcome .art { width: min(23.75rem, 108%); margin: -12% 0 -14%; }
+  .soon { padding: 3rem 0; }
+  .stamps { grid-template-columns: repeat(2, 1fr); }
+  .stamps .hint { font-size: .8125rem; }
+  .questions { display: block; }
+  .questions h2 { margin-bottom: 1.5rem !important; }
+  .questions summary { font-size: 1.1875rem; }
+  #welcome { padding: 1.875rem 1.4375rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .welcome .art { transition: transform .25s; }
+  .stamps .art { transition: transform .2s; }
+  #welcome[open] { animation: letter-in .35s ease-out; }
+}
+@keyframes letter-in { from { opacity: 0; transform: translateY(30px) rotate(-3deg); } }

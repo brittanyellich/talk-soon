@@ -6,3 +6,9 @@ try {
 } catch {
   // Storage is blocked. Follow the device.
 }
+// The home page is only for people who aren't signed in and asked for no other page.
+try {
+  if (sessionStorage.getItem("person") || /^#\/./.test(location.hash)) document.documentElement.classList.add("in-app");
+} catch {
+  // app.js decides once it loads.
+}
