@@ -24,16 +24,23 @@ const senders = createFakeSenders({
   file: `${DATA}/outbox.json`, people: [...invited].map((did) => ({ did, dms: "all" })), now });
 const reminders = createReminders({ db, now, senders, appUrl: origin });
 const identity = createIdentity({ plcUrl, localHandles });
+const sessions = createSessions({ db, now, service: SERVICE, identity });
 await startApp({
   reminders,
   signIn: createRealSignIn({
-    origin, service: SERVICE, identity, invited, plcUrl,
-    sessions: createSessions({ db, now, service: SERVICE, identity }),
+    origin, service: SERVICE, identity, invited, plcUrl, sessions,
     connect: process.env.CONNECT,
   }),
   admins: readAdmins(process.env.ADMIN_DIDS),
   clock: { now },
   port: Number(new URL(origin).port),
 });
+setInterval(() => {
+  try {
+    sessions.tidy();
+  } catch (error) {
+    console.error(`tidy failed: ${error.name}`);
+  }
+}, 60_000);
 setInterval(() => reminders.tick().catch((error) => console.error(`tick failed: ${error.name}`)), 30_000);
 console.log(`Talk Soon is running at ${origin}. ${invited.size} people can sign in.`);

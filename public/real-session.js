@@ -211,6 +211,8 @@ export async function createSession({ el, render, changed, keepWriting }) {
   return {
     note,
     now: Date.now,
+    // For Settings: what our server keeps because of this kind of sign-in.
+    kept: "While you're signed in, we keep a record of it with your account ID. Each one lasts up to 12 hours, and signing out in that browser deletes it. We also keep a scrambled copy of each one-time sign-in code for a few minutes, so nobody can use it twice.",
     refresh: async () => {},
     clockNote: () => "",
     // Whoever is signed in now, or nobody (no `did`), and calls that only ever

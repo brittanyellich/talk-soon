@@ -143,6 +143,7 @@ test("a slow request can't undo a newer off or deletion", async (t) => {
   for (const [slow, newer, left] of [
     [["PUT", "/api/reminder/on", did, { ...when, on: true }], ["PUT", "/api/reminder/on", did, { ...when, on: false }], [true]],
     [["PUT", "/api/reminder", did, when], ["DELETE", "/api/reminder", did, { letter }], []],
+    [["PUT", "/api/reminder", did, when], ["DELETE", "/api/reminder/waiting", did, when], []],
   ]) {
     const call = await start(t);
     await call("PUT", "/api/dm", did, on);

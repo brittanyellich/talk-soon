@@ -54,6 +54,7 @@ export function createSessions({ db, now, service, identity }) {
 
   return {
     check,
+    tidy,
     open(did) {
       const cookie = randomBytes(32).toString("base64url");
       db.run("INSERT INTO sessions (id, did, ends) VALUES (?, ?, ?)", hash(cookie), did, now() + SESSION_LENGTH);

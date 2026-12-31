@@ -184,6 +184,10 @@ export async function startApp({ reminders, signIn, admins, clock, testRoutes = 
       reminders.turn(did, letter, { on, opensOn, timeZone });
       return {};
     },
+    "DELETE /api/reminder/waiting": (did, { letter, opensOn, timeZone }) => {
+      reminders.removeWaiting(did, letter, { opensOn, timeZone });
+      return {};
+    },
     "DELETE /api/reminder": (did, { letter }) => {
       reminders.remove(did, letter);
       return {};

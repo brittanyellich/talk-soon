@@ -6,7 +6,7 @@ import {
   SPACE_KEY,
   SPACE_TYPE,
 } from "./names.js";
-import { dateProblem, localDate, opensAt, pastDateProblem } from "./dates.js";
+import { dateProblem, isDate, isTimeZone, localDate, opensAt, pastDateProblem } from "./dates.js";
 
 const TID = "234567abcdefghijklmnopqrstuvwxyz";
 let lastTid = 0;
@@ -38,18 +38,39 @@ export async function keyFromId(did, id) {
   return out;
 }
 
+// Other apps can change these records too. A date we can't read is left out, so
+// one odd letter can't hide the rest. The saved record isn't touched.
+const isTime = (value) =>
+  typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value) && !Number.isNaN(Date.parse(value));
+export function readable(envelope) {
+  const letter = { ...envelope };
+  for (const name of ["writtenAt", "openedAt", "importedAt"]) if (!isTime(letter[name])) delete letter[name];
+  for (const name of ["writtenOn", "opensOn"]) if (!isDate(letter[name])) delete letter[name];
+  // A day only starts somewhere. Without the place, we can't tell when it opens.
+  // UTC is just for showing the other dates.
+  if (!isTimeZone(letter.timeZone)) {
+    letter.timeZone = "UTC";
+    delete letter.opensOn;
+  }
+  return letter;
+}
+
 const dayOf = (time, letter) => localDate(Date.parse(time), letter.timeZone);
 
 // Added by hand after it had already been delivered. If it was still to come
 // when it was added, it stays sealed like any other letter.
 export const isImported = (letter) =>
-  !!letter.importedAt && letter.opensOn <= dayOf(letter.importedAt, letter);
+  !!letter.importedAt && !!letter.opensOn && letter.opensOn <= dayOf(letter.importedAt, letter);
 export const isOpened = (letter) => !!letter.openedAt || isImported(letter);
 
 // Whether to show the words now, or the page that asks first. `early` means the
-// person said yes to opening this letter before its day.
+// person said yes to opening this letter before its day. Without a date it
+// stays sealed until they choose to open it.
+export const isReady = (letter, now) => !!letter.opensOn && now >= opensAt(letter);
 export const canShow = (letter, { now, early = false }) =>
-  early || isOpened(letter) || now >= opensAt(letter);
+  early || isOpened(letter) || isReady(letter, now);
+// Letters without a date come last.
+export const byOpeningDay = (a, b) => (a.opensOn ?? "9999-99").localeCompare(b.opensOn ?? "9999-99");
 
 // Opened letters only, most recent first. Imported ones only have a day.
 const pastDay = (letter) =>
@@ -239,32 +260,33 @@ export function createLetters({ did, call, mayCreateSpace = true }) {
     },
 
     list: async () =>
-      (await all(ENVELOPE)).map(({ rkey, value }) => ({ key: rkey, ...value })),
+      (await all(ENVELOPE)).map(({ rkey, value }) => ({ ...readable(value), key: rkey })),
 
-    envelope: async (key) => ({ key, ...(await read(ENVELOPE, key)) }),
+    envelope: async (key) => ({ ...readable(await read(ENVELOPE, key)), key }),
 
     // `early` must be set by the person's own choice, after the warning.
     async open(key, { now, early = false }) {
-      const { $type, ...envelope } = await read(ENVELOPE, key);
+      const { $type, ...saved } = await read(ENVELOPE, key);
+      const envelope = readable(saved);
       if (!canShow(envelope, { now, early }))
         throw new LetterError("This letter is still sealed.");
       const { text } = await read(LETTER, key);
       if (!isOpened(envelope)) {
         envelope.openedAt = new Date(now).toISOString();
-        await write([op("update", ENVELOPE, key, envelope)]);
+        await write([op("update", ENVELOPE, key, { ...saved, openedAt: envelope.openedAt })]);
       }
-      return { key, ...envelope, text };
+      return { ...envelope, key, text };
     },
 
     async changeDate(key, { opensOn, timeZone, now }) {
-      const { $type, ...envelope } = await read(ENVELOPE, key);
-      if (isOpened(envelope) || now >= opensAt(envelope))
+      const { $type, ...saved } = await read(ENVELOPE, key);
+      const envelope = readable(saved);
+      if (isOpened(envelope) || isReady(envelope, now))
         throw new LetterError("This letter has already arrived.");
       const problem = dateProblem(opensOn, timeZone, now);
       if (problem) throw new LetterError(problem);
-      const next = { ...envelope, opensOn, timeZone };
-      await write([op("update", ENVELOPE, key, next)]);
-      return { key, ...next };
+      await write([op("update", ENVELOPE, key, { ...saved, opensOn, timeZone })]);
+      return { ...envelope, opensOn, timeZone, key };
     },
 
     remove: (key) =>
