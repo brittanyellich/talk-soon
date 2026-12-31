@@ -3,11 +3,22 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node src/main.js",
     "test": "node --test test/*.test.js",
     "emails": "node src/email-preview.js",
-    "reset": "node src/main.js --reset"
+    "reset": "node src/main.js --reset",
+    "build": "esbuild public/real-session.js --bundle --format=esm --target=es2022 --outfile=dist/session.js --log-level=warning",
+    "real": "npm run build && node src/real.js"
+  },
+  "dependencies": {
+    "@atproto/crypto": "0.5.9",
+    "@atproto/oauth-client-browser": "0.6.2"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

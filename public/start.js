@@ -9,7 +9,7 @@ try {
 // The home page is at "#/". A visit with no page in the address shows it too,
 // unless they're signed in: then app.js goes to their letters.
 try {
-  if (/^#\/./.test(location.hash) || (!location.hash && sessionStorage.getItem("person"))) document.documentElement.classList.add("in-app");
+  if (/^#\/./.test(location.hash) || (!location.hash && (sessionStorage.getItem("person") || localStorage.getItem("talksoon.person")))) document.documentElement.classList.add("in-app");
 } catch {
   // app.js decides once it loads.
 }

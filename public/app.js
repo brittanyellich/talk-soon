@@ -72,14 +72,20 @@ function newPerson() {
     // coming by accident. Stays open only after deleting a letter from it.
     keepFuture: false,
     nextNote: "",
+    ended: false, // Their account host ended the sign-in.
   };
 }
 
-// Someone signed in or out. Nothing of the last person's stays behind.
-function changePerson() {
+// Someone signed in or out. Nothing of the last person's stays behind, unless
+// it's still them, signed in again from another tab.
+function changePerson(note = "") {
   if (!session) return;
   turn++; // Drops any page still being made for them.
+  const last = current;
   current = newPerson();
+  current.nextNote = note;
+  if (last?.did && last.did === current.did)
+    Object.assign(current, { draft: last.draft, pastDraft: last.pastDraft });
   if ($("dialog").open) $("dialog").close("");
   main.replaceChildren();
   say("");
@@ -96,10 +102,55 @@ async function signOut(person) {
     no: "Stay signed in",
   }))) return;
   person.check();
-  // From here on it's nobody, so this uses the plain `go`.
-  go("#/", await session.signOut());
-  $("home").focus();
+  await leave("You're signed out.");
 }
+// They're signed out here before anything is sent, so a slow or missing answer
+// only changes what this says. Nobody is signed in now, so it's the plain `go`.
+async function leave(note) {
+  const ending = session.signOut();
+  const nobody = current;
+  go("#/", note);
+  $("home").focus();
+  const problem = await ending;
+  // Someone may have signed in while we waited. This isn't about them.
+  if (problem && current === nobody) say(`${note} ${problem}`);
+}
+
+const writing = () => ["write", "add"].includes(location.hash.split("/")[1]) && !!$("text")?.value.trim();
+// Their account host ended the sign-in. Only a letter they're still writing
+// stays, because it isn't saved anywhere else. False if there wasn't one.
+function keepWriting() {
+  if (!writing()) return false;
+  turn++;
+  current.ended = true;
+  if ($("dialog").open) $("dialog").close("");
+  say("Your sign-in has ended, so this letter can't be saved yet. To keep it, sign in again in another tab and come back here, or copy it somewhere safe. Leaving this page clears it.");
+  $("admin-link").hidden = true;
+  $("sign-in").hidden = false;
+  $("sign-out").hidden = true;
+  return true;
+}
+
+// Left in this browser while letters are being deleted, so that if it stops
+// partway, we can say so the next time they sign in.
+const DELETING = "talksoon.deleting";
+const deleting = (did) => {
+  try {
+    if (did) localStorage.setItem(DELETING, did);
+    else localStorage.removeItem(DELETING);
+  } catch {
+    // Storage is blocked. The delete still goes ahead.
+  }
+};
+// Not while another tab is still at it.
+const stoppedDeleting = async (did) => {
+  try {
+    return localStorage.getItem(DELETING) === did &&
+      await navigator.locks.request(DELETING, { ifAvailable: true }, (free) => !!free);
+  } catch {
+    return false;
+  }
+};
 
 // Test letters are kept out of the usual lists. Only the admin has any.
 const testKeys = async ({ isAdmin, api }) =>
@@ -809,8 +860,13 @@ function deletePage(person) {
   const error = errorLine();
   const too = el("input", { type: "checkbox", id: "letters-too" });
   const deleteLetters = async () => {
-    const left = await letters.removeAll();
-    if (!left) return go("#/", "Your Talk Soon account and your letters are deleted.");
+    const left = await navigator.locks.request(DELETING, async () => {
+      deleting(person.did);
+      const count = await letters.removeAll();
+      deleting(null);
+      return count;
+    });
+    if (!left) return leave("Your Talk Soon account and your letters are deleted.");
     show([
       el("h1", {}, "Some letters are still there"),
       el("p", {}, `Your Talk Soon account is deleted, but we couldn't delete ${left === 1 ? "1 letter" : `${left} letters`} from your own account.`),
@@ -839,7 +895,7 @@ function deletePage(person) {
       await api("DELETE", "/api/me");
       person.draft = newDraft();
       if (!too.checked)
-        return go("#/", "Your Talk Soon account is deleted. Your letters are still in your own account.");
+        return leave("Your Talk Soon account is deleted. Your letters are still in your own account.");
       await deleteLetters();
     }) },
       el("label", { class: "check" }, too, "Also delete all my letters from my own account"),
@@ -981,7 +1037,7 @@ document.addEventListener("keydown", (event) => {
   openMenu(false);
   menu.focus();
 });
-$("sign-out").addEventListener("click", () => signOut(current));
+$("sign-out").addEventListener("click", act($("notice"), () => signOut(current)));
 $("nav").addEventListener("focusout", ({ relatedTarget }) => {
   if (relatedTarget && !relatedTarget.closest("#menu, #nav")) openMenu(false);
 });
@@ -996,6 +1052,7 @@ const markPage = (page) => {
 const MOVED = { "#/past": "#/letters", "#/reminders": "#/settings", "#/agents": "#/settings/agents" };
 
 async function render() {
+  if (current.ended) session.drop();
   const mine = ++turn;
   const person = current;
   const chosen = person.openNow;
@@ -1004,6 +1061,12 @@ async function render() {
   // Straight to their letters, after signing in or when they visit again. The
   // logo is how to see the home page.
   if (person.did && ["", "#/sign-in"].includes(location.hash)) history.replaceState(null, "", "#/letters");
+  const stopped = person.did && await stoppedDeleting(person.did);
+  if (mine !== turn) return;
+  if (stopped) {
+    deleting(null);
+    person.nextNote ||= "Deleting your letters stopped partway last time, so some may still be here. You can finish from Settings.";
+  }
   say(person.nextNote);
   $("notice").classList.toggle("receipt", person.nextNote.startsWith("Sealed."));
   person.nextNote = "";
@@ -1065,8 +1128,8 @@ addEventListener("hashchange", async () => {
 });
 
 session = await createSession({
-  el, act, ask, errorLine, go, render, letters: () => current.letters, changed: changePerson,
+  el, act, ask, errorLine, go, render, letters: () => current.letters, changed: changePerson, keepWriting,
 });
-changePerson();
+changePerson(session.note);
 await render();
 focusSection();
