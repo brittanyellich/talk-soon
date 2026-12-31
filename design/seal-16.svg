@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The seal for the 16 pixel icon only. The full one loses its smile at this size. -->
+  <g fill="#a63215"><circle cx="8" cy="8" r="6.6"/><circle cx="8" cy="2.3" r="2.3"/><circle cx="12.03" cy="3.97" r="2.3"/><circle cx="13.7" cy="8" r="2.3"/><circle cx="12.03" cy="12.03" r="2.3"/><circle cx="8" cy="13.7" r="2.3"/><circle cx="3.97" cy="12.03" r="2.3"/><circle cx="2.3" cy="8" r="2.3"/><circle cx="3.97" cy="3.97" r="2.3"/></g>
+  <g fill="#ee5f2b"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="2.5" r="1.7"/><circle cx="11.89" cy="4.11" r="1.7"/><circle cx="13.5" cy="8" r="1.7"/><circle cx="11.89" cy="11.89" r="1.7"/><circle cx="8" cy="13.5" r="1.7"/><circle cx="4.11" cy="11.89" r="1.7"/><circle cx="2.5" cy="8" r="1.7"/><circle cx="4.11" cy="4.11" r="1.7"/></g>
+  <g fill="#4a1a08"><rect x="5" y="5" width="2" height="2.4" rx=".6"/><rect x="9" y="5" width="2" height="2.4" rx=".6"/></g>
+  <path d="M4.4 9.2Q8 13.4 11.6 9.2" fill="none" stroke="#4a1a08" stroke-width="1.6" stroke-linecap="round"/>
+</svg>
