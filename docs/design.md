@@ -62,7 +62,7 @@ This deletes everything the server holds about the person. Letters stay in their
 
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 

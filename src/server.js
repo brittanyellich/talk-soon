@@ -110,18 +110,20 @@ export async function startHost({ host, people, port, origin }) {
   return listen(handler, port);
 }
 
-export async function startApp({ reminders, people, admin, clock, test, port, hostUrl }) {
-  const isAdmin = (req) => {
+export async function startApp({ reminders, people, admins, clock, test, port, hostUrl }) {
+  // Checked on every request. Gives the admin's DID, or nothing.
+  const adminOf = (req) => {
     try {
-      return caller(req, people) === admin;
+      const did = caller(req, people);
+      return admins.has(did) ? did : null;
     } catch {
-      return false;
+      return null;
     }
   };
   const routes = {
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
-      ...(did === admin && { admin: true }),
+      ...(admins.has(did) && { admin: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
     "DELETE /api/me": (did) => {
@@ -194,8 +196,8 @@ export async function startApp({ reminders, people, admin, clock, test, port, ho
       return reply(res, 200, await routes[route](did, await body(req)));
     }
     // Everyone else gets the same answer as for an address that doesn't exist.
-    if (Object.hasOwn(adminRoutes, route) && isAdmin(req))
-      return reply(res, 200, await adminRoutes[route](admin, await body(req)));
+    const admin = Object.hasOwn(adminRoutes, route) && adminOf(req);
+    if (admin) return reply(res, 200, await adminRoutes[route](admin, await body(req)));
     if (req.method !== "GET" || !FILES.has(path))
       return reply(res, 404, { error: "NotFound", message: "Not found." });
     const file = FILES.get(path);

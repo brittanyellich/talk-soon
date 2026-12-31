@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { readAdmins } from "./admins.js";
 import { createFakeHost } from "./fake-host.js";
 import { ADMIN, PEOPLE } from "./people.js";
 import { createReminders } from "./reminders.js";
@@ -8,6 +9,7 @@ import { startApp, startHost } from "./server.js";
 
 const DATA =
   process.env.DATA_DIR ?? fileURLToPath(new URL("../data", import.meta.url));
+const admins = readAdmins(process.env.ADMIN_DIDS ?? ADMIN);
 const PORT = Number(process.env.PORT ?? 4310);
 const HOST_PORT = PORT + 1;
 const appUrl = `http://localhost:${PORT}`;
@@ -79,7 +81,7 @@ const test = {
 
 try {
   await startHost({ host, people: PEOPLE, port: HOST_PORT, origin: appUrl });
-  await startApp({ reminders, people: PEOPLE, admin: ADMIN, clock, test, port: PORT, hostUrl });
+  await startApp({ reminders, people: PEOPLE, admins, clock, test, port: PORT, hostUrl });
 } catch (error) {
   if (error.code !== "EADDRINUSE") throw error;
   console.error(`Port ${error.port} is in use. Try: PORT=4320 npm start`);

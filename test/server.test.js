@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readAdmins } from "../src/admins.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
 
-async function start(t) {
+async function start(t, admins = new Set([ADMIN])) {
   const senders = createFakeSenders({ people: PEOPLE, now: Date.now });
   const reminders = createReminders({ now: Date.now, senders, appUrl: "http://localhost:1" });
-  const server = await startApp({ reminders, people: PEOPLE, admin: ADMIN, clock: {}, test: {}, port: 0, hostUrl: "http://localhost:1" });
+  const server = await startApp({ reminders, people: PEOPLE, admins, clock: {}, test: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
   return async (method, path, did, input) => {
     const res = await fetch(`http://localhost:${server.address().port}${path}`, {
@@ -40,4 +41,23 @@ test("a browser can only add to the browser total", async (t) => {
   await call("POST", "/api/sealed", PEOPLE[0].did, { where: "agent", letter: "3kabcdefghij2", text: "Made-up" });
   const { totals } = (await call("GET", "/api/admin", ADMIN)).body;
   assert.deepEqual([totals.sealed_browser, totals.sealed_agent], [1, 0]);
+});
+
+test("the admin list takes several DIDs and refuses anything else", () => {
+  assert.deepEqual([...readAdmins(" did:plc:abc123 , did:web:example.com ")], ["did:plc:abc123", "did:web:example.com"]);
+  for (const blank of [undefined, "", "  "]) assert.equal(readAdmins(blank).size, 0);
+  for (const bad of ["robin.example.com", "did:plc:abc,", "did:plc:a,,did:plc:b", "did:plc:", "*", "did:plc:a did:plc:b"])
+    assert.throws(() => readAdmins(bad), /isn't a DID/, bad);
+});
+
+test("each admin on the list gets in, and leaving the list takes effect at once", async (t) => {
+  const [robin, sam] = PEOPLE.map((p) => p.did);
+  const admins = new Set([robin, ADMIN]);
+  const call = await start(t, admins);
+  const status = async (did) => (await call("GET", "/api/admin", did)).status;
+  assert.deepEqual([await status(robin), await status(ADMIN), await status(sam)], [200, 200, 404]);
+  admins.delete(robin);
+  assert.deepEqual([await status(robin), await status(ADMIN)], [404, 200]);
+  admins.clear();
+  assert.equal(await status(ADMIN), 404);
 });

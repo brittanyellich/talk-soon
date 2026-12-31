@@ -76,6 +76,7 @@ th, td { padding: .5rem .4rem; border-bottom: 1px solid var(--line); text-align:
 th:first-child, td:first-child { text-align: left; }
 .scroll { overflow-x: auto; font-size: .92rem; }
 .scroll td:first-child { white-space: nowrap; }
+.scroll :is(th, td) { padding-inline: .2rem; }
 .tests { list-style: none; padding: 0; }
 .tests li { padding: 1rem 0; border-bottom: 1px solid var(--line); }
 .outbox { padding-left: 1.1rem; font-size: 0.92rem; overflow-wrap: anywhere; }
