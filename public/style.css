@@ -70,6 +70,14 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 summary { cursor: pointer; font-weight: 600; }
 #controls { margin-top: 1rem; }
 #controls .actions { margin: 0.5rem 0 1rem; gap: 0.5rem; }
+[hidden] { display: none !important; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .5rem .4rem; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+.scroll { overflow-x: auto; font-size: .92rem; }
+.scroll td:first-child { white-space: nowrap; }
+.tests { list-style: none; padding: 0; }
+.tests li { padding: 1rem 0; border-bottom: 1px solid var(--line); }
 .outbox { padding-left: 1.1rem; font-size: 0.92rem; overflow-wrap: anywhere; }
 
 header { align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 1rem; }

@@ -110,13 +110,40 @@ export async function startHost({ host, people, port, origin }) {
   return listen(handler, port);
 }
 
-export async function startApp({ reminders, people, clock, test, port, hostUrl }) {
+export async function startApp({ reminders, people, admin, clock, test, port, hostUrl }) {
+  const isAdmin = (req) => {
+    try {
+      return caller(req, people) === admin;
+    } catch {
+      return false;
+    }
+  };
   const routes = {
-    "GET /api/settings": (did) => reminders.settings(did),
+    "GET /api/settings": (did) => ({
+      ...reminders.settings(did),
+      ...(did === admin && { admin: true }),
+    }),
+    "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
+    "DELETE /api/me": (did) => {
+      reminders.forget(did);
+      return {};
+    },
+    // Says only that a letter was sealed in the browser. Not which one.
+    "POST /api/sealed": () => {
+      reminders.countSealed("browser");
+      return {};
+    },
+    "PUT /api/reminder/read": (did, { letter }) => {
+      reminders.read(did, letter);
+      return {};
+    },
     "PUT /api/dm": (did, { on }) => reminders.setDm(did, on),
     "PUT /api/email": (did, { email }) => reminders.setEmail(did, email),
     "DELETE /api/email": (did) => reminders.removeEmail(did),
-    "GET /api/reminders": (did) => ({ reminders: reminders.list(did) }),
+    "GET /api/reminders": (did) => ({
+      reachable: reminders.reachable(did),
+      reminders: reminders.list(did),
+    }),
     "PUT /api/reminder": (did, { letter, opensOn, timeZone }) => {
       reminders.set(did, letter, { opensOn, timeZone });
       return {};
@@ -127,6 +154,13 @@ export async function startApp({ reminders, people, clock, test, port, hostUrl }
     },
     "DELETE /api/reminder": (did, { letter }) => {
       reminders.remove(did, letter);
+      return {};
+    },
+  };
+  const adminRoutes = {
+    "GET /api/admin": (did) => ({ totals: reminders.totals(), tests: reminders.tests(did) }),
+    "POST /api/admin/test": (did, { letter, timeZone }) => {
+      reminders.addTest(did, letter, timeZone);
       return {};
     },
   };
@@ -159,6 +193,9 @@ export async function startApp({ reminders, people, clock, test, port, hostUrl }
       const did = caller(req, people);
       return reply(res, 200, await routes[route](did, await body(req)));
     }
+    // Everyone else gets the same answer as for an address that doesn't exist.
+    if (Object.hasOwn(adminRoutes, route) && isAdmin(req))
+      return reply(res, 200, await adminRoutes[route](admin, await body(req)));
     if (req.method !== "GET" || !FILES.has(path))
       return reply(res, 404, { error: "NotFound", message: "Not found." });
     const file = FILES.get(path);

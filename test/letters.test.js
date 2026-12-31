@@ -166,3 +166,41 @@ test("past letters sort by moment, whatever offset another app wrote", () => {
   ];
   assert.deepEqual(pastLetters(list).map((l) => l.key), ["a", "b"]);
 });
+
+test("deleting every letter reads none, and says how many are left", async () => {
+  const { host } = setup();
+  const did = PEOPLE[0].did;
+  let refuse;
+  const seen = [];
+  const letters = createLetters({ did, call: async (_, name, input) => {
+    if (name.endsWith("applyWrites") && input.writes[0].rkey === refuse) throw new Error("Busy");
+    const result = host.call(did, name, input);
+    seen.push(JSON.stringify(result));
+    return result;
+  } });
+  refuse = (await letters.seal(input)).key;
+  await letters.seal(input);
+  await letters.seal(input).catch(() => {});
+  seen.length = 0;
+  assert.equal(await letters.removeAll(), 1);
+  assert.ok(!seen.join().includes("Made-up"));
+  assert.deepEqual((await letters.list()).map((l) => l.key), [refuse]);
+  refuse = undefined;
+  assert.equal(await letters.removeAll(), 0);
+  assert.equal((await letters.download()).length, 0);
+});
+
+test("trouble reaching the account host isn't reported as missing support", async () => {
+  for (const code of ["Forbidden", "InvalidToken", undefined]) {
+    const call = async () => { throw Object.assign(new Error("No"), { code }); };
+    await assert.rejects(createLetters({ did: PEOPLE[0].did, call }).list(), /couldn't check your account host/);
+  }
+});
+
+test("two tabs creating the Space at once both work", async () => {
+  const { host } = setup();
+  const did = PEOPLE[0].did;
+  const call = async (_, name, input) => host.call(did, name, input);
+  await Promise.all([createLetters({ did, call }).seal(input), createLetters({ did, call }).seal(input)]);
+  assert.equal((await createLetters({ did, call }).list()).length, 2);
+});

@@ -6,7 +6,7 @@ import {
   SPACE_KEY,
   SPACE_TYPE,
 } from "./names.js";
-import { dateProblem, opensAt } from "./dates.js";
+import { dateProblem, localDate, opensAt } from "./dates.js";
 
 const TID = "234567abcdefghijklmnopqrstuvwxyz";
 let lastTid = 0;
@@ -35,30 +35,41 @@ export class LetterError extends Error {}
 export function createLetters({ did, call }) {
   let space;
 
-  async function ready() {
-    if (space) return space;
+  const uri = `at:space/${did}/${SPACE_TYPE}/${SPACE_KEY}`;
+  // Asks for the exact Space: listing Spaces needs a wider permission than ours.
+  async function find() {
     try {
-      ({ space } = await call("POST", "com.atproto.space.createSpace", {
-        spaceType: SPACE_TYPE,
-        skey: SPACE_KEY,
-        policy: { $type: POLICY },
-      }));
+      const { policy } = await call("GET", "com.atproto.space.getSpace", { space: uri });
+      if (policy?.$type !== POLICY)
+        throw new LetterError(
+          "Your letters Space can be read by other people, so the app won't use it.",
+        );
+      return true;
     } catch (error) {
+      if (error instanceof LetterError) throw error;
+      if (error.code === "SpaceNotFound") return false;
       if (error.code === "MethodNotImplemented")
         throw new LetterError(
           "Your account host doesn't support private Spaces yet, so letters can't be kept there.",
         );
-      if (error.code !== "SpaceAlreadyExists") throw error;
-      const uri = `at:space/${did}/${SPACE_TYPE}/${SPACE_KEY}`;
-      const existing = await call("GET", "com.atproto.space.getSpace", {
-        space: uri,
-      });
-      if (existing.policy?.$type !== POLICY)
-        throw new LetterError(
-          "Your letters Space can be read by other people, so the app won't use it.",
-        );
-      space = uri;
+      throw new LetterError("We couldn't check your account host. Try again in a moment.");
     }
+  }
+
+  async function ready() {
+    if (space) return space;
+    if (!(await find()))
+      try {
+        await call("POST", "com.atproto.space.createSpace", {
+          spaceType: SPACE_TYPE,
+          skey: SPACE_KEY,
+          policy: { $type: POLICY },
+        });
+      } catch (error) {
+        // Another tab may have made it first.
+        if (error.code !== "SpaceAlreadyExists" || !(await find())) throw error;
+      }
+    space = uri;
     return space;
   }
 
@@ -85,7 +96,7 @@ export function createLetters({ did, call }) {
     ).value;
 
   // Always names the collection: leaving it out would return letter text.
-  async function all(collection) {
+  async function all(collection, extra) {
     const out = [];
     let cursor;
     do {
@@ -94,6 +105,7 @@ export function createLetters({ did, call }) {
         repo: did,
         collection,
         limit: 100,
+        ...extra,
         ...(cursor && { cursor }),
       });
       out.push(...page.records);
@@ -121,6 +133,21 @@ export function createLetters({ did, call }) {
         op("create", ENVELOPE, key, envelope),
       ]);
       return { key, ...envelope };
+    },
+
+    // For checking deliveries. The record looks like any other letter; only the
+    // reminder server knows it's a test and exactly when it should arrive.
+    async sealTest({ text, arrivesAt, timeZone, now }) {
+      const key = newKey(now);
+      await write([
+        op("create", LETTER, key, { text }),
+        op("create", ENVELOPE, key, {
+          writtenAt: new Date(now).toISOString(),
+          opensOn: localDate(arrivesAt, timeZone),
+          timeZone,
+        }),
+      ]);
+      return { key };
     },
 
     list: async () =>
@@ -154,6 +181,17 @@ export function createLetters({ did, call }) {
 
     remove: (key) =>
       write([op("delete", LETTER, key), op("delete", ENVELOPE, key)]),
+
+    // Deletes every letter it can, without reading any. Returns how many are left.
+    async removeAll() {
+      const found = new Map();
+      for (const collection of [LETTER, ENVELOPE])
+        for (const { rkey } of await all(collection, { excludeValues: true }))
+          found.set(rkey, [...(found.get(rkey) ?? []), op("delete", collection, rkey)]);
+      let left = 0;
+      for (const writes of found.values()) await write(writes).catch(() => left++);
+      return left;
+    },
 
     async download() {
       const texts = new Map(

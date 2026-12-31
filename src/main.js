@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createFakeHost } from "./fake-host.js";
-import { PEOPLE } from "./people.js";
+import { ADMIN, PEOPLE } from "./people.js";
 import { createReminders } from "./reminders.js";
 import { createFakeSenders } from "./senders.js";
 import { startApp, startHost } from "./server.js";
@@ -79,7 +79,7 @@ const test = {
 
 try {
   await startHost({ host, people: PEOPLE, port: HOST_PORT, origin: appUrl });
-  await startApp({ reminders, people: PEOPLE, clock, test, port: PORT, hostUrl });
+  await startApp({ reminders, people: PEOPLE, admin: ADMIN, clock, test, port: PORT, hostUrl });
 } catch (error) {
   if (error.code !== "EADDRINUSE") throw error;
   console.error(`Port ${error.port} is in use. Try: PORT=4320 npm start`);

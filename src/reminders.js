@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { isDate, isTimeZone, nudgeAt } from "./shared/dates.js";
+import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 
 const MINUTE = 60_000;
 const RETRY_AFTER = [1, 10, 60, 360].map((n) => n * MINUTE);
 const RECHECK = 48 * 60 * MINUTE;
 const CONFIRM_FOR = 24 * 60 * MINUTE;
+export const TEST_DELAY = 5 * MINUTE;
 const hash = (token) => createHash("sha256").update(token).digest("hex");
 
 export class ReminderError extends Error {
@@ -31,19 +32,34 @@ export function createReminders({
     CREATE TABLE IF NOT EXISTS people (
       did TEXT PRIMARY KEY, dm INTEGER NOT NULL DEFAULT 0,
       email TEXT, confirmed INTEGER NOT NULL DEFAULT 0,
-      token TEXT, token_ends INTEGER) STRICT;
+      token TEXT, token_ends INTEGER,
+      delivery INTEGER NOT NULL DEFAULT 1) STRICT;
     CREATE TABLE IF NOT EXISTS reminders (
       did TEXT NOT NULL, letter TEXT NOT NULL,
       opens_on TEXT NOT NULL, time_zone TEXT NOT NULL,
       send_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+      test INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (did, letter)) STRICT;
     CREATE TABLE IF NOT EXISTS deliveries (
       did TEXT NOT NULL, letter TEXT NOT NULL, channel TEXT NOT NULL,
       status TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
       next_try INTEGER NOT NULL, reason TEXT,
+      test INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (did, letter, channel)) STRICT;
+    -- Totals by week. Never says who, or which letter.
+    CREATE TABLE IF NOT EXISTS totals (
+      week TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL,
+      PRIMARY KEY (week, name)) STRICT;
   `);
   const q = (sql) => db.prepare(sql);
+  // Databases made before these columns existed.
+  for (const [table, column, fallback] of [
+    ["people", "delivery", 1],
+    ["reminders", "test", 0],
+    ["deliveries", "test", 0],
+  ])
+    if (!q(`PRAGMA table_info(${table})`).all().some((c) => c.name === column))
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT ${fallback}`);
   const person = (did) => q("SELECT * FROM people WHERE did = ?").get(did);
   const together = (work) => {
     db.exec("BEGIN IMMEDIATE");
@@ -61,22 +77,51 @@ export function createReminders({
     const p = person(did);
     return {
       chosen: !!p,
+      delivery: p ? !!p.delivery : true,
       dm: !!p?.dm,
       email: p?.email ?? null,
       emailConfirmed: !!p?.confirmed,
     };
+  };
+  // Whether there's any way to nudge this person. If not, the server has no
+  // reason to know about their letters.
+  const reachable = (did) => {
+    const p = person(did);
+    return !!p?.delivery && (!!p.dm || !!p.email);
+  };
+  // Forgets letters still waiting. The app adds future ones back if the person
+  // turns a reminder on again, so letters that arrived meanwhile stay quiet.
+  const forgetWaiting = (did) => {
+    if (reachable(did)) return;
+    q("DELETE FROM deliveries WHERE did = ? AND status = 'pending' AND test = 0").run(did);
+    q("DELETE FROM reminders WHERE did = ? AND done = 0 AND test = 0").run(did);
+    q("UPDATE deliveries SET status = 'off' WHERE did = ? AND status = 'pending'").run(did);
+    q("UPDATE reminders SET done = 1 WHERE did = ? AND test = 1").run(did);
+  };
+  const count = (name) => {
+    const day = new Date(now());
+    day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7)); // Monday
+    q(`INSERT INTO totals (week, name, count) VALUES (?, ?, 1)
+       ON CONFLICT (week, name) DO UPDATE SET count = count + 1`)
+      .run(day.toISOString().slice(0, 10), name);
   };
   const checkLetter = (letter) => {
     if (typeof letter !== "string" || !/^[2-7a-z]{13}$/.test(letter))
       throw new ReminderError(400, "That isn't a letter key.");
   };
   const finish = (row, status, reason = null, next = 0) =>
-    q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?
-       WHERE did = ? AND letter = ? AND channel = ?`).run(
-      status, reason, next, row.did, row.letter, row.channel);
+    together(() => {
+      q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?
+         WHERE did = ? AND letter = ? AND channel = ?`).run(
+        status, reason, next, row.did, row.letter, row.channel);
+      if (row.test) return;
+      if (status === "sent") count(`sent_${row.channel}`);
+      if (status === "failed" || status === "unsure") count(status);
+    });
   const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
   const addressOf = (row) => {
     const p = person(row.did);
+    if (!p?.delivery) return null;
     if (row.channel === "dm") return p?.dm ? row.did : null;
     return p?.confirmed ? p.email : null;
   };
@@ -103,14 +148,16 @@ export function createReminders({
       for (const r of q("SELECT * FROM reminders WHERE done = 0 AND send_at <= ?").all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
-        const at = nudgeAt({ opensOn: r.opens_on, timeZone: r.time_zone });
+        // Test letters have an exact time instead of a date.
+        const at = r.test ? r.send_at : nudgeAt({ opensOn: r.opens_on, timeZone: r.time_zone });
         if (at !== r.send_at)
           q("UPDATE reminders SET send_at = ? WHERE did = ? AND letter = ?").run(at, r.did, r.letter);
         if (at > now()) continue;
         const p = person(r.did);
-        for (const channel of [p?.dm && "dm", p?.confirmed && "email"].filter(Boolean))
-          q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try)
-             VALUES (?, ?, ?, 'pending', 0)`).run(r.did, r.letter, channel);
+        const channels = p?.delivery ? [p.dm && "dm", p.confirmed && "email"].filter(Boolean) : [];
+        for (const channel of channels)
+          q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try, test)
+             VALUES (?, ?, ?, 'pending', 0, ?)`).run(r.did, r.letter, channel, r.test);
         q("UPDATE reminders SET done = 1 WHERE did = ? AND letter = ?").run(r.did, r.letter);
       }
     });
@@ -128,7 +175,7 @@ export function createReminders({
         await senders[row.channel].send({
           key: keyOf(row),
           to,
-          text: `Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
+          text: `${row.test ? "[Test] " : ""}Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
         });
         finish(row, "sent");
         log(`${row.channel}: sent one`);
@@ -150,6 +197,78 @@ export function createReminders({
   let running;
   return {
     settings,
+    reachable,
+
+    // Stops or restarts every DM and email, keeping the person's choices.
+    setDelivery(did, on) {
+      if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
+      together(() => {
+        q(`INSERT INTO people (did, delivery) VALUES (?, ?)
+           ON CONFLICT (did) DO UPDATE SET delivery = excluded.delivery`).run(did, on ? 1 : 0);
+        forgetWaiting(did);
+      });
+      return settings(did);
+    },
+
+    // Everything held about one person. Totals stay: they don't say who.
+    forget: (did) =>
+      together(() => {
+        for (const table of ["people", "reminders", "deliveries"])
+          q(`DELETE FROM ${table} WHERE did = ?`).run(did);
+      }),
+
+    // `where` is set by our own code, never by the caller.
+    countSealed(where) {
+      if (!["browser", "agent"].includes(where)) throw new Error("Unknown place");
+      count(`sealed_${where}`);
+    },
+
+    totals() {
+      const weeks = {};
+      const all = { sealed_browser: 0, sealed_agent: 0, sent_dm: 0, sent_email: 0, failed: 0, unsure: 0 };
+      for (const { week, name, count } of q("SELECT * FROM totals ORDER BY week DESC").all()) {
+        all[name] += count;
+        (weeks[week] ??= {})[name] = count;
+      }
+      return {
+        ...all,
+        people: q("SELECT count(*) AS n FROM people").get().n,
+        waiting: q("SELECT count(*) AS n FROM reminders WHERE done = 0 AND test = 0").get().n,
+        weeks: Object.entries(weeks).slice(0, 12).map(([week, counts]) => ({ week, ...counts })),
+      };
+    },
+
+    // A test letter goes down the same path as any other, but at an exact time.
+    addTest(did, letter, timeZone) {
+      checkLetter(letter);
+      if (!isTimeZone(timeZone)) throw new ReminderError(400, "That time zone isn't valid.");
+      const p = person(did);
+      if (!p?.delivery || !(p.dm || p.confirmed))
+        throw new ReminderError(409, "Turn on delivery and a DM or confirmed email first, or there's nothing to test.");
+      const at = now() + TEST_DELAY;
+      q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, test)
+         VALUES (?, ?, ?, ?, ?, 1)`).run(did, letter, localDate(at, timeZone), timeZone, at);
+    },
+    tests: (did) =>
+      q("SELECT letter, send_at, done FROM reminders WHERE did = ? AND test = 1 ORDER BY send_at DESC")
+        .all(did)
+        .map((r) => ({
+          letter: r.letter,
+          sendAt: r.send_at,
+          done: !!r.done,
+          deliveries: q("SELECT channel, status, reason FROM deliveries WHERE did = ? AND letter = ? ORDER BY channel")
+            .all(did, r.letter),
+        })),
+
+    // The person has read it on or after its day, so a waiting nudge can go.
+    // Test letters keep theirs: the delivery is what's being tested.
+    read: (did, letter) =>
+      together(() => {
+        checkLetter(letter);
+        if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND test = 1").get(did, letter)) return;
+        q("DELETE FROM reminders WHERE did = ? AND letter = ?").run(did, letter);
+        q("DELETE FROM deliveries WHERE did = ? AND letter = ?").run(did, letter);
+      }),
 
     async setDm(did, on) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
@@ -160,6 +279,7 @@ export function createReminders({
         );
       q(`INSERT INTO people (did, dm) VALUES (?, ?)
          ON CONFLICT (did) DO UPDATE SET dm = excluded.dm`).run(did, on ? 1 : 0);
+      together(() => forgetWaiting(did));
       return settings(did);
     },
 
@@ -168,6 +288,7 @@ export function createReminders({
       if (value.length > 254 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(value))
         throw new ReminderError(400, "That doesn't look like an email address.");
       const p = person(did);
+      if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);
       const token = randomBytes(32).toString("base64url");
       q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
@@ -194,17 +315,19 @@ export function createReminders({
     removeEmail(did) {
       q(`UPDATE people SET email = NULL, confirmed = 0, token = NULL,
          token_ends = NULL WHERE did = ?`).run(did);
+      together(() => forgetWaiting(did));
       return settings(did);
     },
 
     list: (did) =>
-      q("SELECT letter, opens_on, time_zone, done FROM reminders WHERE did = ?")
+      q("SELECT letter, opens_on, time_zone, done, test FROM reminders WHERE did = ?")
         .all(did)
         .map((r) => ({
           letter: r.letter,
           opensOn: r.opens_on,
           timeZone: r.time_zone,
           done: !!r.done,
+          test: !!r.test,
           deliveries: q(`SELECT channel, status, reason FROM deliveries
             WHERE did = ? AND letter = ? ORDER BY channel`).all(did, r.letter),
         })),
@@ -214,7 +337,7 @@ export function createReminders({
       if (!isDate(opensOn) || !isTimeZone(timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
-      if (old?.done) return;
+      if (old?.done || old?.test || !reachable(did)) return;
       if (old && old.opens_on === opensOn && old.time_zone === timeZone) return;
       const at = nudgeAt({ opensOn, timeZone });
       q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, done)
@@ -252,7 +375,7 @@ export function createReminders({
       await mine;
     },
     start: settle,
-    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries;"),
+    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM totals;"),
     close: () => db.close(),
   };
 }

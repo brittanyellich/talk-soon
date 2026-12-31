@@ -25,7 +25,7 @@ The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domai
 | `at.talksoon.letter` | record, same key as its envelope | `text` (up to 100,000 bytes) |
 
 - One Space per person, in their own account, using `com.atproto.personalspace.policy`.
-- `SpaceAlreadyExists` counts as success only after `com.atproto.space.getSpace` shows the personal policy. If it shows anything else, the app stops and tells the person. It never changes the policy itself.
+- The app asks for the exact Space with `com.atproto.space.getSpace` and creates it on `SpaceNotFound`. It uses a Space only if it has the personal policy. If it shows anything else, the app stops and tells the person. It never changes the policy itself.
 - Sealing creates both records in one `applyWrites`. Deleting removes both in one.
 - The list always passes `collection=at.talksoon.envelope`. Letter text is fetched one record at a time, only after the person chooses to open it.
 - The envelope has no title, preview or length.
@@ -43,9 +43,30 @@ It stores:
 
 | Table | Contents |
 |---|---|
-| people | DID, DM on or off, email address if given, whether it's confirmed |
+| people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed |
 | reminders | DID, letter key, date, time zone, when to send |
 | deliveries | DID, letter key, channel, status, tries |
+| totals | week, what was counted, how many |
+
+If someone has delivery off, or has chosen neither DM nor email, the server keeps no letter dates for them.
+
+### Turning delivery off
+
+One switch stops every DM and email and keeps the person's choices. Everything queued is deleted, and the switch is checked again right before each send. A message already handed to Bluesky or an email provider can't be called back. Turning it on again adds reminders for future letters only.
+
+[Other apps can deliver the letters](records.md).
+
+### Deleting a Talk Soon account
+
+This deletes everything the server holds about the person. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
+
+### Totals
+
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+
+### Test letters
+
+The admin can send themselves a letter that arrives in 5 minutes. It uses the same queue and senders as every other letter. Only the server knows it's a test and its exact time, so the record format doesn't change. Test letters are labelled and left out of the totals.
 
 ### One nudge
 
@@ -109,7 +130,7 @@ Two things to get right:
 | pds.crate.social | Yes | Answers Space calls |
 | Other self-hosted | Depends | Reference server 0.6.0 or later; vlpds with `--spaces` |
 
-Nobody has signed in or created a Space to test this. The app checks after sign-in with `com.atproto.space.listSpaces`: `MethodNotImplemented` means unsupported.
+Nobody has signed in or created a Space to test this. After sign-in, `MethodNotImplemented` from `getSpace` means unsupported. Any other error means the app couldn't check, and it says so.
 
 ## Privacy wording
 
@@ -120,6 +141,6 @@ Nobody has signed in or created a Space to test this. The app checks after sign-
 - [x] Buy talksoon.at (2026-12-31)
 - [ ] Set up its DNS
 
-Still needed: publishing the record types, reviewing sign-in and the service token, the DM account, an email provider, limits on confirmation emails, an unsubscribe link in each email, and deleting a person's data when they leave.
+Still needed: publishing the record types, reviewing sign-in and the service token, the DM account, an email provider, limits on confirmation emails, an unsubscribe link in each email, and deciding how long backups keep deleted data, then saying so in the app.
 
 A shutdown plan, because letters can wait years: tell everyone with a waiting letter first, through the reminders they chose and in the app, with time to download their letters. The letters stay in their own accounts either way. People who chose no reminders would only see it in the app, so the app says this when both are off.
