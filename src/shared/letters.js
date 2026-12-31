@@ -46,7 +46,12 @@ export function readable(envelope) {
   const letter = { ...envelope };
   for (const name of ["writtenAt", "openedAt", "importedAt"]) if (!isTime(letter[name])) delete letter[name];
   for (const name of ["writtenOn", "opensOn"]) if (!isDate(letter[name])) delete letter[name];
-  if (!isTimeZone(letter.timeZone)) letter.timeZone = "UTC";
+  // A day only starts somewhere. Without the place, we can't tell when it opens.
+  // UTC is just for showing the other dates.
+  if (!isTimeZone(letter.timeZone)) {
+    letter.timeZone = "UTC";
+    delete letter.opensOn;
+  }
   return letter;
 }
 

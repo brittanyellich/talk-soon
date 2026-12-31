@@ -35,6 +35,12 @@ await startApp({
   clock: { now },
   port: Number(new URL(origin).port),
 });
-setInterval(sessions.tidy, 60_000);
+setInterval(() => {
+  try {
+    sessions.tidy();
+  } catch (error) {
+    console.error(`tidy failed: ${error.name}`);
+  }
+}, 60_000);
 setInterval(() => reminders.tick().catch((error) => console.error(`tick failed: ${error.name}`)), 30_000);
 console.log(`Talk Soon is running at ${origin}. ${invited.size} people can sign in.`);

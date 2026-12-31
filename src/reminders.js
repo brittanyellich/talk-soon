@@ -428,6 +428,22 @@ export function createReminders({
       });
     },
 
+    // For a letter whose date can't be read any more. Only takes away a reminder
+    // that's still waiting for the date the app saw. One that was sent or turned
+    // off stays, or it could come back once the date is fixed.
+    removeWaiting(did, letter, { opensOn, timeZone }) {
+      checkLetter(letter);
+      if (!isDate(opensOn) || !isTimeZone(timeZone))
+        throw new ReminderError(400, "That date or time zone isn't valid.");
+      together(() => {
+        const gone = q(`DELETE FROM reminders WHERE did = ? AND letter = ? AND done = 0 AND test = 0
+          AND opens_on = ? AND time_zone = ? RETURNING 1`).get(did, letter, opensOn, timeZone);
+        if (!gone) return;
+        stopped(did, letter);
+        q("DELETE FROM deliveries WHERE did = ? AND letter = ? AND status = 'pending'").run(did, letter);
+      });
+    },
+
     // One run at a time. A call during a run waits for it, then runs again.
     async tick() {
       const before = running;

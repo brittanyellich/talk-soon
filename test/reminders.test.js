@@ -216,6 +216,54 @@ test("one letter's nudge can be turned off and on, but never sent twice", async 
   assert.equal(s.nudges().length, 1);
 });
 
+test("a letter whose date can't be read loses its waiting reminder, and gets it back once fixed", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, KEY, when);
+  // Someone else's, or a date that changed since the app looked: left alone.
+  s.reminders.removeWaiting(sam, KEY, when);
+  s.reminders.removeWaiting(robin, KEY, { ...when, opensOn: "2027-06-29" });
+  assert.equal(s.reminders.list(robin).length, 1);
+  assert.throws(() => s.reminders.removeWaiting(robin, KEY, { opensOn: null, timeZone: null }), /isn't valid/);
+  s.reminders.removeWaiting(robin, KEY, when);
+  s.reminders.removeWaiting(robin, KEY, when);
+  assert.deepEqual(s.reminders.list(robin), []);
+  s.time.now = NINE;
+  await s.reminders.tick();
+  assert.equal(s.nudges().length, 0);
+  assert.equal(s.reminders.settings(robin).dm, true);
+  s.reminders.set(robin, KEY, { ...when, opensOn: "2027-07-01" });
+  s.time.now += 24 * 60 * 60_000;
+  await s.reminders.tick();
+  await s.reminders.tick();
+  assert.equal(s.nudges().length, 1);
+});
+
+test("a reminder that was turned off, sent, due or a test stays when its letter's date can't be read", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  const [off, sent, test] = ["b", "c", "d"].map((c) => KEY.slice(0, -1) + c);
+  s.reminders.set(robin, off, when);
+  s.reminders.turn(robin, off, { ...when, on: false });
+  s.reminders.set(robin, sent, when);
+  s.reminders.addTest(robin, test, when.timeZone);
+  const waiting = s.reminders.list(robin).find((r) => r.letter === test);
+  s.reminders.removeWaiting(robin, test, waiting);
+  assert.ok(s.reminders.tests(robin).length);
+  s.time.now = NINE;
+  await s.reminders.tick();
+  const before = s.reminders.list(robin);
+  // The app looked just before it was sent.
+  for (const key of [off, sent, test]) s.reminders.removeWaiting(robin, key, when);
+  assert.deepEqual(s.reminders.list(robin), before);
+  const nudges = s.nudges().length;
+  assert.equal(nudges, 2);
+  for (const key of [off, sent]) s.reminders.set(robin, key, { ...when, opensOn: "2027-07-01" });
+  s.time.now += 24 * 60 * 60_000;
+  await s.reminders.tick();
+  assert.equal(s.nudges().length, nudges);
+});
+
 test("people only see and change their own reminders", async () => {
   const s = setup();
   await s.reminders.setDm(robin, true);

@@ -224,15 +224,21 @@ const envelope = (letter, tag = "a") => {
 };
 
 // Fixes reminders that don't match the envelopes, for example after a change
-// in another app or a failed request. Never removes one: a letter that isn't
-// here may have been left behind by a host move.
+// in another app or a failed request. A letter that isn't here keeps its
+// reminder: it may have been left behind by a host move. One whose date we can't
+// read doesn't, because the date we'd use may be wrong.
 async function matchReminders({ api }, list) {
   const { reminders, reachable } = await api("GET", "/api/reminders");
   const byKey = new Map(reminders.map((r) => [r.letter, r]));
   // With no way to nudge someone, our server doesn't need their dates.
   for (const letter of reachable ? list : []) {
     const r = byKey.get(letter.key);
-    if (!letter.opensOn || isReady(letter) || r?.done) continue;
+    if (isReady(letter) || r?.done) continue;
+    if (!letter.opensOn) {
+      if (r && !r.test)
+        await api("DELETE", "/api/reminder/waiting", { letter: letter.key, opensOn: r.opensOn, timeZone: r.timeZone });
+      continue;
+    }
     if (r?.opensOn === letter.opensOn && r.timeZone === letter.timeZone) continue;
     await api("PUT", "/api/reminder", {
       letter: letter.key,

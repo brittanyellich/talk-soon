@@ -384,6 +384,28 @@ test("one letter with a date we can't read doesn't hide the others", async () =>
     }
 });
 
+test("a good date in a place we can't read doesn't open the letter", async () => {
+  // The day has come in UTC. We can't tell whether it has where they are.
+  const later = Date.parse("2026-12-31T01:00:00Z");
+  for (const bad of ["Bad/Zone", "", null, 5, undefined]) {
+    const what = JSON.stringify(bad);
+    const { host, letters } = setup();
+    const { key } = await letters.seal(input);
+    await odd(host, PEOPLE[0].did, key, { ...GOOD, opensOn: "2026-12-31", timeZone: bad });
+    const letter = await letters.envelope(key);
+    assert.deepEqual([letter.opensOn, letter.timeZone], [undefined, "UTC"], what);
+    for (const now of [later, later + 365 * 24 * 60 * 60_000]) {
+      assert.equal(isReady(letter, now), false, what);
+      assert.equal(canShow(letter, { now }), false, what);
+      await assert.rejects(letters.open(key, { now }), /still sealed/, what);
+    }
+    // Added by hand: we can't tell that it was already delivered, either.
+    assert.equal(isImported(readable({ ...GOOD, opensOn: "2020-01-01", importedAt: GOOD.writtenAt, timeZone: bad })), false, what);
+  }
+  assert.equal(isReady(readable({ ...GOOD, opensOn: "2026-12-31" }), later), false);
+  assert.equal(isReady(readable({ ...GOOD, opensOn: "2026-12-31", timeZone: "UTC" }), later), true);
+});
+
 test("a new date fixes a letter whose date can't be read", async () => {
   const { host, letters } = setup();
   const { key } = await letters.seal(input);
