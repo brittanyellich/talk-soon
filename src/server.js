@@ -17,13 +17,14 @@ const TYPES = {
   ".js": "text/javascript; charset=utf-8",
 };
 const FILES = new Map([
-  ...["ernest.webp", "post.webp", "preview.png", "favicon.ico", "site.webmanifest",
+  ...["ernest.webp", "ernest-wave.webp", "ernest-smile.webp", "post.webp", "preview.png", "favicon.ico", "site.webmanifest",
     ...[16, 32, 48, 180, 192, 512].map((size) => `icon-${size}.png`)].map((n) => [
     `/${n}`,
     `public/${n}`,
   ]),
   ["/", "public/index.html"],
   ["/style.css", "public/style.css"],
+  ["/start.js", "public/start.js"],
   ["/app.js", "public/app.js"],
   ["/agents.js", "public/agents.js"],
   ...["names", "dates", "letters", "agent-words"].map((n) => [

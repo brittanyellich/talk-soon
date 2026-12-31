@@ -14,6 +14,10 @@ The browser talks to the account host directly. Letter text never passes through
 
 To prove who is calling, the browser would send the reminder server a short-lived service token. The prototype uses a made-up one. See "Sign-in for the real version".
 
+## Look
+
+Colors are CSS variables in `public/style.css`, each with a light and a dark value. `public/start.js` runs before the page is drawn and applies someone's own choice of light or dark, kept only in their browser. Shared pieces are `.mail` (the airmail banner), `.art` (a picture from `post.webp`), `.mark` (the postmark), `.label` and `.link`.
+
 ## Records
 
 The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. Nothing is published under it and its DNS isn't set up. `src/shared/lexicons.js` builds these from it.

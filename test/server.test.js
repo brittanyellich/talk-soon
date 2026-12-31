@@ -181,3 +181,12 @@ test("every icon the page and manifest name is served at the size they say", asy
   const ico = await fetch(`${base}/favicon.ico`);
   assert.deepEqual([ico.status, ico.headers.get("content-type")], [200, "image/x-icon"]);
 });
+
+test("the look chosen in Settings is applied before the page is drawn", async (t) => {
+  const { base } = await start(t);
+  const html = await (await fetch(base)).text();
+  // A plain script in the head holds up drawing. A module wouldn't.
+  assert.ok(html.indexOf('<script src="/start.js"></script>') < html.indexOf("</head>"));
+  for (const path of ["/start.js", "/ernest-wave.webp", "/ernest-smile.webp"])
+    assert.equal((await fetch(base + path)).status, 200, path);
+});

@@ -1,22 +1,25 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#f7f3ea, #1d1b18);
-  --paper: light-dark(#fffdf7, #292622);
-  --ink: light-dark(#2d2820, #f0e9dc);
-  --soft: light-dark(#685f50, #b9ae9b);
-  --line: light-dark(#d9cfbb, #4a443a);
-  --accent: light-dark(#9c3328, #f0998c);
+  --bg: light-dark(#f8f4eb, #1d1b18);
+  --paper: light-dark(#fffdf6, #292622);
+  --ink: light-dark(#302920, #f0e9dc);
+  --soft: light-dark(#695b49, #d0c2af);
+  --line: light-dark(#d6cbb7, #554d41);
+  --accent: light-dark(#99372a, #f0998c);
+  --mail: light-dark(#edf0e9, #242f30);
+  --postal: light-dark(#496679, #bdd6e4);
   --on-accent: light-dark(#ffffff, #2a100c);
   --serif: Georgia, "Iowan Old Style", serif;
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
 body {
   margin: 0 auto;
-  max-width: 70rem;
-  padding: 1.25rem 1.25rem 4rem;
+  width: min(68.125rem, 90%);
   background: var(--bg);
   color: var(--ink);
-  font: 1rem/1.55 system-ui, sans-serif;
+  font: 1.0625rem/1.55 system-ui, sans-serif;
 }
 header { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: baseline; justify-content: space-between; }
 .brand { color: inherit; text-decoration: none; }
@@ -81,17 +84,18 @@ th:first-child, td:first-child { text-align: left; }
 .tests li { padding: 1rem 0; border-bottom: 1px solid var(--line); }
 .outbox { padding-left: 1.1rem; font-size: 0.92rem; overflow-wrap: anywhere; }
 
-header { align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 1rem; }
-.brand { display: flex; align-items: center; gap: .6rem; }
+header { align-items: center; border-bottom: 1px solid var(--line); padding: 1.25rem 0; }
+.brand { display: flex; align-items: center; gap: .75rem; }
 .brand svg { height: 1.75rem; fill: currentColor; }
-.brand::before, .envelope::before, .choices label:not(:last-child) span::before {
+.art, .brand::before, .envelope::before, .choices label:not(:last-child) span::before {
   content: ""; display: block; aspect-ratio: 1;
   background: url("/post.webp") 0 0 / 400% 200% no-repeat;
 }
-.brand::before { width: 3.3rem; margin: -.62rem; margin-right: -.25rem; }
-nav { flex-wrap: wrap; gap: .65rem 1.3rem; }
-nav a { color: inherit; font: bold 1rem var(--serif); text-decoration: none; }
+.brand::before { width: 4.5rem; margin: -1.125rem; }
+nav { gap: 2.125rem; }
+nav a { color: inherit; font: bold 1.125rem var(--serif); text-decoration: none; }
 nav a:is(:hover, [aria-current]), a.envelope:hover strong { text-decoration: underline; color: var(--accent); }
+nav a { text-underline-offset: 6px; }
 main:not(:has(.hero, .letters)), #test { max-width: 42rem; margin-inline: auto; }
 #notice:empty { margin: 0; }
 h1 { font-size: clamp(1.65rem, 3.3vw, 2.5rem); letter-spacing: -.035em; }
@@ -139,17 +143,59 @@ textarea {
 
 #menu { display: none; }
 /* Below this, the logo and every link, including Admin, don't fit on one row. */
-@media (max-width: 52rem) {
-  header { position: relative; flex-wrap: nowrap; }
-  #menu { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; }
-  #menu svg { width: 1.6rem; fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; }
+@media (max-width: 45rem) {
+  header { position: relative; flex-wrap: nowrap; padding: .875rem 0; }
+  .brand svg { height: 1.4rem; }
+  #menu { display: grid; place-items: center; width: 2.875rem; height: 2.875rem; min-height: 0; padding: 0; border: 0; color: var(--accent); }
+  #menu[aria-expanded="true"] { background: var(--line); }
+  #menu svg { width: 1.625rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  #menu[aria-expanded="false"] .cross, #menu[aria-expanded="true"] .bars { display: none; }
   nav { display: none; }
   #menu[aria-expanded="true"] + nav {
-    display: grid; gap: 0; position: absolute; z-index: 1; top: 100%; right: 0; min-width: 13rem;
-    margin-top: .5rem; padding: .5rem 0; border: 1px solid var(--line); border-radius: .5rem;
-    background: var(--paper); box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .18);
+    display: grid; gap: 0; position: absolute; z-index: 1; top: 100%; right: 0; width: min(14.375rem, 100%);
+    padding: .375rem; border: 1px solid var(--line); border-radius: .75rem;
+    background: var(--paper); box-shadow: 0 .625rem 1.75rem rgb(0 0 0 / .18);
   }
-  nav a { display: flex; align-items: center; min-height: 2.75rem; padding: 0 1.25rem; }
+  nav a { padding: .9rem; font-size: 1.1875rem; }
+  nav a + a { border-top: 1px solid var(--line); }
+}
+
+/* Shared pieces: small capitals, links that act like buttons, and airmail. */
+.label { color: var(--postal); font: bold .8125rem system-ui, sans-serif; letter-spacing: .15em; text-transform: uppercase; }
+.link {
+  min-height: 0; padding: 0; border: 0; background: none; color: var(--accent);
+  font-weight: 650; text-decoration: underline; text-underline-offset: 5px;
+}
+button.link:not(.quiet) { padding: 0; }
+.mail {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  border-radius: .875rem; background: var(--mail); overflow: hidden;
+}
+.mail::before, .mail::after {
+  content: ""; position: absolute; inset: 0 0 auto; height: 7px;
+  background: repeating-linear-gradient(-55deg, #ad5843 0 13px, transparent 13px 26px, #648192 26px 39px, transparent 39px 52px);
+}
+.mail::after { inset: auto 0 0; }
+/* A picture from post.webp. Set background-position to choose one. */
+.art { flex: none; }
+/* The postmark sits on a cream envelope in light and dark, so it stays blue. */
+.mark {
+  position: absolute; top: 32%; right: 16%; width: 23%; aspect-ratio: 1; transform: rotate(18deg);
+  display: grid; place-content: center; border: 5px double currentColor; border-radius: 50%;
+  background: #ffeac9bb; color: #314f64; text-align: center; text-transform: uppercase;
+  font: bold clamp(9px, 1vw, 12px)/1.1 var(--serif);
+}
+.mark b { font-size: 1.8em; }
+
+footer { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin-top: 4rem; padding: 1.75rem 0 2.5rem; }
+footer, #to-top { font: italic 1.125rem var(--serif); }
+footer p { display: flex; align-items: center; gap: .75rem; margin: 0; }
+footer img { width: 5.875rem; height: auto; }
+#to-top { min-height: 2.75rem; padding: 0; border: 0; background: none; color: inherit; font-weight: normal; }
+#to-top:hover { color: var(--accent); text-decoration: underline; }
+@media (max-width: 45rem) {
+  footer, footer p { flex-direction: column; text-align: center; }
+  footer p { gap: 0; }
 }
 /* The main button on a page. Small ones in lists and settings stay where they are. */
 main .actions { justify-content: center; }
