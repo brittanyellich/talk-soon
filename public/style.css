@@ -84,21 +84,21 @@ th:first-child, td:first-child { text-align: left; }
 
 header { align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 1rem; }
 .brand { display: flex; align-items: center; gap: .6rem; }
-.brand svg { height: 2.1rem; fill: currentColor; }
+.brand svg { height: 1.75rem; fill: currentColor; }
 .brand::before, .envelope::before, .choices label:not(:last-child) span::before {
   content: ""; display: block; aspect-ratio: 1;
   background: url("/post.webp") 0 0 / 400% 200% no-repeat;
 }
-.brand::before { width: 4rem; margin: -.75rem; margin-right: -.3rem; }
+.brand::before { width: 3.3rem; margin: -.62rem; margin-right: -.25rem; }
 nav { flex-wrap: wrap; gap: .65rem 1.3rem; }
 nav a { color: inherit; font: bold 1rem var(--serif); text-decoration: none; }
-nav a:hover, a.envelope:hover strong { text-decoration: underline; color: var(--accent); }
+nav a:is(:hover, [aria-current]), a.envelope:hover strong { text-decoration: underline; color: var(--accent); }
 main:not(:has(.hero, .letters)), #test { max-width: 42rem; margin-inline: auto; }
 #notice:empty { margin: 0; }
-h1 { font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -.035em; }
-h2, legend { font: bold 1.5rem var(--serif); }
+h1 { font-size: clamp(1.65rem, 3.3vw, 2.5rem); letter-spacing: -.035em; }
+h2, legend { font: bold 1.25rem var(--serif); }
 .hero { display: grid; grid-template-columns: 46% 54%; align-items: center; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
-.hero h1 { font-size: clamp(3rem, 6vw, 4.8rem); line-height: 1.04; max-width: 12ch; text-wrap: balance; }
+.hero h1 { font-size: clamp(2.5rem, 5vw, 4rem); line-height: 1.04; max-width: 12ch; text-wrap: balance; }
 .hero p { margin: 1.4rem 0; font-size: 1.12rem; }
 .ernest { display: block; width: 100%; height: auto; max-width: 25rem; margin: auto; }
 .hero .ernest { max-width: none; }
@@ -121,22 +121,36 @@ textarea { line-height: 2rem; background-image: repeating-linear-gradient(transp
 .choices label:nth-child(4) span::before { background-position: 100% 100%; }
 .choices input:checked + span { font-weight: bold; text-decoration: underline; }
 @media (max-width: 42rem) {
-  header { justify-content: center; }
-  nav { justify-content: center; }
   .hero { display: flex; flex-direction: column-reverse; text-align: center; padding-bottom: 2rem; }
-  .hero h1 { margin-inline: auto; font-size: 2.7rem; }
+  .hero h1 { margin-inline: auto; font-size: 2.25rem; }
   .hero .ernest { max-width: 19rem; }
   .choices { grid-template-columns: repeat(2,1fr); }
 }
 
-@media (max-width: 32rem) {
-  nav { display: grid; grid-template-columns: auto auto; text-align: center; }
+#menu { display: none; }
+/* Below this, the logo and every link, including Admin, don't fit on one row. */
+@media (max-width: 47rem) {
+  header { position: relative; flex-wrap: nowrap; }
+  #menu { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; }
+  #menu svg { width: 1.6rem; fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; }
+  nav { display: none; }
+  #menu[aria-expanded="true"] + nav {
+    display: grid; gap: 0; position: absolute; z-index: 1; top: 100%; right: 0; min-width: 13rem;
+    margin-top: .5rem; padding: .5rem 0; border: 1px solid var(--line); border-radius: .5rem;
+    background: var(--paper); box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .18);
+  }
+  nav a { display: flex; align-items: center; min-height: 2.75rem; padding: 0 1.25rem; }
 }
+/* The main button on a page. Small ones in lists and settings stay where they are. */
+main .actions { justify-content: center; }
+.actions > .error { flex-basis: 100%; margin: 0; text-align: center; }
+main > :is(.button, button:not(.quiet)) { display: block; width: fit-content; margin-inline: auto; text-align: center; }
 @media (prefers-reduced-motion: no-preference) {
   .choices input:checked + span::before { animation: stamp-down 320ms ease-out; }
   .ready::before { animation: special-delivery 540ms ease-out; }
   .paper { animation: unfold 440ms ease-out; transform-origin: top; }
   #notice.receipt::before { animation: stamp-down 400ms ease-out; }
+  #menu[aria-expanded="true"] + nav { animation: appear 120ms ease-out; }
 }
 #notice.receipt { display: flex; align-items: center; gap: .75rem; }
 #notice.receipt::before {
@@ -153,6 +167,7 @@ textarea { line-height: 2rem; background-image: repeating-linear-gradient(transp
   35% { transform: translateY(-10px) rotate(-4deg); }
   70% { transform: translateY(-2px) rotate(2deg); }
 }
+@keyframes appear { from { opacity: 0; } }
 @keyframes unfold {
   from { opacity: 0; transform: perspective(700px) rotateX(-14deg) translateY(12px); }
   to { opacity: 1; transform: none; }
