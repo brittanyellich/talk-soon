@@ -10,7 +10,7 @@ browser app ──(sign-in, letters)──────────▶ the person
      └──(who, when, how, which letter)────▶ reminder server ──▶ Bluesky DM / email
 ```
 
-The browser talks to the account host directly. Letter text never passes through our server, so it can't end up in our database or logs. The server gets no access to the account.
+The browser talks to the account host directly. Letter text never passes through our server, so it can't end up in our database or logs. The server gets no access to the account. Agents work differently: see "Agents".
 
 To prove who is calling, the browser would send the reminder server a short-lived service token. The prototype uses a made-up one. See "Sign-in for the real version".
 
@@ -21,7 +21,7 @@ The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domai
 | Name | Kind | Contents |
 |---|---|---|
 | `at.talksoon.space` | Space type, key `literal:self` | collections: envelope, letter |
-| `at.talksoon.envelope` | record, key `tid` | `opensOn` (calendar date), `timeZone`, optional `writtenAt` and `openedAt`; imported letters use `importedAt` and optional `writtenOn` |
+| `at.talksoon.envelope` | record, any key | `opensOn` (calendar date), `timeZone`, optional `writtenAt` and `openedAt`; imported letters use `importedAt` and optional `writtenOn` |
 | `at.talksoon.letter` | record, same key as its envelope | `text` (up to 100,000 bytes) |
 
 - One Space per person, in their own account, using `com.atproto.personalspace.policy`.
@@ -46,6 +46,7 @@ It stores:
 | people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
+| agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
 A reminder is finished once its letter is due, or when the person turns that letter's reminder off. The date is then deleted. The letter key stays so the reminder can't be set again by accident. Test letters also keep their send time, to show in the admin's list.
@@ -104,6 +105,25 @@ Before connecting them:
 - The server doesn't store when a letter was written, so the email leaves the date out unless it's given one.
 - The unsubscribe link needs a page that works without signing in. Like confirming, opening it should only show a button.
 - The old address has to be read before a change replaces it.
+
+## Agents
+
+`POST /mcp` offers four tools: `create_letter`, `list_future_letters`, `list_past_letters` and `get_letter`. There's no tool to delete a letter, change a date or change settings.
+
+- **Lists** give dates and keys, never the words.
+- **Sealed letters:** `get_letter` gives the date instead of the words. Opening one early needs `open_early: true`. That's a request to the agent, not a lock. Opening marks the letter as opened, the same as in the app.
+- **Retries:** the agent makes a random ID for each letter, and the record key is worked out from it. Trying again with the same ID finds the first letter. If the words or date differ, nothing changes. A retry after the person has deleted the letter would save it again.
+- **The person's choice:** the tool asks the agent to show the words and date first. We can't check that it did.
+- **Reminders** follow the person's existing settings, including delivery being off. If the person turns off or deletes this reminder, or deletes their Talk Soon account, while the letter is being saved, that newer choice wins.
+- An agent can't create the Space, so the person needs to have written a letter in the browser first.
+
+Letter text does pass through our server here. It's never saved, logged, counted or put in an error. Tests seal a marker phrase, make each step fail with that phrase in the error, and look for it everywhere else.
+
+**What agents are told** comes from one file, `src/agent-guide.js`. It writes the instructions sent when an agent connects, `/llms.txt`, the page people can share at `/agents`, the sign-in details, and the reply to an agent that isn't signed in. The wording and format come from agent-app-kit, copied into `src/vendor`.
+
+Until agents can connect online, `/agents` and the sign-in details don't exist, and `/llms.txt` describes only the website. The kit's code won't start without real session lengths.
+
+**What's pretend:** connecting gives the person a token to paste. The real version needs its own sign-in and consent page for agents, and a separate permission from the person's account host, stored so that our database alone can't use it. The app's wording describes that real version. None of it is built.
 
 ## Sign-in for the real version (not built or tested)
 

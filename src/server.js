@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createAgentGuide } from "./agent-guide.js";
+import { answer } from "./mcp.js";
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TYPES = {
   ".png": "image/png",
@@ -22,18 +25,32 @@ const FILES = new Map([
   ["/", "public/index.html"],
   ["/style.css", "public/style.css"],
   ["/app.js", "public/app.js"],
-  ...["names", "dates", "letters"].map((n) => [
+  ["/agents.js", "public/agents.js"],
+  ...["names", "dates", "letters", "agent-words"].map((n) => [
     `/shared/${n}.js`,
     `src/shared/${n}.js`,
   ]),
 ]);
 
+// The logo from the app's page, linking home from another page.
+const brand = async () =>
+  /<a class="brand"[^]*?<\/a>/.exec(await readFile(join(ROOT, "public/index.html"), "utf8"))[0]
+    .replace('href="#/"', 'href="/"');
+
+const MAX_BODY = 1_000_000;
 async function body(req) {
-  let text = "";
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    text += chunk;
-    if (text.length > 1_000_000) throw Object.assign(new Error("Too large"), { status: 413 });
+    size += chunk.length;
+    // Read a little past the limit without keeping it, so the answer gets
+    // through. Hang up on anything far bigger.
+    if (size > 10 * MAX_BODY) break;
+    if (size <= MAX_BODY) chunks.push(chunk);
   }
+  if (size > MAX_BODY) throw Object.assign(new Error("Too large"), { status: 413 });
+  // Joined first: a character can be split between two chunks.
+  const text = Buffer.concat(chunks).toString("utf8");
   if (!text) return {};
   try {
     return JSON.parse(text);
@@ -113,7 +130,7 @@ export async function startHost({ host, people, port, origin }) {
   return listen(handler, port);
 }
 
-export async function startApp({ reminders, people, admins, clock, test, port, hostUrl }) {
+export async function startApp({ reminders, people, admins, clock, test, port, hostUrl, callHost, guide = createAgentGuide(), log = console.error }) {
   // Checked on every request. Gives the admin's DID, or nothing.
   const adminOf = (req) => {
     try {
@@ -127,6 +144,7 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
       ...(admins.has(did) && { admin: true }),
+      ...(guide.online && { agentPage: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
     "DELETE /api/me": (did) => {
@@ -136,6 +154,12 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     // Says only that a letter was sealed in the browser. Not which one.
     "POST /api/sealed": () => {
       reminders.countSealed("browser");
+      return {};
+    },
+    "GET /api/agents": (did) => ({ agents: reminders.agents(did) }),
+    "POST /api/agents": (did, { name }) => reminders.addAgent(did, name),
+    "DELETE /api/agents": (did, { id }) => {
+      reminders.removeAgent(did, id);
       return {};
     },
     "POST /api/imported": () => {
@@ -206,10 +230,37 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     "POST /test/asleep": ({ asleep }) => test.sleep(!!asleep),
     "POST /test/start-over": () => test.startOver(),
   };
+  // Agents. Each request brings the token its person was given when connecting.
+  const agentOwner = (req) => {
+    const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    return token && reminders.agentOwner(token);
+  };
+  const mcp = async (req, res) => {
+    const refuse = () => {
+      const { status, headers, body: text } = guide.refuse(!!req.headers.authorization);
+      res.writeHead(status, headers);
+      res.end(text);
+    };
+    if (req.method !== "POST")
+      return reply(res, 405, { error: "MethodNotAllowed", message: "Use POST." }, { allow: "POST" });
+    if (!agentOwner(req)) return refuse();
+    const message = await body(req);
+    // Again, in case it was disconnected while the message was arriving.
+    const did = agentOwner(req);
+    if (!did) return refuse();
+    const result = await answer(message, {
+      did, reminders, log, instructions: guide.instructions, now: clock.now(), appUrl: `http://${req.headers.host}`,
+      call: async (_, name, input) => callHost(did, name, input),
+    });
+    if (result) return reply(res, 200, result);
+    res.writeHead(202);
+    res.end();
+  };
   const handler = async (req, res, actual) => {
     guard(req, actual, `http://${req.headers.host}`);
     const path = new URL(req.url, "http://localhost").pathname;
     const route = `${req.method} ${path}`;
+    if (path === "/mcp") return mcp(req, res);
     if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
     if (Object.hasOwn(routes, route)) {
       const did = caller(req, people);
@@ -223,17 +274,25 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     // Everyone else gets the same answer as for an address that doesn't exist.
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(req);
     if (admin) return reply(res, 200, await adminRoutes[route](admin, await body(req)));
-    if (req.method !== "GET" || !FILES.has(path))
+    if (req.method === "GET" && guide.metadata.has(path)) return reply(res, 200, guide.metadata.get(path));
+    const written = req.method === "GET" && {
+      "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],
+      ...(guide.online && { "/agents": async () => [TYPES[".html"], guide.page(await brand())] }),
+    }[path];
+    if (!written && (req.method !== "GET" || !FILES.has(path)))
       return reply(res, 404, { error: "NotFound", message: "Not found." });
     const file = FILES.get(path);
+    const [type, content] = written
+      ? await written()
+      : [TYPES[extname(file)], await readFile(join(ROOT, file))];
     res.writeHead(200, {
-      "content-type": TYPES[extname(file)],
+      "content-type": type,
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     });
-    res.end(await readFile(join(ROOT, file)));
+    res.end(content);
   };
   return listen(handler, port);
 }

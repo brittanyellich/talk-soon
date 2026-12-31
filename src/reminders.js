@@ -57,6 +57,10 @@ export function createReminders({
       next_try INTEGER NOT NULL, reason TEXT,
       test INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (did, letter, channel)) STRICT;
+    -- Agents a person has connected. Only a hash of the token is kept.
+    CREATE TABLE IF NOT EXISTS agents (
+      id TEXT PRIMARY KEY, did TEXT NOT NULL, name TEXT NOT NULL,
+      token TEXT NOT NULL UNIQUE, added INTEGER NOT NULL) STRICT;
     -- Totals by week. Never says who, or which letter.
     CREATE TABLE IF NOT EXISTS totals (
       week TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL,
@@ -156,7 +160,7 @@ export function createReminders({
       .run(day.toISOString().slice(0, 10), name);
   };
   const checkLetter = (letter) => {
-    if (typeof letter !== "string" || !/^[2-7a-z]{13}$/.test(letter))
+    if (typeof letter !== "string" || !/^([2-7a-z]{13}|[2-7a-z]{26})$/.test(letter))
       throw new ReminderError(400, "That isn't a letter key.");
   };
   const finish = (row, status, reason = null, next = 0) =>
@@ -282,10 +286,28 @@ export function createReminders({
     forget(did) {
       stopped(did, "account");
       together(() => {
-        for (const table of ["people", "reminders", "deliveries"])
+        for (const table of ["people", "reminders", "deliveries", "agents"])
           q(`DELETE FROM ${table} WHERE did = ?`).run(did);
       });
     },
+
+    // Returns the token once. After that nobody can see it again.
+    addAgent(did, name) {
+      const label = typeof name === "string" ? name.replace(/\p{C}/gu, "").trim() : "";
+      if (!label || label.length > 60) throw new ReminderError(400, "Give the agent a name, up to 60 characters.");
+      if (q("SELECT count(*) AS n FROM agents WHERE did = ?").get(did).n >= 20)
+        throw new ReminderError(409, "You have 20 agents connected. Disconnect one first.");
+      const token = randomBytes(32).toString("base64url");
+      q("INSERT INTO agents (id, did, name, token, added) VALUES (?, ?, ?, ?, ?)")
+        .run(randomBytes(16).toString("hex"), did, label, hash(token), now());
+      return { token };
+    },
+    agents: (did) => q("SELECT id, name, added FROM agents WHERE did = ? ORDER BY added DESC").all(did).map((a) => ({ ...a })),
+    removeAgent: (did, id) => {
+      q("DELETE FROM agents WHERE did = ? AND id = ?").run(did, typeof id === "string" ? id : "");
+    },
+    // Whose agent this is, or undefined.
+    agentOwner: (token) => q("SELECT did FROM agents WHERE token = ?").get(hash(token))?.did,
 
     // `where` is set by our own code, never by the caller.
     countSealed(where) {
@@ -461,7 +483,7 @@ export function createReminders({
       await mine;
     },
     start: settle,
-    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM totals;"),
+    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals;"),
     close: () => db.close(),
   };
 }

@@ -21,7 +21,7 @@ export const lexicons = [
     defs: {
       main: {
         type: "record",
-        key: "tid",
+        key: "any",
         description:
           "The outside of a letter. Says nothing about what's inside. The letter has the same record key. It counts as opened if it has openedAt, or if it has importedAt and opensOn is no later than the importedAt day in timeZone.",
         record: {
@@ -69,7 +69,7 @@ export const lexicons = [
     defs: {
       main: {
         type: "record",
-        key: "tid",
+        key: "any",
         description: "The letter's text. Read it only when the person opens it.",
         record: {
           type: "object",

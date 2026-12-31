@@ -6,7 +6,7 @@ Letters live in the person's own account, so any app they allow can deliver them
 
 One private Space per person: `at:space/<their DID>/at.talksoon.space/self`, using `com.atproto.personalspace.policy`.
 
-Each letter is two records with the same key:
+Each letter is two records with the same key. Don't sort by key: letters written with an agent have keys that say nothing about when they were written.
 
 | Record | Fields |
 |---|---|

@@ -1,3 +1,4 @@
+import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
 import {
   PRESETS,
   addDays,
@@ -45,6 +46,7 @@ let clockGap = 0;
 let me = sessionStorage.getItem("person");
 let letters;
 let isAdmin = false;
+let agentPage = false;
 let draft = { text: "", choice: "1y", custom: "" };
 const now = () => Date.now() + clockGap;
 
@@ -192,6 +194,57 @@ async function pastPage() {
   ];
 }
 
+const agentPrivacy = () => [
+  el("h2", {}, "If you use an agent"),
+  ...AGENT_PRIVACY.map((text) => el("p", {}, text)),
+  ...(agentPage ? [el("p", {}, el("a", { href: "/agents" }, "How to use Talk Soon with your agent"))] : []),
+];
+
+async function agentsPage() {
+  const { agents } = await api("GET", "/api/agents");
+  const error = errorLine();
+  const name = el("input", { type: "text", id: "agent-name", maxlength: "60", autocomplete: "off" });
+  const connected = el("div", { role: "status", class: "connected" });
+  const listError = errorLine();
+  const list = el("div", {});
+  const showAgents = (items) => list.replaceChildren(items.length
+    ? el("ul", { class: "tests" }, items.map((a) => el("li", {},
+        el("strong", {}, a.name),
+        el("p", {}, `Connected ${showDate(localDate(a.added, zone))}`),
+        el("button", { class: "quiet", type: "button", "aria-label": `Disconnect ${a.name}`, onclick: act(listError, async () => {
+          await api("DELETE", "/api/agents", { id: a.id });
+          await render();
+          say(`${a.name} is disconnected.`);
+          main.focus();
+        }) }, "Disconnect"))))
+    : el("p", { class: "soft" }, "None yet."));
+  showAgents(agents);
+  return [
+    el("h1", {}, "Agents"),
+    el("p", {}, "Connect an AI agent to write letters with you, see what's coming, and open letters that have arrived."),
+    el("p", {}, AGENT_ACCESS),
+    el("form", { noValidate: true, onsubmit: act(error, async () => {
+      const { token } = await api("POST", "/api/agents", { name: name.value });
+      const command = `claude mcp add --transport http talk-soon ${location.origin}/mcp --header "Authorization: Bearer ${token}"`;
+      const code = el("code", { tabindex: "0" }, command);
+      name.value = "";
+      showAgents((await api("GET", "/api/agents")).agents);
+      connected.replaceChildren(
+        el("p", {}, "Connected. To try it with Claude Code, run this. We won't show it again."),
+        el("pre", {}, code));
+    }) },
+      el("label", { for: "agent-name" }, "Agent's name"), name,
+      el("p", { class: "soft" }, "The prototype gives you a code to paste. The real version will use a sign-in page instead."),
+      error,
+      el("div", { class: "actions" }, el("button", {}, "Connect an agent"))),
+    connected,
+    el("h2", {}, "Connected agents"),
+    list,
+    listError,
+    ...agentPrivacy(),
+  ];
+}
+
 const aboutPage = () => [
   el("h1", {}, "About Talk Soon"),
   el("p", {}, "Talk Soon is for writing letters to your future self. Write one, pick a date, and seal it. When the day comes, you can open it, and we'll send you a reminder if you'd like one."),
@@ -200,6 +253,7 @@ const aboutPage = () => [
     ", not ours, so they stay with you even if this app goes away."),
   el("h2", { id: "privacy", tabindex: "-1" }, "Who can read your letters"),
   el("p", {}, "Private, but not end-to-end encrypted. Whoever runs your account host could technically read your letters."),
+  ...agentPrivacy(),
   el("h2", {}, "About Ernest"),
   ernest(),
   el("p", {}, "Ernest enjoys long walks, damp mornings, and a very organized filing system."),
@@ -217,7 +271,7 @@ async function addPage() {
   const error = errorLine();
   return [
     el("h1", {}, "Add a past letter"),
-    el("p", {}, "Paste a letter your past self already sent you. It goes straight to your account and into Past letters. We never receive the words."),
+    el("p", {}, "Paste a letter your past self already sent you. It goes straight from your browser to your account. We never receive the words."),
     el("form", { noValidate: true, onsubmit: act(error, async (event) => {
       const another = event.submitter?.value === "another";
       await letters.addPast({
@@ -589,8 +643,9 @@ async function remindersPage() {
       delivery ? "Turn off delivery" : "Turn on delivery"),
     switchError,
     el("h2", {}, "What we keep"),
-    el("p", {}, "Your letter goes straight from your browser to your account. We never receive the words."),
+    el("p", {}, "Letters you write in the browser go straight to your account. We never receive the words. Letters you write with an agent pass through our server. ", el("a", { href: "#/about" }, "How that works"), "."),
     el("p", {}, "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
+    el("p", {}, "For each agent you connect, we keep its name and when you connected it."),
     el("p", {}, "We also count letters sealed and reminders sent, as totals that don't say who."),
     el("a", { href: "#/delete" }, "Delete my Talk Soon account"),
   ];
@@ -614,7 +669,7 @@ function deletePage() {
   };
   return [
     el("h1", {}, "Delete your Talk Soon account"),
-    el("p", {}, "This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders and delivery history. We won't send you anything else."),
+    el("p", {}, "This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders, delivery history and connected agents. We won't send you anything else."),
     el("p", {}, "Your letters stay in your own account, so they'll be here if you come back. Reminders will stay off until you turn them on."),
     el("button", { class: "quiet", type: "button", onclick: act(error, download) }, "Download my letters"),
     el("form", { onsubmit: act(error, async () => {
@@ -789,12 +844,15 @@ async function render() {
   try {
     // Letters come from the person's own account, so they still open when our
     // server is down.
-    isAdmin = !!(await api("GET", "/api/settings").catch(() => null))?.admin;
+    const mySettings = await api("GET", "/api/settings").catch(() => null);
+    isAdmin = !!mySettings?.admin;
+    agentPage = !!mySettings?.agentPage;
     $("admin-link").hidden = !isAdmin;
     nodes = await ({
       past: pastPage,
       add: addPage,
       about: aboutPage,
+      agents: agentsPage,
       ernest: aboutPage, // The page's old address.
       write: writePage,
       letter: () => letterPage(value),

@@ -21,6 +21,10 @@ Open http://localhost:4310. **Test controls** at the bottom of the page let you:
 
 Sign in as Morgan to see the admin page: totals, and test letters that arrive in 5 minutes.
 
+To try the agent tools, open **Agents**, connect one, and run the command it shows. It works on made-up letters only. Write one letter in the browser first.
+
+The page people can share about agents stays hidden until agents can connect online. To see it, run `npm start -- --preview-agents` and open http://localhost:4310/agents.
+
 `npm test` runs the tests. `npm run reset` clears the made-up data; stop the app first.
 
 ## How it fits together
@@ -28,6 +32,8 @@ Sign in as Morgan to see the admin page: totals, and test letters that arrive in
 - `src/shared/names.js`: the record name prefix, in one place
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
+- `src/agent-tools.js` and `src/mcp.js`: the four agent tools
+- `src/agent-guide.js`: everything agents are told, in one place
 - `docs/records.md`: the record format, for other apps
 - `src/rename.js`: carries over letters saved under the first placeholder name
 - `src/reminders.js`: who to nudge, when and how
