@@ -46,6 +46,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
   });
   const tabs = new BroadcastChannel("talksoon.sign-in");
   let me = null; // { did, name, id, oauth, ended }
+  let news = 0; // Goes up when someone signs in or out in another tab.
 
   // Their account host says the sign-in is over. Nothing more goes out for this
   // person, here or in another tab. Signing in again makes a new one.
@@ -117,12 +118,10 @@ export async function createSession({ el, render, changed, keepWriting }) {
     try {
       const { session: oauth, state } = await client.initCallback();
       back = state;
-      const { scope } = await oauth.getTokenInfo(false);
-      if (!grantedAll(scope, { did: oauth.did, service: config.service })) {
-        await revoke(oauth);
-        throw problem("Talk Soon needs all of those permissions to keep your letters, so you're not signed in.");
-      }
       try {
+        const { scope } = await oauth.getTokenInfo(false);
+        if (!grantedAll(scope, { did: oauth.did, service: config.service }))
+          throw problem("Talk Soon needs all of those permissions to keep your letters, so you're not signed in.");
         const { did, handle } = await openSession({ oauth });
         me = { did, name: handle ?? did, id: crypto.randomUUID(), oauth };
       } catch (error) {
@@ -145,32 +144,60 @@ export async function createSession({ el, render, changed, keepWriting }) {
       history.replaceState(null, "", /^#\/[\w/-]*$/.test(back ?? "") ? back : "#/letters");
     }
   }
-  // Still signed in from last time?
+  // Still signed in from last time? This can take a while, and someone may sign
+  // in or out in another tab meanwhile. So it only counts if it's still about
+  // whoever this browser remembers. Undefined if newer news has taken over.
   async function restore() {
-    const who = remembered();
-    if (!who) return "";
-    try {
-      me = { ...who, oauth: await client.restore(who.did, false) };
-      return "";
-    } catch (error) {
-      if (hasEnded(error)) {
-        remember(null);
-        return "Your sign-in has ended. Sign in again.";
+    const mine = news;
+    for (;;) {
+      const who = remembered();
+      if (!who) return "";
+      let oauth, error;
+      try {
+        oauth = await client.restore(who.did, false);
+      } catch (problem) {
+        error = problem;
       }
-      return "We couldn't reach your account host. Reload to try again.";
+      if (mine !== news) return;
+      if (remembered()?.id !== who.id) continue;
+      if (oauth) {
+        me = { ...who, oauth };
+        return "";
+      }
+      if (!hasEnded(error)) return "We couldn't reach your account host. Reload to try again.";
+      remember(null);
+      return "Your sign-in has ended. Sign in again.";
     }
   }
+  // The page isn't showing anything yet, so news only means looking again.
+  async function start() {
+    const failed = client.readCallbackParams() ? await arrive() : "";
+    if (me) return "";
+    let found;
+    do found = await restore(); while (found === undefined);
+    // Their sign-in didn't work, but someone is signed in from another tab.
+    if (failed && me) return `That sign-in didn't finish. You're signed in as ${me.name}.`;
+    return failed && !remembered() ? failed : found;
+  }
 
-  let note = client.readCallbackParams() ? await arrive() : await restore();
+  tabs.onmessage = ({ data }) => {
+    if (!data.ended) news++;
+  };
+  let note = await start();
   // Someone signed in or out in another tab. One browser is one person.
   tabs.onmessage = async ({ data }) => {
     if (data.ended) return me?.id === data.ended && end(me, false);
+    const mine = ++news;
     note = "";
     // The same person again: the letter they're writing here carries over once
     // the new sign-in is ready. Anyone else: clear the page straight away.
     if (data === "in" && me && remembered()?.did === me.did) me.ended = true;
     else be(null);
-    if (data === "in") note = await restore();
+    if (data === "in") {
+      const found = await restore();
+      if (mine !== news) return;
+      note = found;
+    }
     changed(note);
     await render();
   };

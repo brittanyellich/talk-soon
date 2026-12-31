@@ -93,6 +93,19 @@ test("a sign-in token that's wrong in any way is refused, always with the same a
   await sessions.check(good);
 });
 
+test("nobody is looked up unless we expect them", async (t) => {
+  const { call, token, signIn, identity } = await app(t, { invited: new Set([ROBIN]) });
+  const cookie = await signIn(ROBIN);
+  const asked = [];
+  const { person } = identity;
+  identity.person = (did) => (asked.push(did), person(did));
+  assert.equal((await call("POST", "/api/session", { input: { token: await token(SAM) } })).status, 403);
+  assert.equal((await call("DELETE", "/api/me", { as: ROBIN, cookie, headers: { "x-sign-in-proof": await token(SAM) } })).status, 401);
+  assert.deepEqual(asked, []);
+  assert.equal((await call("DELETE", "/api/me", { as: ROBIN, cookie, headers: { "x-sign-in-proof": await token() } })).status, 200);
+  assert.deepEqual(asked, [ROBIN]);
+});
+
 test("a replaced key stops working straight away", async () => {
   const { sessions, token, keys } = await setup();
   const before = await token();

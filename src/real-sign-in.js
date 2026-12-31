@@ -45,8 +45,7 @@ export function createRealSignIn({ origin, service, sessions, identity, invited,
       return { value: { did } };
     },
     "POST /api/session": async (req, { token }) => {
-      const { did, handle } = await sessions.check(token);
-      mayUse(did);
+      const { did, handle } = await sessions.check(token, mayUse);
       sessions.close(cookieOf(req));
       return { value: { did, handle }, headers: setCookie(sessions.open(did), 12 * 60 * 60) };
     },
@@ -76,8 +75,9 @@ export function createRealSignIn({ origin, service, sessions, identity, invited,
     },
     async prove(req, did, path, input) {
       if (!needsProof(req.method, path, input)) return;
-      const person = await sessions.check(req.headers["x-sign-in-proof"] ?? "");
-      if (person.did !== did) throw problem(401, "Sign in again.", "SignInAgain");
+      await sessions.check(req.headers["x-sign-in-proof"] ?? "", (from) => {
+        if (from !== did) throw problem(401, "Sign in again.", "SignInAgain");
+      });
     },
     forget: (did) => sessions.closeAll(did),
   };

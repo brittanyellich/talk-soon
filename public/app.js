@@ -866,6 +866,8 @@ function deletePage(person) {
       deleting(null);
       return count;
     });
+    // Signing out is for whoever is here now, so make sure it's still them.
+    person.check();
     if (!left) return leave("Your Talk Soon account and your letters are deleted.");
     show([
       el("h1", {}, "Some letters are still there"),

@@ -16,8 +16,10 @@ export function createSessions({ db, now, service, identity }) {
     db.run("DELETE FROM used_tokens WHERE ends <= ?", now());
   };
 
-  // Gives the person's DID and handle, or refuses. Never says why.
-  async function check(token) {
+  // Gives the person's DID and handle, or refuses. Never says why. `expect` can
+  // refuse whoever the token says it's from. That comes before looking them up,
+  // so a stranger can't make us fetch an address they chose.
+  async function check(token, expect = () => {}) {
     let head, body, parts;
     try {
       parts = token.split(".");
@@ -34,6 +36,7 @@ export function createSessions({ db, now, service, identity }) {
       body.exp > seconds && body.exp <= seconds + 65 && body.iat <= seconds + 5 && body.exp - body.iat <= 60 &&
       typeof body.jti === "string" && body.jti.length >= 16 && body.jti.length <= 200 && typeof body.iss === "string";
     if (!fine) throw refuse();
+    expect(body.iss);
     let person;
     try {
       person = await identity.person(body.iss);
