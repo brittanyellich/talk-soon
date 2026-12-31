@@ -155,7 +155,14 @@ textarea {
 main .actions { justify-content: center; }
 .actions > .error { flex-basis: 100%; margin: 0; text-align: center; }
 main > :is(.button, button:not(.quiet)) { display: block; width: fit-content; margin-inline: auto; text-align: center; }
+.seal { display: inline-flex; align-items: center; gap: .6rem; }
+/* The seal is close to the button's red, so it sits on a cream circle. */
+.seal::before {
+  content: ""; flex: none; width: 2.1rem; aspect-ratio: 1; margin: -.6rem 0 -.6rem -.5rem; border-radius: 50%;
+  background: #fffdf7 url("/post.webp") -.54rem -.69rem / 12.8rem 6.4rem no-repeat;
+}
 @media (prefers-reduced-motion: no-preference) {
+  .seal:is(:active, :disabled)::before { animation: stamp-down 320ms ease-out; }
   .choices input:checked + span::before { animation: stamp-down 320ms ease-out; }
   .ready::before { animation: special-delivery 540ms ease-out; }
   .paper { animation: unfold 440ms ease-out; transform-origin: top; }
