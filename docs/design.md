@@ -43,22 +43,24 @@ It stores:
 
 | Table | Contents |
 |---|---|
-| people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed |
-| reminders | DID, letter key, date, time zone, when to send |
+| people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. An address nobody confirms is deleted after 24 hours. |
+| reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
 | totals | week, what was counted, how many |
 
-If someone has delivery off, or has chosen neither DM nor email, the server keeps no letter dates for them.
+A reminder is finished once its letter is due, or when the person turns that letter's reminder off. The date is then deleted. The letter key stays so the reminder can't be set again by accident. Test letters also keep their send time, to show in the admin's list.
+
+If someone has delivery off, or has no DM or confirmed email turned on, the server keeps no letter dates for them. When they confirm an address, the app adds their future letters. If they confirm in a browser where they aren't signed in, that happens the next time they open the app, so the confirmation page has to say so.
 
 ### Turning delivery off
 
-One switch stops every DM and email and keeps the person's choices. Everything queued is deleted, and the switch is checked again right before each send. A message already handed to Bluesky or an email provider can't be called back. Turning it on again adds reminders for future letters only.
+One switch stops every DM and email and keeps the person's choices. Everything queued is stopped, and the switch is checked again right before each send. A message already handed to Bluesky or an email provider can't be called back, but if that send fails it isn't tried again, even if delivery is back on by then. Turning it on again adds reminders for future letters only.
 
 [Other apps can deliver the letters](records.md).
 
 ### Deleting a Talk Soon account
 
-This deletes everything the server holds about the person. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
+This deletes everything the server holds about the person. A request that was already in progress can't add them back. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
 
 ### Totals
 
@@ -74,7 +76,7 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 1. Each letter and channel has one delivery row, and the row is marked "sending" before anything is sent.
 2. After a crash, a row stuck on "sending" is checked with the service first: for a DM, look in the app account's own conversation; for email, ask the provider using the same key.
-3. If it was sent, mark it sent. If it wasn't, send it. If we can't tell, don't send again. The letter still shows as arrived in the app.
+3. If it was sent, mark it sent. If it wasn't, send it, unless the person turned it off meanwhile. If we can't tell, don't send again. The letter still shows as arrived in the app.
 4. After downtime, everything due goes out once, late.
 
 ### Bluesky DM

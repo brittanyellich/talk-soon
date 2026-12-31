@@ -198,7 +198,7 @@ async function homePage() {
     unsent.length > 0 && el("p", { class: "error" },
       `We couldn't confirm every reminder for ${unsent.length === 1 ? "one letter" : unsent.length + " letters"}. Your letters are here either way.`),
     missing.map((r) => el("p", {},
-      `A letter due ${showDate(r.opensOn)} isn't in your account. It may have been deleted, or left behind when you moved hosts. `,
+      `${r.opensOn ? `A letter due ${showDate(r.opensOn)}` : "A letter you wrote"} isn't in your account. It may have been deleted, or left behind when you moved hosts. `,
       el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
         await api("DELETE", "/api/reminder", { letter: r.letter });
         await render();
@@ -508,7 +508,8 @@ async function remindersPage() {
     switchError,
     el("h2", {}, "What we keep"),
     el("p", {}, "Your letter goes straight from your browser to your account. We never receive the words."),
-    el("p", {}, "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. We also count letters sealed and reminders sent, as totals that don't say who."),
+    el("p", {}, "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
+    el("p", {}, "We also count letters sealed and reminders sent, as totals that don't say who."),
     el("a", { href: "#/delete" }, "Delete my Talk Soon account"),
   ];
 }
@@ -560,6 +561,7 @@ const TEST_TEXT = "This is a test letter. If a reminder brought you here, delive
 const STATUS = {
   pending: "waiting to try again",
   sending: "sending",
+  stopping: "sending when delivery was turned off",
   sent: "sent",
   failed: "couldn't send",
   unsure: "not sure it was sent",
@@ -634,6 +636,9 @@ function confirmPage(token) {
     el("p", {}, "We'll use it only to tell you when a letter is ready to open."),
     el("button", { type: "button", onclick: act(error, async () => {
       await request("/api/confirm", "POST", null, { token });
+      // We don't keep dates until there's an address to use. Add them now. If
+      // this fails, or the link was for another account, the next visit does it.
+      await letters.list().then(matchReminders).catch(() => {});
       go("#/reminders", "Email confirmed.");
     }) }, "Confirm email"),
     error,
@@ -657,7 +662,9 @@ async function render() {
   const [, page = "", value] = location.hash.split("/");
   let nodes;
   try {
-    isAdmin = !!(await api("GET", "/api/settings")).admin;
+    // Letters come from the person's own account, so they still open when our
+    // server is down.
+    isAdmin = !!(await api("GET", "/api/settings").catch(() => null))?.admin;
     $("admin-link").hidden = !isAdmin;
     nodes = await ({
       past: pastPage,

@@ -193,7 +193,13 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
     if (Object.hasOwn(routes, route)) {
       const did = caller(req, people);
-      return reply(res, 200, await routes[route](did, await body(req)));
+      return reply(res, 200, await reminders.during(did, async (request) => {
+        const input = await body(req);
+        // The account was deleted while this request was still arriving.
+        if (request.gone && route !== "DELETE /api/me")
+          throw Object.assign(new Error("Your Talk Soon account was just deleted."), { status: 409 });
+        return routes[route](did, input);
+      }));
     }
     // Everyone else gets the same answer as for an address that doesn't exist.
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(req);

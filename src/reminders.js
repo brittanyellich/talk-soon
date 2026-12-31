@@ -7,6 +7,11 @@ const RETRY_AFTER = [1, 10, 60, 360].map((n) => n * MINUTE);
 const RECHECK = 48 * 60 * MINUTE;
 const CONFIRM_FOR = 24 * 60 * MINUTE;
 export const TEST_DELAY = 5 * MINUTE;
+const CHANNELS = ["dm", "email"];
+// A finished reminder keeps only its letter key, so it can't be set again by
+// accident. Test letters keep their time, to show in the admin's list.
+const DONE = `done = 1, opens_on = '', time_zone = '',
+  send_at = CASE test WHEN 1 THEN send_at ELSE 0 END`;
 const hash = (token) => createHash("sha256").update(token).digest("hex");
 
 export class ReminderError extends Error {
@@ -24,9 +29,15 @@ export function createReminders({
   appUrl,
   log = () => {},
 }) {
+  // A problem writing the log must never look like a failed send.
+  const note = (text) => {
+    try {
+      log(text);
+    } catch {}
+  };
   const db = new DatabaseSync(file);
   db.exec(`
-    -- Together these leave no copy of a removed email address on disk.
+    -- Together these leave no copy of a removed email address in the database file.
     PRAGMA journal_mode = DELETE;
     PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS people (
@@ -83,20 +94,59 @@ export function createReminders({
       emailConfirmed: !!p?.confirmed,
     };
   };
+  // Where to send, or null if the person has turned this off.
+  const addressOf = ({ did, channel }) => {
+    const p = person(did);
+    if (!p?.delivery) return null;
+    if (channel === "dm") return p.dm ? did : null;
+    return p.confirmed ? p.email : null;
+  };
   // Whether there's any way to nudge this person. If not, the server has no
   // reason to know about their letters.
-  const reachable = (did) => {
-    const p = person(did);
-    return !!p?.delivery && (!!p.dm || !!p.email);
-  };
-  // Forgets letters still waiting. The app adds future ones back if the person
-  // turns a reminder on again, so letters that arrived meanwhile stay quiet.
-  const forgetWaiting = (did) => {
+  const reachable = (did) => CHANNELS.some((channel) => addressOf({ did, channel }));
+  // Run after any change to someone's choices. Stops what they turned off, for
+  // good: turning it back on later doesn't revive a nudge from before. If
+  // nothing is left on, it also forgets the letters still waiting. The app adds
+  // future ones back when the person turns a reminder on again.
+  const tidy = (did) => {
+    for (const channel of CHANNELS) {
+      if (addressOf({ did, channel })) continue;
+      q("UPDATE deliveries SET status = 'off' WHERE did = ? AND channel = ? AND status = 'pending'")
+        .run(did, channel);
+      // Already on its way out. It may arrive, but it won't be tried again.
+      q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND channel = ? AND status = 'sending'")
+        .run(did, channel);
+    }
     if (reachable(did)) return;
-    q("DELETE FROM deliveries WHERE did = ? AND status = 'pending' AND test = 0").run(did);
     q("DELETE FROM reminders WHERE did = ? AND done = 0 AND test = 0").run(did);
-    q("UPDATE deliveries SET status = 'off' WHERE did = ? AND status = 'pending'").run(did);
-    q("UPDATE reminders SET done = 1 WHERE did = ? AND test = 1").run(did);
+    q(`UPDATE reminders SET ${DONE} WHERE did = ? AND done = 0`).run(did);
+  };
+  // An address nobody confirmed may be a stranger's. Don't keep it.
+  const dropUnconfirmed = () =>
+    q(`UPDATE people SET email = NULL, token = NULL, token_ends = NULL
+       WHERE confirmed = 0 AND token_ends <= ?`).run(now());
+
+  // Databases from before finished reminders lost their dates.
+  together(() => {
+    q(`UPDATE reminders SET ${DONE} WHERE done = 1`).run();
+    dropUnconfirmed();
+    for (const { did } of q("SELECT did FROM people").all()) tidy(did);
+  });
+
+  // Requests that are waiting for something. Deleting an account marks its
+  // requests as gone, so an older one can't bring the person back.
+  const waiting = new Set();
+  const during = async (did, work) => {
+    const request = { did, gone: false, off: false };
+    waiting.add(request);
+    try {
+      return await work(request);
+    } finally {
+      waiting.delete(request);
+    }
+  };
+  const mark = (did, what) => {
+    for (const request of waiting) if (request.did === did) request[what] = true;
   };
   const count = (name) => {
     const day = new Date(now());
@@ -111,6 +161,13 @@ export function createReminders({
   };
   const finish = (row, status, reason = null, next = 0) =>
     together(() => {
+      // Turned off while it was being sent, so don't try again. This holds even
+      // if it was turned back on since.
+      if (status === "pending") {
+        const saved = q("SELECT status FROM deliveries WHERE did = ? AND letter = ? AND channel = ?")
+          .get(row.did, row.letter, row.channel);
+        if (saved?.status === "stopping" || !addressOf(row)) [status, next] = ["off", 0];
+      }
       q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?
          WHERE did = ? AND letter = ? AND channel = ?`).run(
         status, reason, next, row.did, row.letter, row.channel);
@@ -118,17 +175,22 @@ export function createReminders({
       if (status === "sent") count(`sent_${row.channel}`);
       if (status === "failed" || status === "unsure") count(status);
     });
-  const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
-  const addressOf = (row) => {
-    const p = person(row.did);
-    if (!p?.delivery) return null;
-    if (row.channel === "dm") return p?.dm ? row.did : null;
-    return p?.confirmed ? p.email : null;
+  // A letter whose moment has passed is saved as finished, with no date.
+  const save = (did, letter, { opensOn, timeZone }) => {
+    const at = nudgeAt({ opensOn, timeZone });
+    const late = at <= now();
+    q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, done)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (did, letter) DO UPDATE SET opens_on = excluded.opens_on,
+         time_zone = excluded.time_zone, send_at = excluded.send_at,
+         done = excluded.done WHERE test = 0`).run(
+      did, letter, late ? "" : opensOn, late ? "" : timeZone, late ? 0 : at, late ? 1 : 0);
   };
+  const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
 
-  // Rows left on "sending" by a crash: ask the service before trying again.
+  // Rows left partway by a crash: ask the service before trying again.
   async function settle() {
-    for (const row of q("SELECT * FROM deliveries WHERE status = 'sending'").all()) {
+    for (const row of q("SELECT * FROM deliveries WHERE status IN ('sending', 'stopping')").all()) {
       let found;
       try {
         found = await senders[row.channel].find(keyOf(row));
@@ -137,7 +199,7 @@ export function createReminders({
       }
       if (found === undefined) finish(row, "unsure", "NoAnswer");
       else finish(row, found ? "sent" : "pending");
-      log(`${row.channel}: checked one after a restart`);
+      note(`${row.channel}: checked one that was left partway`);
     }
   }
 
@@ -145,6 +207,7 @@ export function createReminders({
     // Everything due becomes one row per letter and channel. The primary key
     // means a second row can't exist, however often this runs.
     together(() => {
+      dropUnconfirmed();
       for (const r of q("SELECT * FROM reminders WHERE done = 0 AND send_at <= ?").all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -153,12 +216,10 @@ export function createReminders({
         if (at !== r.send_at)
           q("UPDATE reminders SET send_at = ? WHERE did = ? AND letter = ?").run(at, r.did, r.letter);
         if (at > now()) continue;
-        const p = person(r.did);
-        const channels = p?.delivery ? [p.dm && "dm", p.confirmed && "email"].filter(Boolean) : [];
-        for (const channel of channels)
+        for (const channel of CHANNELS.filter((channel) => addressOf({ did: r.did, channel })))
           q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try, test)
              VALUES (?, ?, ?, 'pending', 0, ?)`).run(r.did, r.letter, channel, r.test);
-        q("UPDATE reminders SET done = 1 WHERE did = ? AND letter = ?").run(r.did, r.letter);
+        q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ?`).run(r.did, r.letter);
       }
     });
     for (const row of q("SELECT * FROM deliveries WHERE status = 'pending' AND next_try <= ?").all(now())) {
@@ -171,25 +232,30 @@ export function createReminders({
         finish(row, "off");
         continue;
       }
+      let problem;
       try {
         await senders[row.channel].send({
           key: keyOf(row),
           to,
           text: `${row.test ? "[Test] " : ""}Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
         });
-        finish(row, "sent");
-        log(`${row.channel}: sent one`);
       } catch (error) {
-        if (error.unclear) {
-          // It may have gone out. Leave it for settle() to check.
-          continue;
-        }
-        const wait = RETRY_AFTER[row.tries];
-        if (error.final || wait === undefined)
-          finish(row, "failed", error.code ?? "Failed");
-        else finish(row, "pending", error.code ?? "Failed", now() + wait);
-        log(`${row.channel}: couldn't send one (${error.code ?? "Failed"})`);
+        problem = error ?? {};
       }
+      // Only a failed send gets here with a problem. If saving the result
+      // fails, the row stays on "sending" and settle() asks the service.
+      if (!problem) {
+        finish(row, "sent");
+        note(`${row.channel}: sent one`);
+        continue;
+      }
+      // It may have gone out. Leave it for settle() to check.
+      if (problem.unclear) continue;
+      const wait = RETRY_AFTER[row.tries];
+      const reason = problem.code ?? "Failed";
+      if (problem.final || wait === undefined) finish(row, "failed", reason);
+      else finish(row, "pending", reason, now() + wait);
+      note(`${row.channel}: couldn't send one (${reason})`);
     }
     await settle();
   }
@@ -198,24 +264,28 @@ export function createReminders({
   return {
     settings,
     reachable,
+    during,
 
     // Stops or restarts every DM and email, keeping the person's choices.
     setDelivery(did, on) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
+      if (!on) mark(did, "off");
       together(() => {
         q(`INSERT INTO people (did, delivery) VALUES (?, ?)
            ON CONFLICT (did) DO UPDATE SET delivery = excluded.delivery`).run(did, on ? 1 : 0);
-        forgetWaiting(did);
+        tidy(did);
       });
       return settings(did);
     },
 
     // Everything held about one person. Totals stay: they don't say who.
-    forget: (did) =>
+    forget(did) {
+      mark(did, "gone");
       together(() => {
         for (const table of ["people", "reminders", "deliveries"])
           q(`DELETE FROM ${table} WHERE did = ?`).run(did);
-      }),
+      });
+    },
 
     // `where` is set by our own code, never by the caller.
     countSealed(where) {
@@ -242,8 +312,7 @@ export function createReminders({
     addTest(did, letter, timeZone) {
       checkLetter(letter);
       if (!isTimeZone(timeZone)) throw new ReminderError(400, "That time zone isn't valid.");
-      const p = person(did);
-      if (!p?.delivery || !(p.dm || p.confirmed))
+      if (!reachable(did))
         throw new ReminderError(409, "Turn on delivery and a DM or confirmed email first, or there's nothing to test.");
       const at = now() + TEST_DELAY;
       q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, test)
@@ -272,15 +341,23 @@ export function createReminders({
 
     async setDm(did, on) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
-      if (on && !(await senders.dm.canSend(did)))
-        throw new ReminderError(
-          409,
-          "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",
-        );
-      q(`INSERT INTO people (did, dm) VALUES (?, ?)
-         ON CONFLICT (did) DO UPDATE SET dm = excluded.dm`).run(did, on ? 1 : 0);
-      together(() => forgetWaiting(did));
-      return settings(did);
+      if (!on) mark(did, "off");
+      return during(did, async (request) => {
+        if (on && !(await senders.dm.canSend(did)))
+          throw new ReminderError(
+            409,
+            "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",
+          );
+        // Checking takes a moment. A newer "off" or a deletion wins.
+        if (request.gone || request.off)
+          throw new ReminderError(409, "Your settings changed while we were checking. Try again.");
+        together(() => {
+          q(`INSERT INTO people (did, dm) VALUES (?, ?)
+             ON CONFLICT (did) DO UPDATE SET dm = excluded.dm`).run(did, on ? 1 : 0);
+          tidy(did);
+        });
+        return settings(did);
+      });
     },
 
     async setEmail(did, email) {
@@ -291,10 +368,13 @@ export function createReminders({
       if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);
       const token = randomBytes(32).toString("base64url");
-      q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
-         ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
-           token = excluded.token, token_ends = excluded.token_ends`).run(
-        did, value, hash(token), now() + CONFIRM_FOR);
+      together(() => {
+        q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
+           ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
+             token = excluded.token, token_ends = excluded.token_ends`).run(
+          did, value, hash(token), now() + CONFIRM_FOR);
+        tidy(did);
+      });
       await senders.email.send({
         key: `confirm/${hash(token)}`,
         to: value,
@@ -313,9 +393,11 @@ export function createReminders({
     },
 
     removeEmail(did) {
-      q(`UPDATE people SET email = NULL, confirmed = 0, token = NULL,
-         token_ends = NULL WHERE did = ?`).run(did);
-      together(() => forgetWaiting(did));
+      together(() => {
+        q(`UPDATE people SET email = NULL, confirmed = 0, token = NULL,
+           token_ends = NULL WHERE did = ?`).run(did);
+        tidy(did);
+      });
       return settings(did);
     },
 
@@ -324,8 +406,8 @@ export function createReminders({
         .all(did)
         .map((r) => ({
           letter: r.letter,
-          opensOn: r.opens_on,
-          timeZone: r.time_zone,
+          opensOn: r.opens_on || null, // Finished ones have no date.
+          timeZone: r.time_zone || null,
           done: !!r.done,
           test: !!r.test,
           deliveries: q(`SELECT channel, status, reason FROM deliveries
@@ -339,21 +421,20 @@ export function createReminders({
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.done || old?.test || !reachable(did)) return;
       if (old && old.opens_on === opensOn && old.time_zone === timeZone) return;
-      const at = nudgeAt({ opensOn, timeZone });
-      q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, done)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (did, letter) DO UPDATE SET opens_on = excluded.opens_on,
-           time_zone = excluded.time_zone, send_at = excluded.send_at,
-           done = excluded.done`).run(
-        did, letter, opensOn, timeZone, at, at <= now() ? 1 : 0);
+      save(did, letter, { opensOn, timeZone });
     },
 
     // Turns one letter's nudge off or back on, until it's due.
     turn(did, letter, { on, ...when }) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
-      this.set(did, letter, when);
-      q(`UPDATE reminders SET done = ? WHERE did = ? AND letter = ? AND send_at > ?`)
-        .run(on ? 0 : 1, did, letter, now());
+      checkLetter(letter);
+      if (!isDate(when.opensOn) || !isTimeZone(when.timeZone))
+        throw new ReminderError(400, "That date or time zone isn't valid.");
+      if (!reachable(did) || nudgeAt(when) <= now()) return;
+      together(() => {
+        save(did, letter, when);
+        if (!on) q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ? AND test = 0`).run(did, letter);
+      });
     },
 
     remove(did, letter) {

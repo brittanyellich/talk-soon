@@ -371,3 +371,205 @@ test("a database from before these features still opens", async () => {
   s.reminders.close();
   rmSync(dir, { recursive: true });
 });
+
+// A promise the test finishes when it's ready to.
+const held = () => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => ([resolve, reject] = [yes, no]));
+  return { promise, resolve, reject };
+};
+const busy = () => Object.assign(new Error(), { code: "Busy" });
+
+test("a log that breaks doesn't cause a second message", async () => {
+  const time = { now: NINE - 1000 };
+  const senders = createFakeSenders({ people: PEOPLE, now: () => time.now });
+  const reminders = createReminders({
+    now: () => time.now, senders, appUrl: "http://localhost:1",
+    log: () => { throw new Error("disk full"); },
+  });
+  await reminders.setDm(robin, true);
+  reminders.set(robin, KEY, when);
+  for (let i = 0; i < 3; i++) { time.now += 61_000; await reminders.tick(); }
+  assert.equal(senders.outbox().length, 1);
+  assert.equal(reminders.list(robin)[0].deliveries[0].status, "sent");
+});
+
+test("if the result can't be saved, it asks the service instead of sending again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+  const file = join(dir, "r.db");
+  const s = setup({ file });
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, KEY, when);
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TRIGGER broken BEFORE UPDATE ON deliveries WHEN NEW.status = 'sent'
+    BEGIN SELECT RAISE(ABORT, 'broken'); END`);
+  s.time.now = NINE;
+  await assert.rejects(s.reminders.tick(), /broken/);
+  db.exec("DROP TRIGGER broken");
+  db.close();
+  s.time.now += 61_000;
+  await s.reminders.tick();
+  assert.equal(s.nudges().length, 1);
+  assert.deepEqual(s.status(), ["sent"]);
+  assert.equal(s.reminders.totals().sent_dm, 1);
+  s.reminders.close();
+  rmSync(dir, { recursive: true });
+});
+
+test("turned off then on during a send that fails: it isn't tried again", async () => {
+  for (const flip of [
+    async (r) => { r.setDelivery(robin, false); r.setDelivery(robin, true); },
+    async (r) => { await r.setDm(robin, false); await r.setDm(robin, true); },
+  ])
+    for (const [problem, find] of [
+      [busy(), async () => false],
+      // No clear answer, and then the service says it never arrived.
+      [Object.assign(new Error(), { unclear: true }), async () => false],
+    ])
+      for (const isTest of [false, true]) {
+        const sending = held();
+        const started = held();
+        let sends = 0;
+        const s = setup({ senders: { outbox: () => [], dm: {
+          canSend: async () => true, find,
+          send: () => { sends++; started.resolve(); return sending.promise; },
+        } } });
+        await s.reminders.setDm(robin, true);
+        if (isTest) s.reminders.addTest(robin, KEY, when.timeZone);
+        else s.reminders.set(robin, KEY, when);
+        s.time.now = NINE;
+        const run = s.reminders.tick();
+        await started.promise;
+        await flip(s.reminders);
+        sending.reject(problem);
+        await run;
+        for (let i = 0; i < 3; i++) { s.time.now += 61_000; await s.reminders.tick(); }
+        assert.equal(sends, 1);
+        assert.deepEqual(s.status(), ["off"]);
+      }
+});
+
+test("turned off during a send that works: it's still recorded as sent", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, KEY, when);
+  const { send } = s.senders.dm;
+  s.senders.dm.send = async (m) => { s.reminders.setDelivery(robin, false); return send(m); };
+  s.time.now = NINE;
+  await s.reminders.tick();
+  assert.deepEqual(s.status(), ["sent"]);
+});
+
+test("a queued retry on one channel stays off after that channel comes back", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await confirmEmail(s, robin, "robin@example.com");
+  s.reminders.set(robin, KEY, when);
+  const { send } = s.senders.dm;
+  s.senders.dm.send = async () => { throw busy(); };
+  s.time.now = NINE;
+  await s.reminders.tick();
+  s.senders.dm.send = send;
+  await s.reminders.setDm(robin, false);
+  await s.reminders.setDm(robin, true);
+  s.time.now += 61_000;
+  await s.reminders.tick();
+  assert.deepEqual(s.status(), ["off", "sent"]);
+});
+
+test("deleting the account, or a newer off, beats a DM check still in progress", async () => {
+  for (const [change, chosen] of [
+    [(r) => r.forget(robin), false],
+    [(r) => r.setDm(robin, false), true],
+    [(r) => r.setDelivery(robin, false), true],
+  ]) {
+    const s = setup();
+    const checking = held();
+    s.senders.dm.canSend = () => checking.promise;
+    const asked = s.reminders.setDm(robin, true);
+    await change(s.reminders);
+    checking.resolve(true);
+    await assert.rejects(asked, /settings changed/);
+    const now = s.reminders.settings(robin);
+    assert.deepEqual([now.chosen, now.dm], [chosen, false]);
+    // A fresh request afterwards works as usual.
+    s.senders.dm.canSend = async () => true;
+    assert.equal((await s.reminders.setDm(robin, true)).dm, true);
+  }
+});
+
+test("the date goes once a letter is due, its reminder is off, or nothing is on", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+  const file = join(dir, "r.db");
+  const s = setup({ file });
+  const saved = () => readFileSync(file, "latin1");
+  const off = KEY.replace("a", "b");
+  const waiting = KEY.replace("a", "c");
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, KEY, when);
+  s.reminders.set(robin, off, { ...when, opensOn: "2030-01-02" });
+  s.reminders.set(robin, waiting, { ...when, opensOn: "2031-03-04" });
+  s.reminders.turn(robin, off, { ...when, opensOn: "2030-01-02", on: false });
+  s.time.now = NINE;
+  await s.reminders.tick();
+  assert.ok(!saved().includes("2027-06-30") && !saved().includes("2030-01-02"));
+  assert.ok(saved().includes("2031-03-04"));
+  await s.reminders.setDm(robin, false);
+  assert.ok(!saved().includes("2031-03-04") && !saved().includes("America/"));
+  assert.deepEqual(s.reminders.list(robin).map((r) => [r.letter, r.opensOn, r.done]), [[KEY, null, true], [off, null, true]]);
+
+  // The mark still keeps a turned-off reminder off, and turning it on works.
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, off, { ...when, opensOn: "2030-01-02" });
+  assert.ok(!saved().includes("2030-01-02"));
+  s.reminders.turn(robin, off, { ...when, opensOn: "2030-01-02", on: true });
+  s.time.now = Date.parse("2030-01-02T17:00:00Z");
+  await s.reminders.tick();
+  assert.deepEqual(s.nudges().map((m) => m.key.split("/")[1]), [KEY, off]);
+  s.reminders.close();
+  rmSync(dir, { recursive: true });
+});
+
+test("an address nobody confirms isn't used as a reason to keep dates, and is deleted after a day", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+  const file = join(dir, "r.db");
+  const s = setup({ file });
+  await s.reminders.setEmail(robin, "typo@example.com");
+  s.reminders.set(robin, KEY, when);
+  assert.equal(s.reminders.reachable(robin), false);
+  assert.equal(s.reminders.list(robin).length, 0);
+  s.time.now += 24 * 3600_000 - 1;
+  await s.reminders.tick();
+  assert.equal(s.reminders.settings(robin).email, "typo@example.com");
+  s.time.now += 1;
+  await s.reminders.tick();
+  assert.equal(s.reminders.settings(robin).email, null);
+  assert.ok(!readFileSync(file, "latin1").includes("typo@example.com"));
+  // Confirmed addresses stay, and letters can be added from then on.
+  await confirmEmail(s, robin, "robin@example.com");
+  s.reminders.set(robin, KEY, when);
+  s.time.now += 48 * 3600_000;
+  await s.reminders.tick();
+  assert.equal(s.reminders.settings(robin).email, "robin@example.com");
+  assert.equal(s.reminders.list(robin)[0].opensOn, when.opensOn);
+  s.reminders.close();
+  rmSync(dir, { recursive: true });
+});
+
+test("opening an older database clears dates it no longer needs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+  const file = join(dir, "r.db");
+  const first = setup({ file });
+  await first.reminders.setDm(robin, true);
+  first.reminders.set(robin, KEY, when);
+  first.reminders.close();
+  const db = new DatabaseSync(file);
+  db.exec(`UPDATE reminders SET done = 1;
+    INSERT INTO people (did, email, token, token_ends) VALUES ('${sam}', 'typo@example.com', 'x', 1);
+    INSERT INTO reminders VALUES ('${sam}', '${KEY}', '2030-01-02', 'UTC', 1893574800000, 0, 0);`);
+  db.close();
+  const s = setup({ file });
+  assert.deepEqual([s.reminders.list(robin)[0].opensOn, s.reminders.list(sam).length, s.reminders.settings(sam).email], [null, 0, null]);
+  s.reminders.close();
+  rmSync(dir, { recursive: true });
+});
