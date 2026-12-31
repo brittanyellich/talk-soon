@@ -8,7 +8,7 @@ import {
   nudgeAt,
   opensAt,
 } from "/shared/dates.js";
-import { createLetters, isImported, isOpened, pastLetters } from "/shared/letters.js";
+import { canShow, createLetters, isImported, isOpened, pastLetters } from "/shared/letters.js";
 
 const $ = (id) => document.getElementById(id);
 const main = $("main");
@@ -297,9 +297,10 @@ async function addPage() {
 
 // The letter to show right away, because someone just chose to open it. A link
 // from a reminder doesn't set this, so it asks first.
+// `early` is true only if they said yes to opening it before its day.
 let openNow = null;
 const opens = (key) => (event) => {
-  if (!event.metaKey && !event.ctrlKey && !event.shiftKey) openNow = key;
+  if (!event.metaKey && !event.ctrlKey && !event.shiftKey) openNow = { key, early: false };
 };
 
 const mayOpenEarly = (letter) => ask({
@@ -372,7 +373,7 @@ function futureLetters(sealed) {
         el("a", { class: "link", href: `#/letter/${letter.key}`, "aria-label": `Change the date of the letter that opens ${day}` }, "Change date"),
         el("button", { class: "link", type: "button", "aria-label": `Open early: the letter that opens ${day}`, onclick: act(error, async () => {
           if (!(await mayOpenEarly(letter))) return;
-          openNow = letter.key;
+          openNow = { key: letter.key, early: true };
           go(`#/letter/${letter.key}`);
         }) }, "Open early"),
         el("button", { class: "link", type: "button", "aria-label": `Delete letter that opens ${day}`, onclick: act(error, async () => {
@@ -615,7 +616,7 @@ const notHere = () => [
   el("a", { href: "#/" }, "See your letters"),
 ];
 
-async function letterPage(key, openIt) {
+async function letterPage(key, chosen) {
   let letter;
   try {
     letter = await letters.envelope(key);
@@ -646,8 +647,8 @@ async function letterPage(key, openIt) {
     });
     return el("label", { class: "check" }, box, `Still remind me on ${showDate(letter.opensOn)}`);
   };
-  const opened = async () => {
-    const { text, ...inside } = await letters.open(key, { now: now(), early: !ready });
+  const opened = async (early) => {
+    const { text, ...inside } = await letters.open(key, { now: now(), early });
     // Already read on the day, so there's nothing left to remind them about.
     if (ready) await api("PUT", "/api/reminder/read", { letter: key }).catch(() => {});
     return [
@@ -658,8 +659,8 @@ async function letterPage(key, openIt) {
       actions(),
     ];
   };
-  const open = async () => {
-    show(await opened());
+  const open = async (early) => {
+    show(await opened(early));
     main.focus();
   };
   const actions = () => el("div", { class: "actions" },
@@ -671,14 +672,17 @@ async function letterPage(key, openIt) {
     if (note) go("#/letters", note);
   };
 
-  if (openIt) return opened();
+  // The date may have moved since they chose it, in another tab or app. Then
+  // this shows the sealed page, which asks.
+  if (chosen && canShow(letter, { now: now(), early: chosen.early }))
+    return opened(chosen.early);
   if (isOpened(letter) || ready)
     return [
       el("h1", {}, isImported(letter) ? "A letter you added" : letter.openedAt ? "You've opened this letter" : "Told you we'd talk soon."),
       el("div", { class: "big" }, envelope(letter, "div")),
       await stillRemind().catch(() => null),
       el("div", { class: "actions" },
-        el("button", { type: "button", onclick: act(error, open) },
+        el("button", { type: "button", onclick: act(error, () => open(false)) },
           isImported(letter) ? "Read it" : letter.openedAt ? "Read it again" : "Open your letter"),
         el("button", { class: "quiet", type: "button", onclick: act(error, remove) }, "Delete letter")),
       error,
@@ -703,7 +707,7 @@ async function letterPage(key, openIt) {
     error,
     el("div", { class: "actions" },
       el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
-        if (await mayOpenEarly(letter)) await open();
+        if (await mayOpenEarly(letter)) await open(true);
       }) }, "Open early"),
       el("button", { class: "quiet", type: "button", onclick: act(error, remove) }, "Delete letter")),
   ];
@@ -1002,7 +1006,7 @@ async function render() {
       about: aboutPage,
       ernest: aboutPage, // The page's old address.
       write: () => writePage(value),
-      letter: () => letterPage(value, chosen === value),
+      letter: () => letterPage(value, chosen?.key === value ? chosen : null),
       settings: settingsPage,
       delete: deletePage,
       ...(isAdmin && { admin: adminPage }),

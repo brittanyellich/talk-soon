@@ -46,6 +46,11 @@ export const isImported = (letter) =>
   !!letter.importedAt && letter.opensOn <= dayOf(letter.importedAt, letter);
 export const isOpened = (letter) => !!letter.openedAt || isImported(letter);
 
+// Whether to show the words now, or the page that asks first. `early` means the
+// person said yes to opening this letter before its day.
+export const canShow = (letter, { now, early = false }) =>
+  early || isOpened(letter) || now >= opensAt(letter);
+
 // Opened letters only, most recent first. Imported ones only have a day.
 const pastDay = (letter) =>
   letter.openedAt ? dayOf(letter.openedAt, letter) : letter.opensOn;
@@ -241,7 +246,7 @@ export function createLetters({ did, call, mayCreateSpace = true }) {
     // `early` must be set by the person's own choice, after the warning.
     async open(key, { now, early = false }) {
       const { $type, ...envelope } = await read(ENVELOPE, key);
-      if (now < opensAt(envelope) && !early)
+      if (!canShow(envelope, { now, early }))
         throw new LetterError("This letter is still sealed.");
       const { text } = await read(LETTER, key);
       if (!isOpened(envelope)) {

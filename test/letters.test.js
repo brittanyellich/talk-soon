@@ -3,7 +3,7 @@ import test from "node:test";
 import { createFakeHost } from "../src/fake-host.js";
 import { renameSaved } from "../src/rename.js";
 import { lexicons } from "../src/shared/lexicons.js";
-import { createLetters, isOpened, newKey, pastLetters } from "../src/shared/letters.js";
+import { canShow, createLetters, isOpened, newKey, pastLetters } from "../src/shared/letters.js";
 import { ENVELOPE, LETTER, PREFIX, SPACE_TYPE } from "../src/shared/names.js";
 import { PEOPLE } from "../src/people.js";
 
@@ -33,6 +33,27 @@ test("a sealed letter needs an early choice, and refusing reads no text", async 
   assert.ok(!host.requests.some((r) => r.collection === LETTER));
   assert.equal((await letters.open(key, { now: NOW, early: true })).text, input.text);
   assert.ok((await letters.envelope(key)).openedAt);
+});
+
+test("a letter whose date moved asks again, unless they said yes to opening it early", async () => {
+  const { host, letters } = setup();
+  const { key } = await letters.seal(input);
+  const day = Date.parse("2027-06-30T20:00:00Z");
+  // The list they're looking at is from before the date changed somewhere else.
+  assert.equal(canShow(await letters.envelope(key), { now: day }), true);
+  await letters.changeDate(key, { opensOn: "2029-01-01", timeZone: zone, now: NOW });
+  const moved = await letters.envelope(key);
+  assert.equal(canShow(moved, { now: day }), false);
+  host.requests.length = 0;
+  await assert.rejects(letters.open(key, { now: day }), /still sealed/);
+  assert.ok(!host.requests.some((r) => r.collection === LETTER));
+  assert.equal((await letters.envelope(key)).openedAt, undefined);
+
+  assert.equal(canShow(moved, { now: day, early: true }), true);
+  await letters.open(key, { now: day, early: true });
+  // Once opened, it can be read again without asking, even before its day.
+  assert.equal(canShow(await letters.envelope(key), { now: day }), true);
+  assert.equal((await letters.open(key, { now: day })).text, input.text);
 });
 
 test("a letter opens at the start of its day", async () => {
