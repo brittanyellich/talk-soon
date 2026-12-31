@@ -19,6 +19,8 @@ Open http://localhost:4310. **Test controls** at the bottom of the page let you:
 - turn the reminder server off and on
 - read the pretend DMs and emails
 
+Sign in as Morgan to see the admin page: totals, and test letters that arrive in 5 minutes.
+
 `npm test` runs the tests. `npm run reset` clears the made-up data; stop the app first.
 
 ## How it fits together
@@ -26,6 +28,7 @@ Open http://localhost:4310. **Test controls** at the bottom of the page let you:
 - `src/shared/names.js`: the record name prefix, in one place
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
+- `docs/records.md`: the record format, for other apps
 - `src/rename.js`: carries over letters saved under the first placeholder name
 - `src/reminders.js`: who to nudge, when and how
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email

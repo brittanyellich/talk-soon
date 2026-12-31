@@ -1,3 +1,5 @@
+export const ADMIN = "did:example:morgan";
+
 // Made-up people, one for each case worth trying.
 export const PEOPLE = [
   { did: "did:example:robin", name: "Robin", note: "accepts DMs", dms: "all" },
@@ -9,4 +11,5 @@ export const PEOPLE = [
     dms: "all",
     noSpaces: true,
   },
+  { did: "did:example:morgan", name: "Morgan", note: "runs the app", dms: "all" },
 ];

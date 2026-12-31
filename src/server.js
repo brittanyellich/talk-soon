@@ -110,13 +110,42 @@ export async function startHost({ host, people, port, origin }) {
   return listen(handler, port);
 }
 
-export async function startApp({ reminders, people, clock, test, port, hostUrl }) {
+export async function startApp({ reminders, people, admins, clock, test, port, hostUrl }) {
+  // Checked on every request. Gives the admin's DID, or nothing.
+  const adminOf = (req) => {
+    try {
+      const did = caller(req, people);
+      return admins.has(did) ? did : null;
+    } catch {
+      return null;
+    }
+  };
   const routes = {
-    "GET /api/settings": (did) => reminders.settings(did),
+    "GET /api/settings": (did) => ({
+      ...reminders.settings(did),
+      ...(admins.has(did) && { admin: true }),
+    }),
+    "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
+    "DELETE /api/me": (did) => {
+      reminders.forget(did);
+      return {};
+    },
+    // Says only that a letter was sealed in the browser. Not which one.
+    "POST /api/sealed": () => {
+      reminders.countSealed("browser");
+      return {};
+    },
+    "PUT /api/reminder/read": (did, { letter }) => {
+      reminders.read(did, letter);
+      return {};
+    },
     "PUT /api/dm": (did, { on }) => reminders.setDm(did, on),
     "PUT /api/email": (did, { email }) => reminders.setEmail(did, email),
     "DELETE /api/email": (did) => reminders.removeEmail(did),
-    "GET /api/reminders": (did) => ({ reminders: reminders.list(did) }),
+    "GET /api/reminders": (did) => ({
+      reachable: reminders.reachable(did),
+      reminders: reminders.list(did),
+    }),
     "PUT /api/reminder": (did, { letter, opensOn, timeZone }) => {
       reminders.set(did, letter, { opensOn, timeZone });
       return {};
@@ -127,6 +156,26 @@ export async function startApp({ reminders, people, clock, test, port, hostUrl }
     },
     "DELETE /api/reminder": (did, { letter }) => {
       reminders.remove(did, letter);
+      return {};
+    },
+  };
+  // A request can arrive slowly. If any of these was turned off or deleted
+  // meanwhile, the newer choice wins and the older request is refused.
+  const undoneBy = (route, { on, letter }) => {
+    if (route === "DELETE /api/me") return [];
+    const turnsOn = {
+      "PUT /api/delivery": on && ["delivery"],
+      "PUT /api/dm": on && ["delivery", "dm"],
+      "PUT /api/email": ["email"],
+      "PUT /api/reminder": [letter],
+      "PUT /api/reminder/on": on && [letter],
+    };
+    return ["account", ...(turnsOn[route] || [])];
+  };
+  const adminRoutes = {
+    "GET /api/admin": (did) => ({ totals: reminders.totals(), tests: reminders.tests(did) }),
+    "POST /api/admin/test": (did, { letter, timeZone }) => {
+      reminders.addTest(did, letter, timeZone);
       return {};
     },
   };
@@ -157,8 +206,16 @@ export async function startApp({ reminders, people, clock, test, port, hostUrl }
     if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
     if (Object.hasOwn(routes, route)) {
       const did = caller(req, people);
-      return reply(res, 200, await routes[route](did, await body(req)));
+      return reply(res, 200, await reminders.during(did, async (request) => {
+        const input = await body(req);
+        if (undoneBy(route, input).some((what) => request.stopped.has(what)))
+          throw Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
+        return routes[route](did, input);
+      }));
     }
+    // Everyone else gets the same answer as for an address that doesn't exist.
+    const admin = Object.hasOwn(adminRoutes, route) && adminOf(req);
+    if (admin) return reply(res, 200, await adminRoutes[route](admin, await body(req)));
     if (req.method !== "GET" || !FILES.has(path))
       return reply(res, 404, { error: "NotFound", message: "Not found." });
     const file = FILES.get(path);

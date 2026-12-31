@@ -68,7 +68,9 @@ export function createFakeHost({ file, people }) {
       return {
         records: page.map((id) => {
           const [collection, rkey] = id.split("/");
-          return { collection, rkey, value: records[id] };
+          return input.excludeValues
+            ? { collection, rkey }
+            : { collection, rkey, value: records[id] };
         }),
         ...(ids.length > limit && { cursor: page.at(-1) }),
       };

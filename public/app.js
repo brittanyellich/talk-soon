@@ -29,6 +29,7 @@ let test; // What the test controls know: the pretend time, people, outbox.
 let clockGap = 0;
 let me = sessionStorage.getItem("person");
 let letters;
+let isAdmin = false;
 let draft = { text: "", choice: "1y", custom: "" };
 const now = () => Date.now() + clockGap;
 
@@ -61,9 +62,13 @@ const signIn = (did) => {
   });
 };
 
-const showDate = (date) =>
+// Test letters are kept out of the usual lists. Only the admin has any.
+const testKeys = async () =>
+  new Set(isAdmin ? (await api("GET", "/api/reminders")).reminders.filter((r) => r.test).map((r) => r.letter) : []);
+
+const showDate = (date, dateStyle = "long") =>
   new Date(date + "T00:00:00Z").toLocaleDateString("en-US", {
-    dateStyle: "long",
+    dateStyle,
     timeZone: "UTC",
   });
 const writtenOn = (letter) =>
@@ -125,9 +130,10 @@ const envelope = (letter, tag = "a") => {
 // in another app or a failed request. Never removes one: a letter that isn't
 // here may have been left behind by a host move.
 async function matchReminders(list) {
-  const { reminders } = await api("GET", "/api/reminders");
+  const { reminders, reachable } = await api("GET", "/api/reminders");
   const byKey = new Map(reminders.map((r) => [r.letter, r]));
-  for (const letter of list) {
+  // With no way to nudge someone, our server doesn't need their dates.
+  for (const letter of reachable ? list : []) {
     const r = byKey.get(letter.key);
     if (isReady(letter) || r?.done) continue;
     if (r?.opensOn === letter.opensOn && r.timeZone === letter.timeZone) continue;
@@ -139,8 +145,8 @@ async function matchReminders(list) {
   }
   const here = new Set(list.map((l) => l.key));
   return {
-    missing: reminders.filter((r) => !here.has(r.letter)),
-    unsent: reminders.filter((r) => here.has(r.letter) &&
+    missing: reminders.filter((r) => !here.has(r.letter) && !r.test),
+    unsent: reminders.filter((r) => here.has(r.letter) && !r.test &&
       r.deliveries.some((d) => ["failed", "unsure"].includes(d.status))),
   };
 }
@@ -150,7 +156,8 @@ const ernest = () => el("img", {
 });
 
 async function pastPage() {
-  const past = pastLetters(await letters.list());
+  const tests = await testKeys();
+  const past = pastLetters(await letters.list()).filter((letter) => !tests.has(letter.key));
   return [
     el("h1", {}, "Past letters from you"),
     past.length
@@ -162,7 +169,10 @@ async function pastPage() {
 }
 
 async function homePage() {
-  const list = (await letters.list()).sort((a, b) => a.opensOn.localeCompare(b.opensOn));
+  const tests = await testKeys().catch(() => new Set());
+  const list = (await letters.list())
+    .filter((letter) => !tests.has(letter.key))
+    .sort((a, b) => a.opensOn.localeCompare(b.opensOn));
   let missing = [];
   let unsent = [];
   let trouble;
@@ -188,7 +198,7 @@ async function homePage() {
     unsent.length > 0 && el("p", { class: "error" },
       `We couldn't confirm every reminder for ${unsent.length === 1 ? "one letter" : unsent.length + " letters"}. Your letters are here either way.`),
     missing.map((r) => el("p", {},
-      `A letter due ${showDate(r.opensOn)} isn't in your account. It may have been deleted, or left behind when you moved hosts. `,
+      `${r.opensOn ? `A letter due ${showDate(r.opensOn)}` : "A letter you wrote"} isn't in your account. It may have been deleted, or left behind when you moved hosts. `,
       el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
         await api("DELETE", "/api/reminder", { letter: r.letter });
         await render();
@@ -257,7 +267,13 @@ function datePicker({ choice, custom, onchange }) {
 }
 
 function reminderChoices(settings) {
-  const dm = el("input", { type: "checkbox", id: "dm", checked: settings.chosen ? settings.dm : true });
+  if (!settings.delivery)
+    return {
+      node: el("p", { class: "soft" }, "Delivery is off, so we won't send a reminder. Your letter will wait for you here. ",
+        el("a", { href: "#/reminders" }, "Change this in Reminders"), "."),
+      save: async () => settings,
+    };
+  const dm = el("input", { type: "checkbox", id: "dm", checked: settings.chosen ? settings.dm : !!settings.suggestDm });
   const email = el("input", { type: "checkbox", id: "by-email", checked: !!settings.email });
   const address = el("input", { type: "email", id: "email", autocomplete: "email", value: settings.email });
   const box = el("div", { hidden: !settings.email }, el("label", { for: "email" }, "Email address"), address,
@@ -293,12 +309,15 @@ function reminderChoices(settings) {
 }
 
 async function writePage() {
-  await letters.list(); // Finds out now, not after writing, if Spaces won't work.
+  // Finds out now, not after writing, if Spaces won't work.
+  const already = await letters.list();
   const settings = await api("GET", "/api/settings");
   const text = el("textarea", { id: "text", placeholder: "Dear future me…", oninput: () => (draft.text = text.value) });
   text.value = draft.text;
   const date = datePicker({ ...draft, onchange: (picked) => Object.assign(draft, picked) });
-  const how = reminderChoices(settings);
+  // Suggest a DM for a first letter. Someone coming back after deleting their
+  // account has letters but no choices, so theirs stay off until they choose.
+  const how = reminderChoices({ ...settings, suggestDm: !already.length });
   const error = errorLine();
   return [
     el("h1", {}, "Dear future me"),
@@ -312,6 +331,8 @@ async function writePage() {
         now: now(),
       });
       draft = { text: "", choice: "1y", custom: "" };
+      // Adds one to a total. Never says which letter.
+      api("POST", "/api/sealed").catch(() => {});
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
       try {
         await api("PUT", "/api/reminder", {
@@ -351,7 +372,8 @@ async function letterPage(key) {
   // For a letter opened early: it still gets its nudge unless turned off here.
   const stillRemind = async () => {
     if (ready) return null;
-    const { reminders } = await api("GET", "/api/reminders");
+    const { reminders, reachable } = await api("GET", "/api/reminders");
+    if (!reachable) return null;
     const box = el("input", {
       type: "checkbox",
       checked: !reminders.find((r) => r.letter === key)?.done,
@@ -371,7 +393,7 @@ async function letterPage(key) {
   const open = async (early) => {
     const opened = await letters.open(key, { now: now(), early });
     // Already read on the day, so there's nothing left to remind them about.
-    if (ready) await api("DELETE", "/api/reminder", { letter: key }).catch(() => {});
+    if (ready) await api("PUT", "/api/reminder/read", { letter: key }).catch(() => {});
     show([
       el("h1", {}, "Dear future me"),
       el("p", { class: "soft" }, `Written ${writtenOn(opened)}`),
@@ -446,19 +468,164 @@ async function letterPage(key) {
 }
 
 async function remindersPage() {
-  const how = reminderChoices(await api("GET", "/api/settings"));
+  const settings = await api("GET", "/api/settings");
+  const how = reminderChoices(settings);
   const error = errorLine();
+  const switchError = errorLine();
+  const { delivery } = settings;
+  const flip = async () => {
+    if (delivery && !(await ask({
+      title: "Turn off delivery?",
+      text: "Talk Soon won't send you any DMs or emails, including ones already waiting. Your letters stay in your account, and you can still open them here.",
+      yes: "Turn off delivery",
+      no: "Keep it on",
+    }))) return;
+    await api("PUT", "/api/delivery", { on: !delivery });
+    if (!delivery) await matchReminders(await letters.list());
+    go("#/reminders", delivery ? "Delivery is off." : "Delivery is on for letters that haven't arrived yet.");
+  };
   return [
     el("h1", {}, "Reminders"),
-    el("p", {}, "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."),
-    el("form", { novalidate: true, onsubmit: act(error, async () => {
+    el("p", {}, delivery
+      ? "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."
+      : "Delivery is off. We won't send you any DMs or emails. Your letters still open here on their day."),
+    delivery && el("form", { novalidate: true, onsubmit: act(error, async () => {
       const saved = await how.save({ resend: true });
       await loadTest();
       await render();
       say(saved.email && !saved.emailConfirmed
         ? "Saved. Check your email to confirm your address."
         : "Saved.");
+      // Letters sealed while reminders were off can have one now.
+      await matchReminders(await letters.list());
     }) }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save"))),
+    el("h2", {}, "Delivery"),
+    el("p", {}, delivery
+      ? "Moving to another letter delivery app? Turn off delivery here so you don't get two reminders."
+      : "Turning it back on won't send reminders for letters that arrived while it was off."),
+    el("button", { class: "quiet", type: "button", onclick: act(switchError, flip) },
+      delivery ? "Turn off delivery" : "Turn on delivery"),
+    switchError,
+    el("h2", {}, "What we keep"),
+    el("p", {}, "Your letter goes straight from your browser to your account. We never receive the words."),
+    el("p", {}, "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
+    el("p", {}, "We also count letters sealed and reminders sent, as totals that don't say who."),
+    el("a", { href: "#/delete" }, "Delete my Talk Soon account"),
+  ];
+}
+
+function deletePage() {
+  const error = errorLine();
+  const too = el("input", { type: "checkbox", id: "letters-too" });
+  const deleteLetters = async () => {
+    const left = await letters.removeAll();
+    if (!left) return go("#/", "Your Talk Soon account and your letters are deleted.");
+    show([
+      el("h1", {}, "Some letters are still there"),
+      el("p", {}, `Your Talk Soon account is deleted, but we couldn't delete ${left === 1 ? "1 letter" : `${left} letters`} from your own account.`),
+      el("div", { class: "actions" },
+        el("button", { type: "button", onclick: act(error, deleteLetters) }, "Try again"),
+        el("a", { class: "button", href: "#/" }, "Keep them")),
+      error,
+    ]);
+    main.focus();
+  };
+  return [
+    el("h1", {}, "Delete your Talk Soon account"),
+    el("p", {}, "This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders and delivery history. We won't send you anything else."),
+    el("p", {}, "Your letters stay in your own account, so they'll be here if you come back. Reminders will stay off until you turn them on."),
+    el("button", { class: "quiet", type: "button", onclick: act(error, download) }, "Download my letters"),
+    el("form", { onsubmit: act(error, async () => {
+      if (!(await ask({
+        title: too.checked ? "Delete your account and every letter?" : "Delete your Talk Soon account?",
+        text: too.checked
+          ? "This includes letters that are still sealed. You can't undo this."
+          : "Your letters stay in your own account. You can't undo this.",
+        yes: too.checked ? "Delete account and letters" : "Delete account",
+        no: "Cancel",
+      }))) return;
+      // Ours first, so nothing is sent about a letter that's being deleted.
+      await api("DELETE", "/api/me");
+      draft = { text: "", choice: "1y", custom: "" };
+      if (!too.checked)
+        return go("#/", "Your Talk Soon account is deleted. Your letters are still in your own account.");
+      await deleteLetters();
+    }) },
+      el("label", { class: "check" }, too, "Also delete all my letters from my own account"),
+      error,
+      el("div", { class: "actions" }, el("button", {}, "Delete account"))),
+  ];
+}
+
+const TEST_TEXT = "This is a test letter. If a reminder brought you here, delivery works.";
+const STATUS = {
+  pending: "waiting to try again",
+  sending: "sending",
+  stopping: "sending when delivery was turned off",
+  sent: "sent",
+  failed: "couldn't send",
+  unsure: "not sure it was sent",
+  off: "not sent, delivery was turned off",
+};
+
+async function adminPage() {
+  const mine = turn;
+  const { totals, tests } = await api("GET", "/api/admin");
+  const error = errorLine();
+  const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
+  const list = el("ul", { class: "tests" });
+  const showTests = (items) => list.replaceChildren(...items.map((t) => el("li", {},
+    el("strong", {}, `Test letter for ${new Date(t.sendAt).toLocaleTimeString("en-US", { timeStyle: "short" })}`),
+    el("p", {}, t.deliveries.length
+      ? t.deliveries.map((d) => `${d.channel === "dm" ? "DM" : "Email"}: ${STATUS[d.status]}${d.reason ? ` (${d.reason})` : ""}`).join(". ")
+      : t.done ? "Not sent. Delivery was off." : "Waiting for its time."),
+    el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
+      await letters.remove(t.letter).catch((problem) => {
+        if (problem.code !== "RecordNotFound") throw problem;
+      });
+      await api("DELETE", "/api/reminder", { letter: t.letter });
+      await render();
+    }) }, "Delete test letter"))));
+  showTests(tests);
+  const watch = setInterval(async () => {
+    if (mine !== turn) return clearInterval(watch);
+    // Leave the list alone while a keyboard user is in it.
+    if (list.contains(document.activeElement)) return;
+    const next = await api("GET", "/api/admin").catch(() => null);
+    if (next && mine === turn) showTests(next.tests);
+  }, 5000);
+  return [
+    el("h1", {}, "Admin"),
+    el("table", {}, el("tbody", {},
+      number("People with saved choices", totals.people),
+      number("Letters sealed in the browser", totals.sealed_browser),
+      number("Letters sealed by agents", totals.sealed_agent),
+      number("Waiting letters with a reminder", totals.waiting),
+      number("DMs sent", totals.sent_dm),
+      number("Emails sent", totals.sent_email),
+      number("Couldn't send", totals.failed),
+      number("Not sure if sent", totals.unsure))),
+    el("p", { class: "soft" }, "Totals only. Browser counts are estimates, and letters from people with reminders off are counted when sealed but not as waiting. Test letters aren't included."),
+    totals.weeks.length > 0 && el("h2", {}, "By week"),
+    totals.weeks.length > 0 && el("div", { class: "scroll" }, el("table", {},
+      el("thead", {}, el("tr", {}, ["Week of", "Browser", "Agents", "DMs", "Emails"].map((t) => el("th", { scope: "col" }, t)))),
+      el("tbody", {}, totals.weeks.map((w) => el("tr", {}, el("td", {}, showDate(w.week, "medium")),
+        ["sealed_browser", "sealed_agent", "sent_dm", "sent_email"].map((n) => el("td", {}, w[n] ?? 0))))))),
+    el("h2", {}, "Test letters"),
+    el("p", {}, "Sends a test letter to you in 5 minutes, the same way real letters are delivered."),
+    el("button", { type: "button", onclick: act(error, async () => {
+      const at = now() + 5 * 60_000;
+      const { key } = await letters.sealTest({ text: TEST_TEXT, arrivesAt: at, timeZone: zone, now: now() });
+      try {
+        await api("POST", "/api/admin/test", { letter: key, timeZone: zone });
+      } catch (problem) {
+        await letters.remove(key);
+        throw problem;
+      }
+      await render();
+    }) }, "Add a test letter"),
+    error,
+    list,
   ];
 }
 
@@ -469,6 +636,9 @@ function confirmPage(token) {
     el("p", {}, "We'll use it only to tell you when a letter is ready to open."),
     el("button", { type: "button", onclick: act(error, async () => {
       await request("/api/confirm", "POST", null, { token });
+      // We don't keep dates until there's an address to use. Add them now. If
+      // this fails, or the link was for another account, the next visit does it.
+      await letters.list().then(matchReminders).catch(() => {});
       go("#/reminders", "Email confirmed.");
     }) }, "Confirm email"),
     error,
@@ -492,6 +662,10 @@ async function render() {
   const [, page = "", value] = location.hash.split("/");
   let nodes;
   try {
+    // Letters come from the person's own account, so they still open when our
+    // server is down.
+    isAdmin = !!(await api("GET", "/api/settings").catch(() => null))?.admin;
+    $("admin-link").hidden = !isAdmin;
     nodes = await ({
       past: pastPage,
       ernest: () => [
@@ -504,6 +678,8 @@ async function render() {
       write: writePage,
       letter: () => letterPage(value),
       reminders: remindersPage,
+      delete: deletePage,
+      ...(isAdmin && { admin: adminPage }),
       confirm: () => confirmPage(value),
     }[page] ?? homePage)();
   } catch (error) {
@@ -547,6 +723,7 @@ function setTest(state) {
         if (!waiting.length) throw new Error("No sealed letters are waiting.");
         return { now: Math.min(...waiting) };
       }),
+      button("+5 minutes", "/test/clock", () => ({ now: now() + 5 * 60_000 })),
       button("+1 day", "/test/clock", later((d) => addDays(d, 1))),
       button("+1 month", "/test/clock", later((d) => addMonths(d, 1))),
       button("+1 year", "/test/clock", later((d) => addMonths(d, 12))),
