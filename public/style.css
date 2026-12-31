@@ -176,3 +176,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0.75rem 1rem; bor
 .beside { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; }
 .beside a { font-size: 0.92rem; }
 .connected:not(:empty) { margin-top: 1.5rem; }
+
+.copy { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.5rem 0; }
+code { overflow-wrap: anywhere; }
+.for-agents { margin-top: 3rem; border-top: 1px solid var(--line); }
+.for-agents dt { font-weight: 600; margin-top: 0.75rem; }
+.for-agents dd { margin: 0; }

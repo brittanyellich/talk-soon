@@ -1,4 +1,4 @@
-import { INSTRUCTIONS, TOOLS, runTool } from "./agent-tools.js";
+import { TOOLS, runTool } from "./agent-tools.js";
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
@@ -16,7 +16,7 @@ export async function answer(message, context) {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
       serverInfo: { name: "talk-soon", title: "Talk Soon", version: "0.0.0" },
-      instructions: INSTRUCTIONS,
+      instructions: context.instructions,
     });
   if (method === "ping") return done({});
   if (method === "tools/list") return done({ tools: TOOLS });

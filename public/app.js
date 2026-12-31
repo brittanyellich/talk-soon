@@ -1,3 +1,4 @@
+import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
 import {
   PRESETS,
   addDays,
@@ -30,6 +31,7 @@ let clockGap = 0;
 let me = sessionStorage.getItem("person");
 let letters;
 let isAdmin = false;
+let agentPage = false;
 let draft = { text: "", choice: "1y", custom: "" };
 const now = () => Date.now() + clockGap;
 
@@ -179,9 +181,8 @@ async function pastPage() {
 
 const agentPrivacy = () => [
   el("h2", {}, "If you use an agent"),
-  el("p", {}, "When you use an agent, your letter passes through our server on its way to or from your account. Your AI provider will see it too, and its own privacy rules apply."),
-  el("p", {}, "We keep a locked copy of the permission to reach your letters. The key comes from your agent, so our database alone can't open it."),
-  el("p", {}, "While your agent is using Talk Soon, our running server could technically read your letters. We've built it not to save or log them."),
+  ...AGENT_PRIVACY.map((text) => el("p", {}, text)),
+  ...(agentPage ? [el("p", {}, el("a", { href: "/agents" }, "How to use Talk Soon with your agent"))] : []),
 ];
 
 async function agentsPage() {
@@ -206,7 +207,7 @@ async function agentsPage() {
   return [
     el("h1", {}, "Agents"),
     el("p", {}, "Connect an AI agent to write letters with you, see what's coming, and open letters that have arrived."),
-    el("p", {}, "A connected agent can read all your letters, including sealed ones. It can't change or delete them. We ask it to respect the seal, but we can't make it."),
+    el("p", {}, AGENT_ACCESS),
     el("form", { noValidate: true, onsubmit: act(error, async () => {
       const { token } = await api("POST", "/api/agents", { name: name.value });
       const command = `claude mcp add --transport http talk-soon ${location.origin}/mcp --header "Authorization: Bearer ${token}"`;
@@ -826,7 +827,9 @@ async function render() {
   try {
     // Letters come from the person's own account, so they still open when our
     // server is down.
-    isAdmin = !!(await api("GET", "/api/settings").catch(() => null))?.admin;
+    const mySettings = await api("GET", "/api/settings").catch(() => null);
+    isAdmin = !!mySettings?.admin;
+    agentPage = !!mySettings?.agentPage;
     $("admin-link").hidden = !isAdmin;
     nodes = await ({
       past: pastPage,

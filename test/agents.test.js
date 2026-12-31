@@ -62,7 +62,7 @@ test("an agent can introduce itself and see four tools, none of which delete", a
   assert.equal((await s.http("POST", "/mcp", `Bearer ${token}`, { jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
   const { tools } = (await s.rpc(token, "tools/list")).body.result;
   assert.deepEqual(tools.map((x) => [x.name, x.annotations.readOnlyHint]), [
-    ["create_letter", false], ["list_upcoming_letters", true], ["list_past_letters", true], ["get_letter", false]]);
+    ["create_letter", false], ["list_future_letters", true], ["list_past_letters", true], ["get_letter", false]]);
   assert.equal((await s.rpc(token, "letters/delete")).body.error.code, -32601);
   assert.match((await s.use(token, "delete_letter", {})).problem, /no tool/);
   assert.equal((await s.http("GET", "/mcp", `Bearer ${token}`)).status, 405);
@@ -76,7 +76,7 @@ test("only a connected agent gets in, and only to its own person's letters", asy
   // A token for agents doesn't work on the rest of the app.
   assert.equal((await s.http("GET", "/api/settings", `Bearer ${mine}`)).status, 401);
   const { key } = await s.use(mine, "create_letter", draft());
-  assert.equal((await s.use(theirs, "list_upcoming_letters", {})).letters.length, 0);
+  assert.equal((await s.use(theirs, "list_future_letters", {})).letters.length, 0);
   assert.match((await s.use(theirs, "get_letter", { key, open_early: true })).problem, /No letter/);
   // Nor can someone disconnect another person's agent.
   const { id } = (await s.app("GET", "/api/agents")).body.agents[0];
@@ -173,7 +173,7 @@ test("lists never read or give the words, and split upcoming from past", async (
   await s.reminders.setDm(robin, true);
   s.reminders.addTest(robin, test.key, zone);
   s.host.requests.length = 0;
-  const upcoming = (await s.use(token, "list_upcoming_letters", {})).letters;
+  const upcoming = (await s.use(token, "list_future_letters", {})).letters;
   const past = (await s.use(token, "list_past_letters")).letters;
   assert.deepEqual(upcoming.map((l) => [l.key, l.state]), [[sealed.key, "sealed"]]);
   assert.deepEqual(past.map((l) => [l.key, l.added_by_hand, l.written_on]), [[opened.key, undefined, undefined], [added.key, true, "2019-01-01"]]);
@@ -207,7 +207,7 @@ test("opening on the day marks it opened and drops the waiting reminder", async 
   await s.reminders.setDm(robin, true);
   const { key } = await s.use(token, "create_letter", draft());
   s.time.now = Date.parse("2027-06-30T08:00:00Z"); // 1 AM, before the 9 AM reminder.
-  assert.equal((await s.use(token, "list_upcoming_letters", {})).letters[0].state, "ready_to_open");
+  assert.equal((await s.use(token, "list_future_letters", {})).letters[0].state, "ready_to_open");
   assert.equal((await s.use(token, "get_letter", { key })).state, "opened");
   s.time.now += 86400_000;
   await s.reminders.tick();
@@ -277,7 +277,7 @@ test("the words appear nowhere but the account, however it fails", async (t) => 
     for (const method of ["getSpace", "getRecord", "listRecords", "applyWrites", ""]) {
       s.callHost = (did, name, input) => (name.endsWith(method) ? broken() : s.host.call(did, name, input));
       for (const [tool, input] of [
-        ["create_letter", draft()], ["list_upcoming_letters", {}], ["list_past_letters", {}],
+        ["create_letter", draft()], ["list_future_letters", {}], ["list_past_letters", {}],
         ["get_letter", { key: saved.key, open_early: true }]]) {
         const { status, text } = await s.rpc(token, "tools/call", { name: tool, arguments: input });
         assert.equal(status, 200, `${kind} ${method} ${tool}`);

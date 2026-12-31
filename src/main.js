@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readAdmins } from "./admins.js";
+import { createAgentGuide } from "./agent-guide.js";
 import { createFakeHost } from "./fake-host.js";
 import { ADMIN, PEOPLE } from "./people.js";
 import { createReminders } from "./reminders.js";
@@ -49,6 +50,19 @@ const reminders = createReminders({
   appUrl,
 });
 
+// Shows the page about agents before the online sign-in it describes exists.
+const preview = process.argv.includes("--preview-agents");
+const guide = createAgentGuide(preview && {
+  preview,
+  connection: {
+    origin: appUrl,
+    authorizationServer: appUrl,
+    registration: { dcr: true, endpoint: `${appUrl}/oauth/register` },
+    accessTokenLifetime: "(not decided)",
+    refresh: "(not decided)",
+  },
+});
+
 let asleep = false;
 const state = () => ({
   now: clock.now(),
@@ -81,7 +95,7 @@ const test = {
 
 try {
   await startHost({ host, people: PEOPLE, port: HOST_PORT, origin: appUrl });
-  await startApp({ reminders, people: PEOPLE, admins, clock, test, port: PORT, hostUrl, callHost: host.call });
+  await startApp({ reminders, people: PEOPLE, admins, clock, test, port: PORT, hostUrl, callHost: host.call, guide });
 } catch (error) {
   if (error.code !== "EADDRINUSE") throw error;
   console.error(`Port ${error.port} is in use. Try: PORT=4320 npm start`);

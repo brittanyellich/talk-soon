@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createAgentGuide } from "./agent-guide.js";
 import { answer } from "./mcp.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -24,11 +25,17 @@ const FILES = new Map([
   ["/", "public/index.html"],
   ["/style.css", "public/style.css"],
   ["/app.js", "public/app.js"],
-  ...["names", "dates", "letters"].map((n) => [
+  ["/agents.js", "public/agents.js"],
+  ...["names", "dates", "letters", "agent-words"].map((n) => [
     `/shared/${n}.js`,
     `src/shared/${n}.js`,
   ]),
 ]);
+
+// The logo from the app's page, linking home from another page.
+const brand = async () =>
+  /<a class="brand"[^]*?<\/a>/.exec(await readFile(join(ROOT, "public/index.html"), "utf8"))[0]
+    .replace('href="#/"', 'href="/"');
 
 const MAX_BODY = 1_000_000;
 async function body(req) {
@@ -123,7 +130,7 @@ export async function startHost({ host, people, port, origin }) {
   return listen(handler, port);
 }
 
-export async function startApp({ reminders, people, admins, clock, test, port, hostUrl, callHost, log = console.error }) {
+export async function startApp({ reminders, people, admins, clock, test, port, hostUrl, callHost, guide = createAgentGuide(), log = console.error }) {
   // Checked on every request. Gives the admin's DID, or nothing.
   const adminOf = (req) => {
     try {
@@ -137,6 +144,7 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
       ...(admins.has(did) && { admin: true }),
+      ...(guide.online && { agentPage: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
     "DELETE /api/me": (did) => {
@@ -228,9 +236,11 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     return token && reminders.agentOwner(token);
   };
   const mcp = async (req, res) => {
-    const refuse = () => reply(res, 401,
-      { error: "Unauthorized", message: "This agent isn't connected. Connect it again in Talk Soon." },
-      { "www-authenticate": "Bearer" });
+    const refuse = () => {
+      const { status, headers, body: text } = guide.refuse(!!req.headers.authorization);
+      res.writeHead(status, headers);
+      res.end(text);
+    };
     if (req.method !== "POST")
       return reply(res, 405, { error: "MethodNotAllowed", message: "Use POST." }, { allow: "POST" });
     if (!agentOwner(req)) return refuse();
@@ -239,7 +249,7 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     const did = agentOwner(req);
     if (!did) return refuse();
     const result = await answer(message, {
-      did, reminders, log, now: clock.now(), appUrl: `http://${req.headers.host}`,
+      did, reminders, log, instructions: guide.instructions, now: clock.now(), appUrl: `http://${req.headers.host}`,
       call: async (_, name, input) => callHost(did, name, input),
     });
     if (result) return reply(res, 200, result);
@@ -264,17 +274,25 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     // Everyone else gets the same answer as for an address that doesn't exist.
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(req);
     if (admin) return reply(res, 200, await adminRoutes[route](admin, await body(req)));
-    if (req.method !== "GET" || !FILES.has(path))
+    if (req.method === "GET" && guide.metadata.has(path)) return reply(res, 200, guide.metadata.get(path));
+    const written = req.method === "GET" && {
+      "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],
+      ...(guide.online && { "/agents": async () => [TYPES[".html"], guide.page(await brand())] }),
+    }[path];
+    if (!written && (req.method !== "GET" || !FILES.has(path)))
       return reply(res, 404, { error: "NotFound", message: "Not found." });
     const file = FILES.get(path);
+    const [type, content] = written
+      ? await written()
+      : [TYPES[extname(file)], await readFile(join(ROOT, file))];
     res.writeHead(200, {
-      "content-type": TYPES[extname(file)],
+      "content-type": type,
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     });
-    res.end(await readFile(join(ROOT, file)));
+    res.end(content);
   };
   return listen(handler, port);
 }

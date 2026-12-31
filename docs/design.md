@@ -95,7 +95,7 @@ Off unless the person adds an address and confirms it from a link. Opening the l
 
 ## Agents
 
-`POST /mcp` offers four tools: `create_letter`, `list_upcoming_letters`, `list_past_letters` and `get_letter`. There's no tool to delete a letter, change a date or change settings.
+`POST /mcp` offers four tools: `create_letter`, `list_future_letters`, `list_past_letters` and `get_letter`. There's no tool to delete a letter, change a date or change settings.
 
 - **Lists** give dates and keys, never the words.
 - **Sealed letters:** `get_letter` gives the date instead of the words. Opening one early needs `open_early: true`. That's a request to the agent, not a lock. Opening marks the letter as opened, the same as in the app.
@@ -105,6 +105,10 @@ Off unless the person adds an address and confirms it from a link. Opening the l
 - An agent can't create the Space, so the person needs to have written a letter in the browser first.
 
 Letter text does pass through our server here. It's never saved, logged, counted or put in an error. Tests seal a marker phrase, make each step fail with that phrase in the error, and look for it everywhere else.
+
+**What agents are told** comes from one file, `src/agent-guide.js`. It writes the instructions sent when an agent connects, `/llms.txt`, the page people can share at `/agents`, the sign-in details, and the reply to an agent that isn't signed in. The wording and format come from agent-app-kit, copied into `src/vendor`.
+
+Until agents can connect online, `/agents` and the sign-in details don't exist, and `/llms.txt` describes only the website. The kit's code won't start without real session lengths.
 
 **What's pretend:** connecting gives the person a token to paste. The real version needs its own sign-in and consent page for agents, and a separate permission from the person's account host, stored so that our database alone can't use it. The app's wording describes that real version. None of it is built.
 
