@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createFakeHost } from "../src/fake-host.js";
+import { renameSaved } from "../src/rename.js";
+import { lexicons } from "../src/shared/lexicons.js";
+import { createLetters, newKey, pastLetters } from "../src/shared/letters.js";
+import { ENVELOPE, LETTER, PREFIX, SPACE_TYPE } from "../src/shared/names.js";
+import { PEOPLE } from "../src/people.js";
+
+const NOW = Date.parse("2026-12-31T20:00:00Z");
+const zone = "America/Los_Angeles";
+const setup = (did = PEOPLE[0].did, host = createFakeHost({ people: PEOPLE })) => ({
+  host,
+  letters: createLetters({ did, call: async (_, name, input) => host.call(did, name, input) }),
+});
+const input = { text: "Made-up words.", opensOn: "2027-06-30", timeZone: zone, now: NOW };
+
+test("listing never reads letter text, and the envelope gives nothing away", async () => {
+  const { host, letters } = setup();
+  await letters.seal(input);
+  host.requests.length = 0;
+  const list = await letters.list();
+  assert.deepEqual(Object.keys(list[0]).sort(), ["$type", "key", "opensOn", "timeZone", "writtenAt"]);
+  assert.ok(!JSON.stringify(list).includes("Made-up"));
+  assert.ok(host.requests.every((r) => r.collection === ENVELOPE));
+});
+
+test("a sealed letter needs an early choice, and refusing reads no text", async () => {
+  const { host, letters } = setup();
+  const { key } = await letters.seal(input);
+  host.requests.length = 0;
+  await assert.rejects(letters.open(key, { now: NOW }), /still sealed/);
+  assert.ok(!host.requests.some((r) => r.collection === LETTER));
+  assert.equal((await letters.open(key, { now: NOW, early: true })).text, input.text);
+  assert.ok((await letters.envelope(key)).openedAt);
+});
+
+test("a letter opens at the start of its day", async () => {
+  const { letters } = setup();
+  const { key } = await letters.seal(input);
+  const start = Date.parse("2027-06-30T07:00:00Z");
+  await assert.rejects(letters.open(key, { now: start - 1 }));
+  assert.equal((await letters.open(key, { now: start })).text, input.text);
+});
+
+test("the two records are written and deleted together", async () => {
+  const { host, letters } = setup();
+  const { key } = await letters.seal(input);
+  const space = `at:space/${PEOPLE[0].did}/${SPACE_TYPE}/self`;
+  // The second write fails, so the first must not stay.
+  assert.throws(() => host.call(PEOPLE[0].did, "com.atproto.space.applyWrites", {
+    space, repo: PEOPLE[0].did, writes: [
+      { $type: "x#create", collection: LETTER, rkey: "other", value: {} },
+      { $type: "x#create", collection: ENVELOPE, rkey: key, value: {} },
+    ] }), /RecordAlreadyExists/);
+  const count = () => host.call(PEOPLE[0].did, "com.atproto.space.listRecords", { space }).records.length;
+  assert.equal(count(), 2);
+  await letters.remove(key);
+  assert.equal(count(), 0);
+});
+
+test("dates can change until the letter arrives", async () => {
+  const { letters } = setup();
+  const { key } = await letters.seal(input);
+  await letters.changeDate(key, { opensOn: "2028-01-01", timeZone: zone, now: NOW });
+  assert.equal((await letters.envelope(key)).opensOn, "2028-01-01");
+  await assert.rejects(
+    letters.changeDate(key, { opensOn: "2030-01-01", timeZone: zone, now: Date.parse("2028-01-02T00:00:00Z") }),
+    /already arrived/);
+});
+
+test("an existing Space is used only if it's personal", async () => {
+  const { host } = setup();
+  const did = PEOPLE[0].did;
+  host.call(did, "com.atproto.space.createSpace", {
+    spaceType: SPACE_TYPE, skey: "self", policy: { $type: "com.atproto.memberspace.policy" } });
+  await assert.rejects(setup(did, host).letters.seal(input), /read by other people/);
+  host.clear();
+  await setup(did, host).letters.seal(input);
+  assert.equal((await setup(did, host).letters.list()).length, 1);
+});
+
+test("one person can't reach another's letters", async () => {
+  const { host, letters } = setup();
+  await letters.seal(input);
+  assert.throws(() => host.call(PEOPLE[1].did, "com.atproto.space.listRecords", {
+    space: `at:space/${PEOPLE[0].did}/${SPACE_TYPE}/self` }), /SpaceNotFound/);
+});
+
+test("a host without Spaces gives a clear message", async () => {
+  await assert.rejects(setup(PEOPLE[2].did).letters.list(), /doesn't support private Spaces/);
+});
+
+test("empty and oversized letters are refused", async () => {
+  const { letters } = setup();
+  await assert.rejects(letters.seal({ ...input, text: "  \n" }), /Write something/);
+  await assert.rejects(letters.seal({ ...input, text: "é".repeat(60_000) }), /too long/);
+});
+
+test("lists and downloads more than one page", async () => {
+  const { letters } = setup();
+  for (let i = 0; i < 105; i++) await letters.seal({ ...input, text: `Made-up ${i}` });
+  assert.equal((await letters.list()).length, 105);
+  const all = await letters.download();
+  assert.equal(new Set(all.map((l) => l.text)).size, 105);
+});
+
+test("keys are valid and unique, and every record name uses the one prefix", () => {
+  const keys = Array.from({ length: 500 }, () => newKey(NOW));
+  assert.equal(new Set(keys).size, 500);
+  assert.ok(keys.every((k) => /^[2-7a-j][2-7a-z]{12}$/.test(k)));
+  assert.ok(lexicons.every((l) => l.id.startsWith(PREFIX + ".")));
+});
+
+test("letters saved under the old name carry over, without losing newer ones", () => {
+  const old = "com.example.futureletters";
+  const did = PEOPLE[0].did;
+  const space = (prefix, key, text) => ({
+    owner: did, policy: { $type: "p" }, records: {
+      [`${prefix}.letter/${key}`]: { $type: `${prefix}.letter`, text },
+      [`${prefix}.envelope/${key}`]: { $type: `${prefix}.envelope`, opensOn: "2027-06-30" },
+    } });
+  const before = { [`at:space/${did}/${old}.space/self`]: space(old, "a", `About ${old}.letter`) };
+  const alone = renameSaved(structuredClone(before));
+  assert.deepEqual(alone, { [`at:space/${did}/${SPACE_TYPE}/self`]: space(PREFIX, "a", `About ${old}.letter`) });
+  assert.deepEqual(renameSaved(structuredClone(alone)), alone);
+  const both = renameSaved({ ...structuredClone(before), [`at:space/${did}/${SPACE_TYPE}/self`]: space(PREFIX, "b", "New") });
+  assert.deepEqual(Object.keys(Object.values(both)[0].records).sort(),
+    [`${ENVELOPE}/a`, `${ENVELOPE}/b`, `${LETTER}/a`, `${LETTER}/b`]);
+});
+
+test("past letters: opened only, newest opened first, early opens included", async () => {
+  const { letters } = setup();
+  const day = 86400_000;
+  const sealed = await letters.seal({ ...input, opensOn: "2030-01-01" });
+  const onTheDay = await letters.seal({ ...input, opensOn: "2027-01-10" });
+  const early = await letters.seal({ ...input, opensOn: "2029-01-01" });
+  const last = await letters.seal({ ...input, opensOn: "2027-01-02" });
+  const past = async () => pastLetters(await letters.list()).map((l) => l.key);
+  assert.deepEqual(await past(), []);
+  await letters.open(early.key, { now: NOW + day, early: true });
+  await letters.open(onTheDay.key, { now: NOW + 11 * day });
+  await letters.open(last.key, { now: NOW + 12 * day });
+  assert.deepEqual(await past(), [last.key, onTheDay.key, early.key]);
+  assert.ok(!(await past()).includes(sealed.key));
+});
+
+test("rereading keeps the original opening date and order", async () => {
+  const { letters } = setup();
+  const day = 86400_000;
+  const first = await letters.seal({ ...input, opensOn: "2027-01-02" });
+  const second = await letters.seal({ ...input, opensOn: "2027-01-02" });
+  await letters.open(first.key, { now: NOW + 3 * day });
+  await letters.open(second.key, { now: NOW + 4 * day });
+  const before = await letters.envelope(first.key);
+  assert.equal((await letters.open(first.key, { now: NOW + 90 * day })).text, input.text);
+  assert.deepEqual(await letters.envelope(first.key), before);
+  assert.deepEqual(pastLetters(await letters.list()).map((l) => l.key), [second.key, first.key]);
+});
+
+test("past letters sort by moment, whatever offset another app wrote", () => {
+  const list = [
+    { key: "a", openedAt: "2027-01-01T23:00:00-08:00" },
+    { key: "b", openedAt: "2027-01-02T01:00:00Z" },
+    { key: "c" },
+  ];
+  assert.deepEqual(pastLetters(list).map((l) => l.key), ["a", "b"]);
+});

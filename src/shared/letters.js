@@ -1,0 +1,170 @@
+import {
+  ENVELOPE,
+  LETTER,
+  MAX_LETTER_BYTES,
+  POLICY,
+  SPACE_KEY,
+  SPACE_TYPE,
+} from "./names.js";
+import { dateProblem, opensAt } from "./dates.js";
+
+const TID = "234567abcdefghijklmnopqrstuvwxyz";
+let lastTid = 0;
+export function newKey(now) {
+  // Microseconds, always rising, then a random clock id.
+  lastTid = Math.max(now * 1000, lastTid + 1);
+  let value = (BigInt(lastTid) << 10n) | BigInt(Math.floor(Math.random() * 1024));
+  let out = "";
+  for (let i = 0; i < 13; i++) {
+    out = TID[Number(value & 31n)] + out;
+    value >>= 5n;
+  }
+  return out;
+}
+
+// Opened letters only, most recently opened first.
+export const pastLetters = (list) =>
+  list
+    .filter((letter) => letter.openedAt)
+    .sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt));
+
+export class LetterError extends Error {}
+
+// Everything the app does with a person's letters. `call(method, name, input)`
+// makes one request to their account host, signed in as them.
+export function createLetters({ did, call }) {
+  let space;
+
+  async function ready() {
+    if (space) return space;
+    try {
+      ({ space } = await call("POST", "com.atproto.space.createSpace", {
+        spaceType: SPACE_TYPE,
+        skey: SPACE_KEY,
+        policy: { $type: POLICY },
+      }));
+    } catch (error) {
+      if (error.code === "MethodNotImplemented")
+        throw new LetterError(
+          "Your account host doesn't support private Spaces yet, so letters can't be kept there.",
+        );
+      if (error.code !== "SpaceAlreadyExists") throw error;
+      const uri = `at:space/${did}/${SPACE_TYPE}/${SPACE_KEY}`;
+      const existing = await call("GET", "com.atproto.space.getSpace", {
+        space: uri,
+      });
+      if (existing.policy?.$type !== POLICY)
+        throw new LetterError(
+          "Your letters Space can be read by other people, so the app won't use it.",
+        );
+      space = uri;
+    }
+    return space;
+  }
+
+  const write = async (writes) =>
+    call("POST", "com.atproto.space.applyWrites", {
+      space: await ready(),
+      repo: did,
+      writes,
+    });
+  const op = (kind, collection, rkey, value) => ({
+    $type: `com.atproto.space.applyWrites#${kind}`,
+    collection,
+    rkey,
+    ...(value && { value: { $type: collection, ...value } }),
+  });
+  const read = async (collection, rkey) =>
+    (
+      await call("GET", "com.atproto.space.getRecord", {
+        space: await ready(),
+        repo: did,
+        collection,
+        rkey,
+      })
+    ).value;
+
+  // Always names the collection: leaving it out would return letter text.
+  async function all(collection) {
+    const out = [];
+    let cursor;
+    do {
+      const page = await call("GET", "com.atproto.space.listRecords", {
+        space: await ready(),
+        repo: did,
+        collection,
+        limit: 100,
+        ...(cursor && { cursor }),
+      });
+      out.push(...page.records);
+      if (page.cursor === cursor) break;
+      cursor = page.cursor;
+    } while (cursor);
+    return out;
+  }
+
+  return {
+    async seal({ text, opensOn, timeZone, now }) {
+      if (!text.trim()) throw new LetterError("Write something first.");
+      if (new TextEncoder().encode(text).length > MAX_LETTER_BYTES)
+        throw new LetterError("This letter is too long to seal. Try trimming it.");
+      const problem = dateProblem(opensOn, timeZone, now);
+      if (problem) throw new LetterError(problem);
+      const key = newKey(now);
+      const envelope = {
+        writtenAt: new Date(now).toISOString(),
+        opensOn,
+        timeZone,
+      };
+      await write([
+        op("create", LETTER, key, { text }),
+        op("create", ENVELOPE, key, envelope),
+      ]);
+      return { key, ...envelope };
+    },
+
+    list: async () =>
+      (await all(ENVELOPE)).map(({ rkey, value }) => ({ key: rkey, ...value })),
+
+    envelope: async (key) => ({ key, ...(await read(ENVELOPE, key)) }),
+
+    // `early` must be set by the person's own choice, after the warning.
+    async open(key, { now, early = false }) {
+      const { $type, ...envelope } = await read(ENVELOPE, key);
+      if (now < opensAt(envelope) && !early)
+        throw new LetterError("This letter is still sealed.");
+      const { text } = await read(LETTER, key);
+      if (!envelope.openedAt) {
+        envelope.openedAt = new Date(now).toISOString();
+        await write([op("update", ENVELOPE, key, envelope)]);
+      }
+      return { key, ...envelope, text };
+    },
+
+    async changeDate(key, { opensOn, timeZone, now }) {
+      const { $type, ...envelope } = await read(ENVELOPE, key);
+      if (envelope.openedAt || now >= opensAt(envelope))
+        throw new LetterError("This letter has already arrived.");
+      const problem = dateProblem(opensOn, timeZone, now);
+      if (problem) throw new LetterError(problem);
+      const next = { ...envelope, opensOn, timeZone };
+      await write([op("update", ENVELOPE, key, next)]);
+      return { key, ...next };
+    },
+
+    remove: (key) =>
+      write([op("delete", LETTER, key), op("delete", ENVELOPE, key)]),
+
+    async download() {
+      const texts = new Map(
+        (await all(LETTER)).map(({ rkey, value }) => [rkey, value.text]),
+      );
+      return (await all(ENVELOPE)).map(({ rkey, value }) => ({
+        writtenAt: value.writtenAt,
+        opensOn: value.opensOn,
+        timeZone: value.timeZone,
+        text: texts.get(rkey) ?? null,
+      }));
+    },
+  };
+}

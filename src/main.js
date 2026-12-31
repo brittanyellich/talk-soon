@@ -1,0 +1,91 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createFakeHost } from "./fake-host.js";
+import { PEOPLE } from "./people.js";
+import { createReminders } from "./reminders.js";
+import { createFakeSenders } from "./senders.js";
+import { startApp, startHost } from "./server.js";
+
+const DATA =
+  process.env.DATA_DIR ?? fileURLToPath(new URL("../data", import.meta.url));
+const PORT = Number(process.env.PORT ?? 4310);
+const HOST_PORT = PORT + 1;
+const appUrl = `http://localhost:${PORT}`;
+const hostUrl = `http://localhost:${HOST_PORT}`;
+const FILES = ["host.json", "outbox.json", "clock.json", "reminders.db", "reminders.db-journal"];
+
+if (process.argv.includes("--reset")) {
+  for (const name of FILES) rmSync(`${DATA}/${name}`, { force: true });
+  console.log("Cleared the made-up letters and reminders.");
+  process.exit();
+}
+
+mkdirSync(DATA, { recursive: true, mode: 0o700 });
+const clockFile = `${DATA}/clock.json`;
+let offset = existsSync(clockFile) ? JSON.parse(readFileSync(clockFile, "utf8")).offset : 0;
+const setOffset = (value) => {
+  offset = value;
+  writeFileSync(clockFile, JSON.stringify({ offset }));
+};
+const clock = {
+  now: () => Date.now() + offset,
+  set: (at) => setOffset(at - Date.now()),
+  reset: () => setOffset(0),
+};
+
+const host = createFakeHost({ file: `${DATA}/host.json`, people: PEOPLE });
+const senders = createFakeSenders({
+  file: `${DATA}/outbox.json`,
+  people: PEOPLE,
+  now: clock.now,
+  print: console.log,
+});
+const reminders = createReminders({
+  file: `${DATA}/reminders.db`,
+  now: clock.now,
+  senders,
+  appUrl,
+});
+
+let asleep = false;
+const state = () => ({
+  now: clock.now(),
+  changed: offset !== 0,
+  asleep,
+  people: PEOPLE.map(({ did, name, note }) => ({ did, name, note })),
+  outbox: senders.outbox(),
+  hostUrl,
+});
+const wake = async () => {
+  if (!asleep) await reminders.tick();
+  return state();
+};
+const test = {
+  state,
+  wake,
+  sleep(value) {
+    asleep = value;
+    return wake();
+  },
+  startOver() {
+    host.clear();
+    senders.clear();
+    reminders.clear();
+    clock.reset();
+    asleep = false;
+    return state();
+  },
+};
+
+try {
+  await startHost({ host, people: PEOPLE, port: HOST_PORT, origin: appUrl });
+  await startApp({ reminders, people: PEOPLE, clock, test, port: PORT, hostUrl });
+} catch (error) {
+  if (error.code !== "EADDRINUSE") throw error;
+  console.error(`Port ${error.port} is in use. Try: PORT=4320 npm start`);
+  process.exit(1);
+}
+await reminders.start();
+setInterval(() => wake().catch((e) => console.error(`reminders: ${e.name}`)), 2000);
+console.log(`Talk Soon is running at ${appUrl}
+Everything here is made up. Nothing is sent. Press Ctrl+C to stop.`);

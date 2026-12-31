@@ -1,0 +1,175 @@
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const TYPES = {
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+};
+const FILES = new Map([
+  ...["ernest.webp", "post.webp", "icon-16.png", "icon-32.png"].map((n) => [
+    `/${n}`,
+    `public/${n}`,
+  ]),
+  ["/", "public/index.html"],
+  ["/style.css", "public/style.css"],
+  ["/app.js", "public/app.js"],
+  ...["names", "dates", "letters"].map((n) => [
+    `/shared/${n}.js`,
+    `src/shared/${n}.js`,
+  ]),
+]);
+
+async function body(req) {
+  let text = "";
+  for await (const chunk of req) {
+    text += chunk;
+    if (text.length > 1_000_000) throw Object.assign(new Error("Too large"), { status: 413 });
+  }
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error("Bad request"), { status: 400 });
+  }
+}
+
+const reply = (res, status, value, headers = {}) => {
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...headers,
+  });
+  res.end(JSON.stringify(value));
+};
+
+// Made-up sign-in: the token is just the person's DID.
+const caller = (req, people) => {
+  const did = /^Pretend (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
+  if (!people.some((p) => p.did === did))
+    throw Object.assign(new Error("Sign in first."), { status: 401 });
+  return did;
+};
+
+// Refuse other hostnames and other sites, so a web page can't drive this.
+const guard = (req, port, origin) => {
+  if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host))
+    throw Object.assign(new Error("Wrong address"), { status: 403 });
+  if (req.headers.origin && req.headers.origin !== origin)
+    throw Object.assign(new Error("Wrong origin"), { status: 403 });
+};
+
+const listen = (handler, port) =>
+  new Promise((resolve, reject) => {
+    const server = createServer(async (req, res) => {
+      try {
+        await handler(req, res, server.address().port);
+      } catch (error) {
+        // Never log the error itself: it could hold what someone typed.
+        if (!error.status) console.error(`request failed: ${error.name}`);
+        reply(
+          res,
+          error.status ?? 500,
+          {
+            error: error.code ?? "Error",
+            message: error.status ? error.message : "Something went wrong.",
+          },
+          handler.headers,
+        );
+      }
+    });
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve(server));
+  });
+
+export async function startHost({ host, people, port, origin }) {
+  const cors = {
+    "access-control-allow-origin": origin,
+    "access-control-allow-headers": "authorization, content-type",
+    vary: "origin",
+  };
+  const handler = async (req, res, actual) => {
+    guard(req, actual, origin);
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, cors);
+      return res.end();
+    }
+    const url = new URL(req.url, "http://localhost");
+    const name = url.pathname.replace(/^\/xrpc\//, "");
+    const input =
+      req.method === "POST" ? await body(req) : Object.fromEntries(url.searchParams);
+    reply(res, 200, host.call(caller(req, people), name, input), cors);
+  };
+  handler.headers = cors;
+  return listen(handler, port);
+}
+
+export async function startApp({ reminders, people, clock, test, port, hostUrl }) {
+  const routes = {
+    "GET /api/settings": (did) => reminders.settings(did),
+    "PUT /api/dm": (did, { on }) => reminders.setDm(did, on),
+    "PUT /api/email": (did, { email }) => reminders.setEmail(did, email),
+    "DELETE /api/email": (did) => reminders.removeEmail(did),
+    "GET /api/reminders": (did) => ({ reminders: reminders.list(did) }),
+    "PUT /api/reminder": (did, { letter, opensOn, timeZone }) => {
+      reminders.set(did, letter, { opensOn, timeZone });
+      return {};
+    },
+    "PUT /api/reminder/on": (did, { letter, on, opensOn, timeZone }) => {
+      reminders.turn(did, letter, { on, opensOn, timeZone });
+      return {};
+    },
+    "DELETE /api/reminder": (did, { letter }) => {
+      reminders.remove(did, letter);
+      return {};
+    },
+  };
+  // No sign-in: the confirmation link is the proof. The rest are test controls.
+  const open = {
+    "POST /api/confirm": ({ token }) => {
+      reminders.confirmEmail(token);
+      return {};
+    },
+    "GET /test/state": () => test.state(),
+    "POST /test/clock": ({ now }) => {
+      if (!Number.isFinite(now) || now < 0 || now > 7e12)
+        throw Object.assign(new Error("Bad time"), { status: 400 });
+      clock.set(now);
+      return test.wake();
+    },
+    "POST /test/real-time": () => {
+      clock.reset();
+      return test.state();
+    },
+    "POST /test/asleep": ({ asleep }) => test.sleep(!!asleep),
+    "POST /test/start-over": () => test.startOver(),
+  };
+  const handler = async (req, res, actual) => {
+    guard(req, actual, `http://${req.headers.host}`);
+    const path = new URL(req.url, "http://localhost").pathname;
+    const route = `${req.method} ${path}`;
+    if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
+    if (Object.hasOwn(routes, route)) {
+      const did = caller(req, people);
+      return reply(res, 200, await routes[route](did, await body(req)));
+    }
+    if (req.method !== "GET" || !FILES.has(path))
+      return reply(res, 404, { error: "NotFound", message: "Not found." });
+    const file = FILES.get(path);
+    res.writeHead(200, {
+      "content-type": TYPES[extname(file)],
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ${hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    });
+    res.end(await readFile(join(ROOT, file)));
+  };
+  return listen(handler, port);
+}

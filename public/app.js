@@ -1,0 +1,589 @@
+import {
+  PRESETS,
+  addDays,
+  addMonths,
+  localDate,
+  momentOf,
+  nudgeAt,
+  opensAt,
+} from "/shared/dates.js";
+import { createLetters, pastLetters } from "/shared/letters.js";
+
+const $ = (id) => document.getElementById(id);
+const main = $("main");
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+// el("p", { class: "soft" }, "text", child). Text is always text, never HTML.
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (typeof value === "boolean") node[name] = value;
+    else if (value != null) node.setAttribute(name, value);
+  }
+  node.append(...children.flat().filter((c) => c != null && c !== false));
+  return node;
+}
+
+let test; // What the test controls know: the pretend time, people, outbox.
+let clockGap = 0;
+let me = sessionStorage.getItem("person");
+let letters;
+let draft = { text: "", choice: "1y", custom: "" };
+const now = () => Date.now() + clockGap;
+
+async function request(url, method, token, input) {
+  const res = await fetch(url, {
+    method,
+    headers: {
+      ...(token && { authorization: `Pretend ${token}` }),
+      ...(input && { "content-type": "application/json" }),
+    },
+    body: input && JSON.stringify(input),
+  });
+  const value = await res.json();
+  if (!res.ok)
+    throw Object.assign(new Error(value.message), { code: value.error });
+  return value;
+}
+const api = (method, path, input) => request(path, method, me, input);
+const signIn = (did) => {
+  me = did;
+  sessionStorage.setItem("person", did);
+  draft = { text: "", choice: "1y", custom: "" };
+  letters = createLetters({
+    did,
+    // Straight to the account host. Our own server isn't involved.
+    call: (method, name, input) =>
+      method === "GET"
+        ? request(`${test.hostUrl}/xrpc/${name}?${new URLSearchParams(input)}`, method, did)
+        : request(`${test.hostUrl}/xrpc/${name}`, method, did, input),
+  });
+};
+
+const showDate = (date) =>
+  new Date(date + "T00:00:00Z").toLocaleDateString("en-US", {
+    dateStyle: "long",
+    timeZone: "UTC",
+  });
+const writtenOn = (letter) =>
+  showDate(localDate(Date.parse(letter.writtenAt), letter.timeZone));
+const isReady = (letter) => now() >= opensAt(letter);
+const say = (text) => ($("notice").textContent = text);
+
+function ask({ title, text, yes, no }) {
+  $("dialog-title").textContent = title;
+  $("dialog-text").textContent = text;
+  $("dialog-yes").textContent = yes;
+  $("dialog-no").textContent = no;
+  const dialog = $("dialog");
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("dialog-no").focus();
+  return new Promise((resolve) =>
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), { once: true }),
+  );
+}
+$("dialog-yes").onclick = () => $("dialog").close("yes");
+$("dialog-no").onclick = () => $("dialog").close("");
+
+// Runs a button's work once at a time and shows any problem next to it.
+const act = (error, work) => async (event) => {
+  event.preventDefault();
+  const button = event.submitter ?? event.currentTarget;
+  button.disabled = true;
+  error.textContent = "";
+  try {
+    await work();
+  } catch (problem) {
+    error.textContent = problem.message;
+  } finally {
+    button.disabled = false;
+    // Disabling it, or closing a dialog, dropped keyboard focus. Give it back.
+    const at = document.activeElement;
+    if (button.isConnected && (at === document.body || at.closest("dialog:not([open])")))
+      button.focus();
+  }
+};
+const errorLine = () => el("p", { class: "error", role: "alert" });
+
+const envelope = (letter, tag = "a") => {
+  const state = letter.openedAt ? "opened" : isReady(letter) ? "ready" : "sealed";
+  return el(
+    tag,
+    { class: `envelope ${state}`, href: tag === "a" ? `#/letter/${letter.key}` : null },
+    el("strong", {}, {
+      opened: letter.openedAt && `Opened ${showDate(localDate(Date.parse(letter.openedAt), letter.timeZone))}`,
+      ready: "Ready to open",
+      sealed: `Sealed until ${showDate(letter.opensOn)}`,
+    }[state]),
+    el("span", { class: "soft" }, `Written ${writtenOn(letter)}`),
+  );
+};
+
+// Fixes reminders that don't match the envelopes, for example after a change
+// in another app or a failed request. Never removes one: a letter that isn't
+// here may have been left behind by a host move.
+async function matchReminders(list) {
+  const { reminders } = await api("GET", "/api/reminders");
+  const byKey = new Map(reminders.map((r) => [r.letter, r]));
+  for (const letter of list) {
+    const r = byKey.get(letter.key);
+    if (isReady(letter) || r?.done) continue;
+    if (r?.opensOn === letter.opensOn && r.timeZone === letter.timeZone) continue;
+    await api("PUT", "/api/reminder", {
+      letter: letter.key,
+      opensOn: letter.opensOn,
+      timeZone: letter.timeZone,
+    });
+  }
+  const here = new Set(list.map((l) => l.key));
+  return {
+    missing: reminders.filter((r) => !here.has(r.letter)),
+    unsent: reminders.filter((r) => here.has(r.letter) &&
+      r.deliveries.some((d) => ["failed", "unsure"].includes(d.status))),
+  };
+}
+
+const ernest = () => el("img", {
+  class: "ernest", src: "/ernest.webp", width: 1200, height: 800, alt: "Ernest the snail postmaster carrying a sealed letter",
+});
+
+async function pastPage() {
+  const past = pastLetters(await letters.list());
+  return [
+    el("h1", {}, "Past letters from you"),
+    past.length
+      ? el("ul", { class: "letters" }, past.map((letter) => el("li", {}, envelope(letter))))
+      : el("div", { class: "empty" }, ernest(),
+          el("p", {}, "Once you open a letter, Ernest will file it here for you."),
+          el("a", { class: "button", href: "#/write" }, "Write a letter")),
+  ];
+}
+
+async function homePage() {
+  const list = (await letters.list()).sort((a, b) => a.opensOn.localeCompare(b.opensOn));
+  let missing = [];
+  let unsent = [];
+  let trouble;
+  try {
+    ({ missing, unsent } = await matchReminders(list));
+  } catch {
+    trouble = "Your letters are safe, but we couldn't check your reminders. Reload to try again.";
+  }
+  const group = (title, items) =>
+    items.length > 0 && [
+      el("h2", {}, title),
+      el("ul", { class: "letters" }, items.map((l) => el("li", {}, envelope(l)))),
+    ];
+  const error = errorLine();
+  return [
+    el("section", { class: "hero" },
+      el("div", {},
+        el("h1", {}, "Write to your future self"),
+        el("p", {}, "Pick a date. Ernest will take it from there."),
+        el("a", { class: "button", href: "#/write" }, "Write a letter")),
+      ernest()),
+    trouble && el("p", { class: "error" }, trouble),
+    unsent.length > 0 && el("p", { class: "error" },
+      `We couldn't confirm every reminder for ${unsent.length === 1 ? "one letter" : unsent.length + " letters"}. Your letters are here either way.`),
+    missing.map((r) => el("p", {},
+      `A letter due ${showDate(r.opensOn)} isn't in your account. It may have been deleted, or left behind when you moved hosts. `,
+      el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
+        await api("DELETE", "/api/reminder", { letter: r.letter });
+        await render();
+      }) }, "Remove its reminder"))),
+    group("Ready to open", list.filter((l) => !l.openedAt && isReady(l))),
+    group("Sealed", list.filter((l) => !l.openedAt && !isReady(l))),
+    list.some((l) => l.openedAt) && el("a", { href: "#/past" }, "See past letters from you →"),
+    list.length > 0 && el("div", { class: "actions" },
+      el("button", { class: "quiet", type: "button", onclick: act(error, download) }, "Download my letters")),
+    error,
+  ].flat();
+}
+
+async function download() {
+  const sure = await ask({
+    title: "Download every letter?",
+    text: "The file includes the full text of letters that are still sealed.",
+    yes: "Download",
+    no: "Cancel",
+  });
+  if (!sure) return;
+  const file = new Blob([JSON.stringify(await letters.download(), null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(file);
+  el("a", { href: url, download: "talk-soon-letters.json" }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Date choices, shared by writing and changing a date.
+function datePicker({ choice, custom, onchange }) {
+  const today = localDate(now(), zone);
+  const tomorrow = addDays(today, 1);
+  const picked = { choice, custom: custom || tomorrow };
+  const summary = el("p", { class: "soft", "aria-live": "polite" });
+  const input = el("input", { type: "date", id: "custom", min: tomorrow, value: picked.custom });
+  const customBox = el("div", {}, el("label", { for: "custom" }, "Open on"), input);
+  const value = () => {
+    const preset = PRESETS.find((p) => p.id === picked.choice);
+    return preset ? addMonths(localDate(now(), zone), preset.months) : picked.custom;
+  };
+  const update = () => {
+    customBox.hidden = picked.choice !== "custom";
+    summary.textContent = value()
+      ? `Opens ${showDate(value())} (${zone.replaceAll("_", " ")} time).`
+      : "";
+    onchange?.(picked);
+  };
+  input.addEventListener("input", () => {
+    picked.custom = input.value;
+    update();
+  });
+  const options = [...PRESETS, { id: "custom", label: "Pick a date" }].map(({ id, label }) =>
+    el("label", {},
+      el("input", { type: "radio", name: "when", value: id, checked: id === choice, onchange: () => {
+        picked.choice = id;
+        update();
+      } }),
+      el("span", {}, label)));
+  update();
+  return {
+    node: el("fieldset", {}, el("legend", {}, "When should it open?"),
+      el("div", { class: "choices" }, options), summary, customBox),
+    value,
+  };
+}
+
+function reminderChoices(settings) {
+  const dm = el("input", { type: "checkbox", id: "dm", checked: settings.chosen ? settings.dm : true });
+  const email = el("input", { type: "checkbox", id: "by-email", checked: !!settings.email });
+  const address = el("input", { type: "email", id: "email", autocomplete: "email", value: settings.email });
+  const box = el("div", { hidden: !settings.email }, el("label", { for: "email" }, "Email address"), address,
+    el("p", { class: "soft" }, settings.emailConfirmed ? "Confirmed." : "We'll send a link to confirm it. No reminders go there until you do."));
+  const neither = el("p", { role: "status" });
+  const update = () => {
+    box.hidden = !email.checked;
+    neither.textContent = dm.checked || email.checked ? ""
+      : "With both off, you'll need to check here yourself. That's also the only place we could tell you if this app ever closes.";
+  };
+  dm.addEventListener("change", update);
+  email.addEventListener("change", update);
+  update();
+  return {
+    node: el("fieldset", {}, el("legend", {}, "How should we tell you?"),
+      el("label", { class: "check" }, dm, "Bluesky DM"),
+      el("label", { class: "check" }, email, "Email"),
+      box,
+      neither,
+      el("p", { class: "soft" }, "Pick one, both or neither. This applies to all your letters, and reminders never include what you wrote.")),
+    // `resend` sends an unconfirmed address a new link.
+    async save({ resend = false } = {}) {
+      if (email.checked && !address.value.trim())
+        throw new Error("Add an email address, or turn email off.");
+      const result = await api("PUT", "/api/dm", { on: dm.checked });
+      if (email.checked)
+        return resend || address.value.trim() !== result.email
+          ? api("PUT", "/api/email", { email: address.value })
+          : result;
+      return result.email ? api("DELETE", "/api/email") : result;
+    },
+  };
+}
+
+async function writePage() {
+  await letters.list(); // Finds out now, not after writing, if Spaces won't work.
+  const settings = await api("GET", "/api/settings");
+  const text = el("textarea", { id: "text", placeholder: "Dear future me…", oninput: () => (draft.text = text.value) });
+  text.value = draft.text;
+  const date = datePicker({ ...draft, onchange: (picked) => Object.assign(draft, picked) });
+  const how = reminderChoices(settings);
+  const error = errorLine();
+  return [
+    el("h1", {}, "Dear future me"),
+    el("form", { novalidate: true, onsubmit: act(error, async () => {
+      if (!text.value.trim()) throw new Error("Write something first.");
+      const saved = await how.save();
+      const letter = await letters.seal({
+        text: text.value,
+        opensOn: date.value(),
+        timeZone: zone,
+        now: now(),
+      });
+      draft = { text: "", choice: "1y", custom: "" };
+      let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
+      try {
+        await api("PUT", "/api/reminder", {
+          letter: letter.key,
+          opensOn: letter.opensOn,
+          timeZone: letter.timeZone,
+        });
+      } catch {
+        note += " We couldn't set the reminder yet. We'll try again next time you visit.";
+      }
+      if (saved.email && !saved.emailConfirmed) note += " Check your email to confirm your address.";
+      await loadTest();
+      go("#/", note);
+    }) },
+      el("label", { for: "text" }, "Your letter"), text,
+      date.node, how.node, error,
+      el("div", { class: "actions" }, el("button", {}, "Seal letter"))),
+  ];
+}
+
+const notHere = () => [
+  el("h1", {}, "This letter isn't here"),
+  el("p", {}, `You're signed in as ${test.people.find((p) => p.did === me).name}. The letter may belong to another account, or it may have been deleted or left behind when you moved hosts.`),
+  el("a", { href: "#/" }, "See your letters"),
+];
+
+async function letterPage(key) {
+  let letter;
+  try {
+    letter = await letters.envelope(key);
+  } catch (error) {
+    if (error.code === "RecordNotFound") return notHere();
+    throw error;
+  }
+  const error = errorLine();
+  const ready = isReady(letter);
+  // For a letter opened early: it still gets its nudge unless turned off here.
+  const stillRemind = async () => {
+    if (ready) return null;
+    const { reminders } = await api("GET", "/api/reminders");
+    const box = el("input", {
+      type: "checkbox",
+      checked: !reminders.find((r) => r.letter === key)?.done,
+      onchange: async () => {
+        error.textContent = "";
+        try {
+          await api("PUT", "/api/reminder/on", {
+            letter: key, on: box.checked, opensOn: letter.opensOn, timeZone: letter.timeZone });
+        } catch (problem) {
+          box.checked = !box.checked;
+          error.textContent = problem.message;
+        }
+      },
+    });
+    return el("label", { class: "check" }, box, `Still remind me on ${showDate(letter.opensOn)}`);
+  };
+  const open = async (early) => {
+    const opened = await letters.open(key, { now: now(), early });
+    // Already read on the day, so there's nothing left to remind them about.
+    if (ready) await api("DELETE", "/api/reminder", { letter: key }).catch(() => {});
+    show([
+      el("h1", {}, "Dear future me"),
+      el("p", { class: "soft" }, `Written ${writtenOn(opened)}`),
+      el("article", { class: "paper" }, opened.text),
+      await stillRemind().catch(() => null),
+      actions(),
+    ]);
+  };
+  const actions = () => el("div", { class: "actions" },
+    el("a", { class: "button", href: "#/past" }, "Back to past letters"),
+    el("button", { class: "quiet", type: "button", onclick: act(error, remove) }, "Delete letter"),
+    error);
+  const remove = async () => {
+    const sure = await ask({
+      title: "Delete this letter?",
+      text: "It will be removed from your account, along with its reminder. You can't undo this.",
+      yes: "Delete letter",
+      no: "Keep it",
+    });
+    if (!sure) return;
+    await letters.remove(key);
+    let note = "Letter deleted.";
+    try {
+      await api("DELETE", "/api/reminder", { letter: key });
+    } catch {
+      note += " Its reminder is still set. You can remove it below.";
+    }
+    go("#/", note);
+  };
+
+  if (letter.openedAt || ready)
+    return [
+      el("h1", {}, letter.openedAt ? "You've opened this letter" : "Told you we'd talk soon."),
+      el("div", { class: "big" }, envelope(letter, "div")),
+      await stillRemind().catch(() => null),
+      el("div", { class: "actions" },
+        el("button", { type: "button", onclick: act(error, () => open(!ready)) },
+          letter.openedAt ? "Read it again" : "Open your letter"),
+        el("button", { class: "quiet", type: "button", onclick: act(error, remove) }, "Delete letter")),
+      error,
+    ];
+
+  const date = datePicker({ choice: "custom", custom: letter.opensOn });
+  return [
+    el("h1", {}, "Still sealed"),
+    el("div", { class: "big" }, envelope(letter, "div")),
+    el("details", {},
+      el("summary", {}, "Change the date"),
+      el("form", { novalidate: true, onsubmit: act(error, async () => {
+        const next = await letters.changeDate(key, { opensOn: date.value(), timeZone: zone, now: now() });
+        let note = `Date changed. It opens ${showDate(next.opensOn)}.`;
+        try {
+          await api("PUT", "/api/reminder", { letter: key, opensOn: next.opensOn, timeZone: next.timeZone });
+        } catch {
+          note += " We couldn't update the reminder yet. We'll try again next time you visit.";
+        }
+        go("#/", note);
+      }) }, date.node, el("div", { class: "actions" }, el("button", {}, "Save date")))),
+    error,
+    el("div", { class: "actions" },
+      el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
+        const sure = await ask({
+          title: "Open it early?",
+          text: `You asked for this letter to wait until ${showDate(letter.opensOn)}. Opening it now will spoil the surprise.`,
+          yes: "Open it anyway",
+          no: "Keep it sealed",
+        });
+        if (sure) await open(true);
+      }) }, "Open early"),
+      el("button", { class: "quiet", type: "button", onclick: act(error, remove) }, "Delete letter")),
+  ];
+}
+
+async function remindersPage() {
+  const how = reminderChoices(await api("GET", "/api/settings"));
+  const error = errorLine();
+  return [
+    el("h1", {}, "Reminders"),
+    el("p", {}, "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."),
+    el("form", { novalidate: true, onsubmit: act(error, async () => {
+      const saved = await how.save({ resend: true });
+      await loadTest();
+      await render();
+      say(saved.email && !saved.emailConfirmed
+        ? "Saved. Check your email to confirm your address."
+        : "Saved.");
+    }) }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save"))),
+  ];
+}
+
+function confirmPage(token) {
+  const error = errorLine();
+  return [
+    el("h1", {}, "Confirm your email"),
+    el("p", {}, "We'll use it only to tell you when a letter is ready to open."),
+    el("button", { type: "button", onclick: act(error, async () => {
+      await request("/api/confirm", "POST", null, { token });
+      go("#/reminders", "Email confirmed.");
+    }) }, "Confirm email"),
+    error,
+  ];
+}
+
+const show = (nodes) => main.replaceChildren(...nodes.filter(Boolean));
+let nextNote = "";
+function go(hash, note = "") {
+  nextNote = note;
+  if (location.hash === hash) render();
+  else location.hash = hash;
+}
+
+let turn = 0;
+async function render() {
+  const mine = ++turn;
+  say(nextNote);
+  $("notice").classList.toggle("receipt", nextNote.startsWith("Sealed."));
+  nextNote = "";
+  const [, page = "", value] = location.hash.split("/");
+  let nodes;
+  try {
+    nodes = await ({
+      past: pastPage,
+      ernest: () => [
+        el("h1", {}, "Meet Ernest"),
+        ernest(),
+        el("p", {}, "Ernest enjoys long walks, damp mornings, and a very organized filing system."),
+        el("p", {}, "He would like you to know that five years is actually quite a reasonable amount of time to get somewhere."),
+        el("a", { class: "button", href: "#/write" }, "Write a letter"),
+      ],
+      write: writePage,
+      letter: () => letterPage(value),
+      reminders: remindersPage,
+      confirm: () => confirmPage(value),
+    }[page] ?? homePage)();
+  } catch (error) {
+    nodes = [
+      el("h1", {}, "That didn't work"),
+      el("p", { class: "error", role: "alert" }, error.message),
+      el("button", { type: "button", onclick: render }, "Try again"),
+    ];
+  }
+  if (mine === turn) show(nodes);
+}
+
+// Everything below is for trying the prototype, not part of the app.
+function setTest(state) {
+  test = state;
+  clockGap = state.now - Date.now();
+  const error = errorLine();
+  const run = (path, input) => act(error, async () => {
+    setTest(await request(path, "POST", null, typeof input === "function" ? await input() : input));
+    await render();
+  });
+  const button = (label, path, input) =>
+    el("button", { class: "quiet", type: "button", onclick: run(path, input) }, label);
+  const later = (change) => () => {
+    const [date, time] = [localDate(now(), zone), "12:00"];
+    return { now: momentOf(change(date), time, zone) };
+  };
+  $("controls").replaceChildren(
+    el("label", { for: "person" }, "Signed in as"),
+    el("select", { id: "person", onchange: (e) => {
+      signIn(e.target.value);
+      go("#/");
+    } }, state.people.map((p) =>
+      el("option", { value: p.did, selected: p.did === me }, `${p.name} (${p.note})`))),
+    el("p", {}, el("br"), "Pretend time: ", el("strong", { id: "clock" },
+      new Date(state.now).toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" })),
+      state.changed ? "" : " (real time)"),
+    el("div", { class: "actions" },
+      button("Next letter's day", "/test/clock", async () => {
+        const waiting = (await letters.list()).map(nudgeAt).filter((at) => at > now());
+        if (!waiting.length) throw new Error("No sealed letters are waiting.");
+        return { now: Math.min(...waiting) };
+      }),
+      button("+1 day", "/test/clock", later((d) => addDays(d, 1))),
+      button("+1 month", "/test/clock", later((d) => addMonths(d, 1))),
+      button("+1 year", "/test/clock", later((d) => addMonths(d, 12))),
+      button("Real time", "/test/real-time")),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", id: "asleep", checked: state.asleep, onchange: async (e) => {
+        setTest(await request("/test/asleep", "POST", null, { asleep: e.target.checked }));
+      } }),
+      "Reminder server is down"),
+    el("p", {}, el("strong", {}, "Pretend outbox"), " (nothing is really sent)"),
+    state.outbox.length
+      ? el("ol", { class: "outbox", id: "outbox" }, state.outbox.map((m) => {
+          const [text, link] = m.text.split(/ (?=http)/);
+          return el("li", {}, `${m.channel === "dm" ? "DM" : "Email"} to ${m.to}: ${text} `,
+            el("a", { href: new URL(link).hash }, "Open link"));
+        }))
+      : el("p", { class: "soft" }, "Empty."),
+    el("div", { class: "actions" }, el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
+      if (!(await ask({ title: "Start over?", text: "This clears all the made-up letters, reminders and messages.", yes: "Start over", no: "Cancel" }))) return;
+      setTest(await request("/test/start-over", "POST", null, {}));
+      go("#/");
+    }) }, "Start over")),
+    error,
+  );
+}
+const loadTest = async () => setTest(await request("/test/state", "GET"));
+
+addEventListener("beforeunload", (event) => {
+  if (draft.text.trim()) event.preventDefault();
+});
+addEventListener("hashchange", async () => {
+  await render();
+  main.focus();
+  scrollTo(0, 0);
+});
+
+test = await request("/test/state", "GET");
+signIn(test.people.some((p) => p.did === me) ? me : test.people[0].did);
+setTest(test);
+await render();

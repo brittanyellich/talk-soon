@@ -1,0 +1,37 @@
+# Talk Soon (prototype)
+
+Write a letter to your future self, seal it, and get a nudge when it's time to open it.
+
+This runs only on your computer with made-up people. It sends no real DMs or emails and connects to no real accounts. **Don't put a real letter in it:** letters are saved as plain text in `data/`.
+
+## Try it
+
+You need Node 24 or later. There's nothing to install.
+
+```
+npm start
+```
+
+Open http://localhost:4310. **Test controls** at the bottom of the page let you:
+
+- jump to a letter's opening day
+- switch between made-up people
+- turn the reminder server off and on
+- read the pretend DMs and emails
+
+`npm test` runs the tests. `npm run reset` clears the made-up data; stop the app first.
+
+## How it fits together
+
+- `src/shared/names.js`: the record name prefix, in one place
+- `src/shared/lexicons.js`: draft record types
+- `src/shared/letters.js`: seal, list, open, change and delete
+- `src/rename.js`: carries over letters saved under the first placeholder name
+- `src/reminders.js`: who to nudge, when and how
+- `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
+
+`design/` has the full-size artwork. The app uses the smaller copies in `public/`.
+
+The logo is drawn from [Leckerli One](licenses/leckerli-one-OFL.txt), under the SIL Open Font License.
+
+See [the design](docs/design.md) for the reasons and what's left before going online.
