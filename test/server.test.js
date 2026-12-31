@@ -4,6 +4,7 @@ import test from "node:test";
 import { readAdmins } from "../src/admins.js";
 import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
+import { createPretendSignIn, testRoutes } from "../src/pretend.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
@@ -12,7 +13,7 @@ import { PRESETS } from "../src/shared/dates.js";
 async function start(t, admins = new Set([ADMIN])) {
   const senders = createFakeSenders({ people: PEOPLE, now: Date.now });
   const reminders = createReminders({ db: openDatabase(), now: Date.now, senders, appUrl: "http://localhost:1" });
-  const server = await startApp({ reminders, people: PEOPLE, admins, clock: {}, test: {}, port: 0, hostUrl: "http://localhost:1" });
+  const server = await startApp({ reminders, signIn: createPretendSignIn(PEOPLE), admins, clock: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
   const base = `http://localhost:${server.address().port}`;
   const call = async (method, path, did, input) => {
@@ -58,7 +59,7 @@ test("imported letters have their own total", async (t) => {
 test("link previews are the same everywhere and the image is served", async (t) => {
   const admins = new Set();
   const reminders = {};
-  const server = await startApp({ reminders, people: PEOPLE, admins, clock: {}, test: {}, port: 0, hostUrl: "http://localhost:1" });
+  const server = await startApp({ reminders, signIn: createPretendSignIn(PEOPLE), admins, clock: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
   const base = `http://localhost:${server.address().port}`;
   const html = await (await fetch(base)).text();
@@ -204,4 +205,20 @@ test("the home page can be read without running the app", async (t) => {
   const stamps = [...home.matchAll(/#\/write\/(\w+)/g)].map(([, id]) => id);
   assert.deepEqual(stamps, [...PRESETS.map((p) => p.id), "custom"]);
   for (const path of ["/home.css", "/home.js"]) assert.equal((await fetch(base + path)).status, 200, path);
+});
+
+test("without the made-up parts, there are no test controls and nobody can pretend to be someone", async (t) => {
+  const reminders = createReminders({
+    db: openDatabase(), now: Date.now, senders: createFakeSenders({ people: PEOPLE, now: Date.now }), appUrl: "http://localhost:1" });
+  const refuse = () => { throw Object.assign(new Error("Sign in first."), { status: 401 }); };
+  const server = await startApp({
+    reminders, signIn: { caller: refuse, files: {} }, admins: new Set([PEOPLE[0].did]), clock: { now: Date.now }, port: 0, hostUrl: "http://localhost:1" });
+  t.after(() => { server.close(); reminders.close(); });
+  const status = async (method, path) =>
+    (await fetch(`http://localhost:${server.address().port}${path}`, { method, headers: { authorization: `Pretend ${PEOPLE[0].did}` } })).status;
+  for (const route of Object.keys(testRoutes({}))) assert.equal(await status(...route.split(" ")), 404, route);
+  assert.equal(await status("GET", "/session.js"), 404);
+  assert.equal(await status("GET", "/pretend.js"), 404);
+  assert.equal(await status("GET", "/api/settings"), 401);
+  assert.equal(await status("GET", "/api/admin"), 404);
 });

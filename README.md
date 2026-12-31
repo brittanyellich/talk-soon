@@ -30,6 +30,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/shared/names.js`: the record name prefix, in one place
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
+- `src/shared/person.js`: stops one person's unfinished work when someone else signs in
 - `src/agent-tools.js` and `src/mcp.js`: the four agent tools
 - `src/agent-guide.js`: everything agents are told, in one place
 - `docs/records.md`: the record format, for other apps
@@ -37,6 +38,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/reminders.js`: who to nudge, when and how
 - `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
+- `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.

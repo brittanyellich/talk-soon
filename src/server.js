@@ -29,7 +29,7 @@ const FILES = new Map([
   ["/home.js", "public/home.js"],
   ["/app.js", "public/app.js"],
   ["/agents.js", "public/agents.js"],
-  ...["names", "dates", "letters", "agent-words"].map((n) => [
+  ...["names", "dates", "letters", "person", "agent-words"].map((n) => [
     `/shared/${n}.js`,
     `src/shared/${n}.js`,
   ]),
@@ -72,14 +72,6 @@ const reply = (res, status, value, headers = {}) => {
   res.end(JSON.stringify(value));
 };
 
-// Made-up sign-in: the token is just the person's DID.
-const caller = (req, people) => {
-  const did = /^Pretend (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
-  if (!people.some((p) => p.did === did))
-    throw Object.assign(new Error("Sign in first."), { status: 401 });
-  return did;
-};
-
 // Refuse other hostnames and other sites, so a web page can't drive this.
 const guard = (req, port, origin) => {
   if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host))
@@ -111,7 +103,7 @@ const listen = (handler, port) =>
     server.listen(port, "127.0.0.1", () => resolve(server));
   });
 
-export async function startHost({ host, people, port, origin }) {
+export async function startHost({ host, signIn, port, origin }) {
   const cors = {
     "access-control-allow-origin": origin,
     "access-control-allow-headers": "authorization, content-type",
@@ -127,17 +119,18 @@ export async function startHost({ host, people, port, origin }) {
     const name = url.pathname.replace(/^\/xrpc\//, "");
     const input =
       req.method === "POST" ? await body(req) : Object.fromEntries(url.searchParams);
-    reply(res, 200, host.call(caller(req, people), name, input), cors);
+    reply(res, 200, host.call(signIn.caller(req), name, input), cors);
   };
   handler.headers = cors;
   return listen(handler, port);
 }
 
-export async function startApp({ reminders, people, admins, clock, test, port, hostUrl, callHost, guide = createAgentGuide(), log = console.error }) {
+export async function startApp({ reminders, signIn, admins, clock, testRoutes = {}, port, hostUrl, callHost, guide = createAgentGuide(), log = console.error }) {
+  const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // Checked on every request. Gives the admin's DID, or nothing.
   const adminOf = (req) => {
     try {
-      const did = caller(req, people);
+      const did = signIn.caller(req);
       return admins.has(did) ? did : null;
     } catch {
       return null;
@@ -215,25 +208,13 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
       return {};
     },
   };
-  // No sign-in: the confirmation link is the proof. The rest are test controls.
+  // No sign-in. For the first, the confirmation link is the proof.
   const open = {
     "POST /api/confirm": ({ token }) => {
       reminders.confirmEmail(token);
       return {};
     },
-    "GET /test/state": () => test.state(),
-    "POST /test/clock": ({ now }) => {
-      if (!Number.isFinite(now) || now < 0 || now > 7e12)
-        throw Object.assign(new Error("Bad time"), { status: 400 });
-      clock.set(now);
-      return test.wake();
-    },
-    "POST /test/real-time": () => {
-      clock.reset();
-      return test.state();
-    },
-    "POST /test/asleep": ({ asleep }) => test.sleep(!!asleep),
-    "POST /test/start-over": () => test.startOver(),
+    ...testRoutes,
   };
   // Agents. Each request brings the token its person was given when connecting.
   const agentOwner = (req) => {
@@ -268,7 +249,7 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
     if (path === "/mcp" && guide.online) return mcp(req, res);
     if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
     if (Object.hasOwn(routes, route)) {
-      const did = caller(req, people);
+      const did = signIn.caller(req);
       return reply(res, 200, await reminders.during(did, async (request) => {
         const input = await body(req);
         if (undoneBy(route, input).some((what) => request.stopped.has(what)))
@@ -284,9 +265,9 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
       "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],
       ...(guide.online && { "/agents": async () => [TYPES[".html"], guide.page(await brand())] }),
     }[path];
-    if (!written && (req.method !== "GET" || !FILES.has(path)))
+    if (!written && (req.method !== "GET" || !files.has(path)))
       return reply(res, 404, { error: "NotFound", message: "Not found." });
-    const file = FILES.get(path);
+    const file = files.get(path);
     const [type, content] = written
       ? await written()
       : [TYPES[extname(file)], await readFile(join(ROOT, file))];

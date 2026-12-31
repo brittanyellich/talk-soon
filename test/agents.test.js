@@ -8,6 +8,7 @@ import { createAgentGuide } from "../src/agent-guide.js";
 import { createFakeHost } from "../src/fake-host.js";
 import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
+import { createPretendSignIn } from "../src/pretend.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
@@ -37,7 +38,7 @@ async function start(t, { space = true } = {}) {
   // Tests swap this to make the account host misbehave.
   const s = { time, host, senders, reminders, logged, dir, callHost: host.call };
   const server = await startApp({
-    reminders, people: PEOPLE, admins: new Set([ADMIN]), clock: { now }, test: {}, port: 0, log, guide,
+    reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set([ADMIN]), clock: { now }, port: 0, log, guide,
     hostUrl: "http://localhost:1", callHost: (...args) => s.callHost(...args),
   });
   t.after(() => { server.close(); reminders.close(); rmSync(dir, { recursive: true }); });
