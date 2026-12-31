@@ -27,7 +27,7 @@ function browser(t) {
   const channels = [];
   const slow = {}; // How long each person's sign-in takes to come back.
   const wrong = {}; // "over" if their host has ended it, "busy" if it isn't answering.
-  const b = { slow, wrong, arriving: null, notes: [] };
+  const b = { slow, wrong, arriving: null, writing: false, kept: 0, notes: [] };
   const oauth = (did) => ({
     did,
     fetchHandler: async () => Response.json({ letters: did }),
@@ -70,7 +70,8 @@ function browser(t) {
   });
   let id = 0;
   return Object.assign(b, {
-    open: () => createSession({ el() {}, render() {}, changed: (note) => b.notes.push(note), keepWriting: () => false }),
+    remembered: () => JSON.parse(kept.get("talksoon.person") ?? "null")?.id,
+    open: () => createSession({ el() {}, render() {}, changed: (note) => b.notes.push(note), keepWriting: () => b.writing && ++b.kept }),
     // In another tab.
     signIn(did) {
       kept.set("talksoon.person", JSON.stringify({ did, name: did, id: `${did}-${++id}` }));
@@ -186,6 +187,71 @@ for (const what of ["over", "busy"]) {
     const session = await opening;
     await shows(session, "robin");
     assert.equal(session.note, "");
+  });
+}
+
+for (const [what, note] of [["over", /has ended/], ["busy", /couldn't reach your account host/]]) {
+  test(`signing in again in another tab, but that sign-in is ${what}`, async (t) => {
+    const b = browser(t);
+    b.signIn("robin");
+    const session = await b.open();
+    const before = session.connect();
+    assert.equal(before.did, "robin");
+    b.wrong.robin = what;
+    b.signIn("robin");
+    await wait(30);
+    // Nobody looks signed in, and the old sign-in can't be used.
+    await shows(session, null);
+    assert.match(b.notes.at(-1), note);
+    await assert.rejects(before.host("GET", "list", {}));
+    // One that may still be fine is there to try again.
+    assert.equal(b.remembered(), what === "busy" ? "robin-2" : undefined);
+    delete b.wrong.robin;
+    await shows(await b.open(), what === "busy" ? "robin" : null);
+  });
+
+  test(`the same while they're writing: the letter stays, but nothing goes out (${what})`, async (t) => {
+    const b = browser(t);
+    b.signIn("robin");
+    const session = await b.open();
+    const before = session.connect();
+    b.writing = true;
+    b.wrong.robin = what;
+    const said = b.notes.length;
+    b.signIn("robin");
+    await wait(30);
+    assert.equal(b.notes.length, said); // The page wasn't cleared.
+    assert.equal(b.kept, 1); // It says why, and what to do.
+    assert.equal(b.remembered(), what === "busy" ? "robin-2" : undefined);
+    before.check();
+    await assert.rejects(before.host("GET", "list", {}), { code: "SignInEnded" });
+    await assert.rejects(before.api("GET", "/api/settings"), { code: "SignInEnded" });
+    // Signing in once more brings them back.
+    delete b.wrong.robin;
+    b.signIn("robin");
+    await wait(30);
+    await shows(session, "robin");
+  });
+
+  test(`the same while they're writing, then they leave or someone else signs in (${what})`, async (t) => {
+    const b = browser(t);
+    b.writing = true;
+    for (const next of [null, "sam"]) {
+      b.signIn("robin");
+      const session = await b.open();
+      b.wrong.robin = what;
+      b.signIn("robin");
+      await wait(30);
+      const kept = session.connect();
+      if (next) b.signIn(next);
+      else session.drop();
+      await wait(30);
+      await shows(session, next);
+      assert.throws(kept.check, { code: "PersonChanged" });
+      delete b.wrong.robin;
+      b.signOut();
+      await wait(30);
+    }
   });
 }
 

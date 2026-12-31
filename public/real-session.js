@@ -196,6 +196,12 @@ export async function createSession({ el, render, changed, keepWriting }) {
     if (data === "in") {
       const found = await restore();
       if (mine !== news) return;
+      // The new sign-in didn't work, and the old one is over. Nobody is signed
+      // in here now. Only a letter they're writing stays.
+      if (me?.ended) {
+        if (keepWriting()) return;
+        me = null;
+      }
       note = found;
     }
     changed(note);
