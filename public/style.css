@@ -42,7 +42,6 @@ textarea, input[type="date"], input[type="email"], input[type="text"], select {
   width: 100%; padding: 0.7rem; border: 1px solid var(--line); border-radius: 0.5rem;
   background: var(--paper); color: var(--ink); font: inherit;
 }
-textarea { min-height: 16rem; padding: 1.25rem; font: 1.1rem/1.7 var(--serif); resize: vertical; }
 label { display: block; font-weight: 600; margin: 0 0 0.4rem; }
 fieldset { border: 0; padding: 0; margin: 1.5rem 0 0; min-width: 0; }
 legend { padding: 0; font-weight: 600; margin-bottom: 0.5rem; }
@@ -111,7 +110,18 @@ h2, legend { font: bold 1.25rem var(--serif); }
 .ready::before { background-position: 66.667% 0; }
 .opened::before { background-position: 100% 0; }
 .ready strong { color: var(--accent); }
-textarea { line-height: 2rem; background-image: repeating-linear-gradient(transparent 0 calc(2rem - 1px), var(--line) calc(2rem - 1px) 2rem); background-position-y: 1.25rem; background-attachment: local; }
+/* Grows with the letter: Firefox doesn't move the lines when a text box scrolls.
+   Seven rows to start. The first background hides the line above the top row. */
+textarea {
+  display: block; min-height: calc(7 * 2rem + 2.5rem + 2px); padding: 1.25rem;
+  font: 1.1rem/2rem var(--serif); field-sizing: content; resize: none; overflow: hidden;
+  background-image:
+    linear-gradient(var(--paper), var(--paper)),
+    linear-gradient(transparent calc(2rem - 1px), var(--line) calc(2rem - 1px));
+  background-position: 0 0, 0 1.25rem;
+  background-size: 100% 1.25rem, 100% 2rem;
+  background-repeat: no-repeat, repeat;
+}
 .choices { display: grid; grid-template-columns: repeat(4,1fr); }
 .choices span { border-radius: .45rem; padding: .4rem; text-align: center; }
 .choices label:last-child { grid-column: 1 / -1; }

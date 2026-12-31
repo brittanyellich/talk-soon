@@ -26,6 +26,21 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// Grows with its text. Browsers without field-sizing need the height set.
+function letterBox(value, onchange, props = {}) {
+  const box = el("textarea", { ...props, id: "text", oninput: () => { onchange(box.value); fitLetter(box); } });
+  box.value = value;
+  return box;
+}
+function fitLetter(box = $("text")) {
+  if (!box || CSS.supports("field-sizing", "content")) return;
+  const top = scrollY;
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+  scrollTo({ top, behavior: "instant" });
+}
+addEventListener("resize", () => fitLetter());
+
 let test; // What the test controls know: the pretend time, people, outbox.
 let clockGap = 0;
 let me = sessionStorage.getItem("person");
@@ -250,8 +265,7 @@ let pastDraft = "";
 async function addPage() {
   await letters.list();
   const today = localDate(now(), zone);
-  const text = el("textarea", { id: "text", oninput: () => (pastDraft = text.value) });
-  text.value = pastDraft;
+  const text = letterBox(pastDraft, (value) => (pastDraft = value));
   const delivered = el("input", { type: "date", id: "delivered", max: today });
   const wrote = el("input", { type: "date", id: "wrote", max: today });
   const error = errorLine();
@@ -272,6 +286,7 @@ async function addPage() {
       api("POST", "/api/imported").catch(() => {});
       if (!another) return go("#/past", "Added to your past letters.");
       text.value = delivered.value = wrote.value = "";
+      fitLetter(text);
       say("Added. Ready for the next one.");
       text.focus();
     }) },
@@ -430,8 +445,7 @@ async function writePage() {
   // Finds out now, not after writing, if Spaces won't work.
   const already = await letters.list();
   const settings = await api("GET", "/api/settings");
-  const text = el("textarea", { id: "text", placeholder: "Dear future me…", oninput: () => (draft.text = text.value) });
-  text.value = draft.text;
+  const text = letterBox(draft.text, (value) => (draft.text = value), { placeholder: "Dear future me…" });
   const date = datePicker({ ...draft, onchange: (picked) => Object.assign(draft, picked) });
   // Suggest a DM for a first letter. Someone coming back after deleting their
   // account has letters but no choices, so theirs stay off until they choose.
@@ -777,7 +791,10 @@ function confirmPage(token) {
   ];
 }
 
-const show = (nodes) => main.replaceChildren(...nodes.filter(Boolean));
+const show = (nodes) => {
+  main.replaceChildren(...nodes.filter(Boolean));
+  fitLetter();
+};
 let nextNote = "";
 function go(hash, note = "") {
   nextNote = note;
