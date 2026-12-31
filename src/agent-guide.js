@@ -53,6 +53,7 @@ const page = (config, { brand, preview }) => `<!doctype html>
     <meta name="description" content="Ask your AI agent to write a letter to your future self." />
     <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
     <link rel="stylesheet" href="/style.css" />
+    <script src="/start.js"></script>
     <script type="module" src="/agents.js"></script>
   </head>
   <body>

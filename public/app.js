@@ -802,6 +802,11 @@ function go(hash, note = "") {
   else location.hash = hash;
 }
 
+$("to-top").addEventListener("click", () => {
+  scrollTo(0, 0);
+  document.querySelector(".brand").focus({ preventScroll: true });
+});
+
 // The menu button only shows on narrow screens.
 const menu = $("menu");
 const openMenu = (open) => menu.setAttribute("aria-expanded", open);
@@ -826,7 +831,8 @@ $("nav").addEventListener("focusout", ({ relatedTarget }) => {
   if (relatedTarget && !relatedTarget.closest("#menu, #nav")) openMenu(false);
 });
 const markPage = (page) => {
-  const under = { add: "past", ernest: "about", delete: "reminders" }[page] ?? page;
+  const under = { "": "letters", past: "letters", add: "letters", ernest: "about",
+    reminders: "settings", agents: "settings", delete: "settings" }[page] ?? page;
   for (const link of $("nav").querySelectorAll("a"))
     if (link.hash === `#/${under}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -856,6 +862,7 @@ async function render() {
       ernest: aboutPage, // The page's old address.
       write: writePage,
       letter: () => letterPage(value),
+      settings: remindersPage,
       reminders: remindersPage,
       delete: deletePage,
       ...(isAdmin && { admin: adminPage }),
