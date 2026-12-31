@@ -37,6 +37,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/reminders.js`: who to nudge, when and how
 - `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
+- `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.

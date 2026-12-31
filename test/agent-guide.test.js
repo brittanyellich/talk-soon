@@ -8,6 +8,7 @@ import { TOOLS } from "../src/agent-tools.js";
 import { createFakeHost } from "../src/fake-host.js";
 import { openDatabase } from "../src/node-database.js";
 import { PEOPLE } from "../src/people.js";
+import { createPretendSignIn } from "../src/pretend.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
@@ -29,7 +30,7 @@ async function start(t, guide) {
   const reminders = createReminders({
     db: openDatabase(join(dir, "r.db")), now, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
   const server = await startApp({
-    reminders, people: PEOPLE, admins: new Set(), clock: { now }, test: {}, port: 0,
+    reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0,
     hostUrl: "http://localhost:1", callHost: createFakeHost({ people: PEOPLE }).call, guide });
   t.after(() => { server.close(); reminders.close(); rmSync(dir, { recursive: true }); });
   const base = `http://localhost:${server.address().port}`;

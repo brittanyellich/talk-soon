@@ -5,6 +5,7 @@ import { createAgentGuide } from "./agent-guide.js";
 import { createFakeHost } from "./fake-host.js";
 import { openDatabase } from "./node-database.js";
 import { ADMIN, PEOPLE } from "./people.js";
+import { createPretendSignIn, testRoutes } from "./pretend.js";
 import { createReminders } from "./reminders.js";
 import { createFakeSenders } from "./senders.js";
 import { startApp, startHost } from "./server.js";
@@ -95,8 +96,9 @@ const test = {
 };
 
 try {
-  await startHost({ host, people: PEOPLE, port: HOST_PORT, origin: appUrl });
-  await startApp({ reminders, people: PEOPLE, admins, clock, test, port: PORT, hostUrl, callHost: host.call, guide });
+  const signIn = createPretendSignIn(PEOPLE);
+  await startHost({ host, signIn, port: HOST_PORT, origin: appUrl });
+  await startApp({ reminders, signIn, admins, clock, testRoutes: testRoutes({ clock, test }), port: PORT, hostUrl, callHost: host.call, guide });
 } catch (error) {
   if (error.code !== "EADDRINUSE") throw error;
   console.error(`Port ${error.port} is in use. Try: PORT=4320 npm start`);

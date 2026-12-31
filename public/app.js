@@ -1,14 +1,7 @@
 import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
-import {
-  PRESETS,
-  addDays,
-  addMonths,
-  localDate,
-  momentOf,
-  nudgeAt,
-  opensAt,
-} from "/shared/dates.js";
+import { PRESETS, addDays, addMonths, localDate, nudgeAt, opensAt } from "/shared/dates.js";
 import { canShow, createLetters, isImported, isOpened, pastLetters } from "/shared/letters.js";
+import { createSession } from "/session.js";
 
 const $ = (id) => document.getElementById(id);
 const main = $("main");
@@ -41,50 +34,22 @@ function fitLetter(box = $("text")) {
 }
 addEventListener("resize", () => fitLetter());
 
-let test; // What the test controls know: the pretend time, people, outbox.
-let clockGap = 0;
-let me = sessionStorage.getItem("person");
+let session; // Who's signed in, and how to reach our server and their account.
+let me = null; // Their DID.
 let letters;
 let isAdmin = false;
 let agentPage = false;
 let draft = { text: "", choice: "1y", custom: "" };
-const now = () => Date.now() + clockGap;
+const now = () => session.now();
 
-async function request(url, method, token, input) {
-  const res = await fetch(url, {
-    method,
-    headers: {
-      ...(token && { authorization: `Pretend ${token}` }),
-      ...(input && { "content-type": "application/json" }),
-    },
-    body: input && JSON.stringify(input),
-  });
-  const value = await res.json();
-  if (!res.ok)
-    throw Object.assign(new Error(value.message), { code: value.error });
-  return value;
+const api = (method, path, input) => session.api(method, path, input);
+// Someone signed in or out. Nothing of the last person's stays behind.
+function changePerson() {
+  me = session?.me()?.did ?? null;
+  pastDraft = "";
+  draft = { text: "", choice: "1y", custom: "" };
+  letters = me && createLetters({ did: me, call: session.host });
 }
-const api = (method, path, input) => request(path, method, me, input);
-const signOut = () => {
-  me = letters = null;
-  pastDraft = "";
-  sessionStorage.removeItem("person");
-  draft = { text: "", choice: "1y", custom: "" };
-};
-const signIn = (did) => {
-  me = did;
-  pastDraft = "";
-  sessionStorage.setItem("person", did);
-  draft = { text: "", choice: "1y", custom: "" };
-  letters = createLetters({
-    did,
-    // Straight to the account host. Our own server isn't involved.
-    call: (method, name, input) =>
-      method === "GET"
-        ? request(`${test.hostUrl}/xrpc/${name}?${new URLSearchParams(input)}`, method, did)
-        : request(`${test.hostUrl}/xrpc/${name}`, method, did, input),
-  });
-};
 
 // Test letters are kept out of the usual lists. Only the admin has any.
 const testKeys = async () =>
@@ -536,21 +501,19 @@ function reminderChoices(settings) {
 }
 
 function signInPage() {
-  const person = el("select", { id: "who" }, test.people.map((p) => el("option", { value: p.did }, `${p.name} (${p.note})`)));
+  const { fields, submit } = session.signInForm();
   const error = errorLine();
   return [
     el("h1", {}, "Sign in"),
     el("p", {}, "Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces."),
     el("form", { onsubmit: act(error, async () => {
-      signIn(person.value);
-      $("person").value = me;
+      await submit();
       // The address never changed, so this is the page they asked for.
       await render();
       main.focus();
       scrollTo(0, 0);
     }) },
-      el("label", { for: "who" }, "Made-up person"), person,
-      el("p", { class: "soft" }, "The prototype doesn't use real accounts. The real version will ask for your handle."),
+      fields,
       error,
       el("div", { class: "actions" }, el("button", {}, "Sign in"))),
   ];
@@ -597,7 +560,7 @@ async function writePage(choice) {
         note += " We couldn't set the reminder yet. We'll try again next time you visit.";
       }
       if (saved.email && !saved.emailConfirmed) note += " Check your email to confirm your address.";
-      await loadTest();
+      await session.refresh();
       go("#/letters", note);
     }) },
       el("div", { class: "beside" },
@@ -612,7 +575,7 @@ async function writePage(choice) {
 
 const notHere = () => [
   el("h1", {}, "This letter isn't here"),
-  el("p", {}, `You're signed in as ${test.people.find((p) => p.did === me).name}. The letter may belong to another account, or it may have been deleted or left behind when you moved hosts.`),
+  el("p", {}, `You're signed in as ${session.me().name}. The letter may belong to another account, or it may have been deleted or left behind when you moved hosts.`),
   el("a", { href: "#/" }, "See your letters"),
 ];
 
@@ -756,7 +719,7 @@ async function settingsPage() {
       : "Delivery is off. We won't send you any DMs or emails. Your letters still open here on their day."),
     delivery && el("form", { noValidate: true, onsubmit: act(error, async () => {
       const saved = await how.save({ resend: true });
-      await loadTest();
+      await session.refresh();
       await render();
       say(saved.email && !saved.emailConfirmed
         ? "Saved. Check your email to confirm your address."
@@ -850,7 +813,7 @@ const arrivesIn = (at) => {
   const ms = at - now();
   const minutes = Math.round(ms / 60_000);
   const left = ms <= 0 ? "Arriving now." : minutes > 1 ? `Arrives in ${minutes} minutes.` : "Arrives in about a minute.";
-  return test.changed ? `${left} It's ${clockTime(now())} on the pretend clock.` : left;
+  return `${left} ${session.clockNote(clockTime)}`.trim();
 };
 
 async function adminPage() {
@@ -921,7 +884,7 @@ function confirmPage(token) {
     el("h1", {}, "Confirm your email"),
     el("p", {}, "We'll use it only to tell you when a letter is ready to open."),
     el("button", { type: "button", onclick: act(error, async () => {
-      await request("/api/confirm", "POST", null, { token });
+      await api("POST", "/api/confirm", { token });
       // We don't keep dates until there's an address to use. Add them now. If
       // this fails, or the link was for another account, the next visit does it.
       if (me) await letters.list().then(matchReminders).catch(() => {});
@@ -1025,67 +988,6 @@ async function render() {
   show(nodes);
 }
 
-// Everything below is for trying the prototype, not part of the app.
-function setTest(state) {
-  test = state;
-  clockGap = state.now - Date.now();
-  const error = errorLine();
-  const run = (path, input) => act(error, async () => {
-    setTest(await request(path, "POST", null, typeof input === "function" ? await input() : input));
-    await render();
-  });
-  const button = (label, path, input) =>
-    el("button", { class: "quiet", type: "button", onclick: run(path, input) }, label);
-  const later = (change) => () => {
-    const [date, time] = [localDate(now(), zone), "12:00"];
-    return { now: momentOf(change(date), time, zone) };
-  };
-  $("controls").replaceChildren(
-    el("label", { for: "person" }, "Signed in as"),
-    el("select", { id: "person", onchange: (e) => {
-      if (e.target.value) signIn(e.target.value);
-      else signOut();
-      go("#/");
-    } }, el("option", { value: "", selected: !me }, "Signed out"), state.people.map((p) =>
-      el("option", { value: p.did, selected: p.did === me }, `${p.name} (${p.note})`))),
-    el("p", {}, el("br"), "Pretend time: ", el("strong", { id: "clock" },
-      new Date(state.now).toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" })),
-      state.changed ? "" : " (real time)"),
-    el("div", { class: "actions" },
-      button("Next letter's day", "/test/clock", async () => {
-        if (!me) throw new Error("Sign in first.");
-        const waiting = (await letters.list()).map(nudgeAt).filter((at) => at > now());
-        if (!waiting.length) throw new Error("No sealed letters are waiting.");
-        return { now: Math.min(...waiting) };
-      }),
-      button("+5 minutes", "/test/clock", () => ({ now: now() + 5 * 60_000 })),
-      button("+1 day", "/test/clock", later((d) => addDays(d, 1))),
-      button("+1 month", "/test/clock", later((d) => addMonths(d, 1))),
-      button("+1 year", "/test/clock", later((d) => addMonths(d, 12))),
-      button("Real time", "/test/real-time")),
-    el("label", { class: "check" },
-      el("input", { type: "checkbox", id: "asleep", checked: state.asleep, onchange: async (e) => {
-        setTest(await request("/test/asleep", "POST", null, { asleep: e.target.checked }));
-      } }),
-      "Reminder server is down"),
-    el("p", {}, el("strong", {}, "Pretend outbox"), " (nothing is really sent)"),
-    state.outbox.length
-      ? el("ol", { class: "outbox", id: "outbox" }, state.outbox.map((m) => {
-          const [text, link] = m.text.split(/ (?=http)/);
-          return el("li", {}, `${m.channel === "dm" ? "DM" : "Email"} to ${m.to}: ${text} `,
-            el("a", { href: new URL(link).hash }, "Open link"));
-        }))
-      : el("p", { class: "soft" }, "Empty."),
-    el("div", { class: "actions" }, el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
-      if (!(await ask({ title: "Start over?", text: "This clears all the made-up letters, reminders and messages.", yes: "Start over", no: "Cancel" }))) return;
-      setTest(await request("/test/start-over", "POST", null, {}));
-      go("#/");
-    }) }, "Start over")),
-    error,
-  );
-}
-const loadTest = async () => setTest(await request("/test/state", "GET"));
-
 addEventListener("beforeunload", (event) => {
   if (draft.text.trim() || pastDraft.trim()) event.preventDefault();
 });
@@ -1105,9 +1007,9 @@ addEventListener("hashchange", async () => {
   scrollTo(0, 0);
 });
 
-test = await request("/test/state", "GET");
-if (test.people.some((p) => p.did === me)) signIn(me);
-else signOut();
-setTest(test);
+session = await createSession({
+  el, act, ask, errorLine, go, render, letters: () => letters, changed: changePerson,
+});
+changePerson();
 await render();
 focusSection();
