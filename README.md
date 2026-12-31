@@ -35,6 +35,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `docs/records.md`: the record format, for other apps
 - `src/rename.js`: carries over letters saved under the first placeholder name
 - `src/reminders.js`: who to nudge, when and how
+- `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 

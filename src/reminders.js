@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 
 const MINUTE = 60_000;
@@ -23,7 +23,7 @@ export class ReminderError extends Error {
 
 // Knows who to nudge, how, when, and which letter. Never given letter text.
 export function createReminders({
-  file = ":memory:",
+  db,
   now,
   senders,
   appUrl,
@@ -35,58 +35,14 @@ export function createReminders({
       log(text);
     } catch {}
   };
-  const db = new DatabaseSync(file);
-  db.exec(`
-    -- Together these leave no copy of a removed email address in the database file.
-    PRAGMA journal_mode = DELETE;
-    PRAGMA secure_delete = ON;
-    CREATE TABLE IF NOT EXISTS people (
-      did TEXT PRIMARY KEY, dm INTEGER NOT NULL DEFAULT 0,
-      email TEXT, confirmed INTEGER NOT NULL DEFAULT 0,
-      token TEXT, token_ends INTEGER,
-      delivery INTEGER NOT NULL DEFAULT 1) STRICT;
-    CREATE TABLE IF NOT EXISTS reminders (
-      did TEXT NOT NULL, letter TEXT NOT NULL,
-      opens_on TEXT NOT NULL, time_zone TEXT NOT NULL,
-      send_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
-      test INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (did, letter)) STRICT;
-    CREATE TABLE IF NOT EXISTS deliveries (
-      did TEXT NOT NULL, letter TEXT NOT NULL, channel TEXT NOT NULL,
-      status TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
-      next_try INTEGER NOT NULL, reason TEXT,
-      test INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (did, letter, channel)) STRICT;
-    -- Agents a person has connected. Only a hash of the token is kept.
-    CREATE TABLE IF NOT EXISTS agents (
-      id TEXT PRIMARY KEY, did TEXT NOT NULL, name TEXT NOT NULL,
-      token TEXT NOT NULL UNIQUE, added INTEGER NOT NULL) STRICT;
-    -- Totals by week. Never says who, or which letter.
-    CREATE TABLE IF NOT EXISTS totals (
-      week TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL,
-      PRIMARY KEY (week, name)) STRICT;
-  `);
-  const q = (sql) => db.prepare(sql);
-  // Databases made before these columns existed.
-  for (const [table, column, fallback] of [
-    ["people", "delivery", 1],
-    ["reminders", "test", 0],
-    ["deliveries", "test", 0],
-  ])
-    if (!q(`PRAGMA table_info(${table})`).all().some((c) => c.name === column))
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT ${fallback}`);
+  prepareSchema(db);
+  const { together } = db;
+  const q = (sql) => ({
+    get: (...values) => db.get(sql, ...values),
+    all: (...values) => db.all(sql, ...values),
+    run: (...values) => db.run(sql, ...values),
+  });
   const person = (did) => q("SELECT * FROM people WHERE did = ?").get(did);
-  const together = (work) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = work();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
 
   const settings = (did) => {
     const p = person(did);
@@ -228,8 +184,8 @@ export function createReminders({
     });
     for (const row of q("SELECT * FROM deliveries WHERE status = 'pending' AND next_try <= ?").all(now())) {
       const claimed = q(`UPDATE deliveries SET status = 'sending', tries = tries + 1
-        WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending'`)
-        .run(row.did, row.letter, row.channel).changes;
+        WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending' RETURNING 1`)
+        .get(row.did, row.letter, row.channel);
       if (!claimed) continue;
       const to = addressOf(row);
       if (!to) {
@@ -411,7 +367,7 @@ export function createReminders({
       const done =
         typeof token === "string" &&
         q(`UPDATE people SET confirmed = 1, token = NULL, token_ends = NULL
-           WHERE token = ? AND token_ends > ?`).run(hash(token), now()).changes;
+           WHERE token = ? AND token_ends > ? RETURNING 1`).get(hash(token), now());
       if (!done)
         throw new ReminderError(400, "This link has expired or was already used.");
     },

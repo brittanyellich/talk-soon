@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createAgentGuide } from "../src/agent-guide.js";
 import { createFakeHost } from "../src/fake-host.js";
+import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
@@ -32,7 +33,7 @@ async function start(t, { space = true } = {}) {
   const senders = createFakeSenders({ people: PEOPLE, now });
   const logged = [];
   const log = (...parts) => logged.push(parts.join(" "));
-  const reminders = createReminders({ file: join(dir, "r.db"), now, senders, appUrl: "http://localhost:1", log });
+  const reminders = createReminders({ db: openDatabase(join(dir, "r.db")), now, senders, appUrl: "http://localhost:1", log });
   // Tests swap this to make the account host misbehave.
   const s = { time, host, senders, reminders, logged, dir, callHost: host.call };
   const server = await startApp({

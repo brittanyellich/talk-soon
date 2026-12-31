@@ -1,0 +1,43 @@
+// The database's tables, as numbered steps. Each runs once, in order.
+//
+// Never change a step that has been released: add another. The version before
+// must still work after a new step, so we can go back to it. That means adding
+// first, and removing only in a later release.
+export const STEPS = [
+  `CREATE TABLE IF NOT EXISTS people (
+     did TEXT PRIMARY KEY, dm INTEGER NOT NULL DEFAULT 0,
+     email TEXT, confirmed INTEGER NOT NULL DEFAULT 0,
+     token TEXT, token_ends INTEGER,
+     delivery INTEGER NOT NULL DEFAULT 1) STRICT;
+   CREATE TABLE IF NOT EXISTS reminders (
+     did TEXT NOT NULL, letter TEXT NOT NULL,
+     opens_on TEXT NOT NULL, time_zone TEXT NOT NULL,
+     send_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+     test INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (did, letter)) STRICT;
+   CREATE TABLE IF NOT EXISTS deliveries (
+     did TEXT NOT NULL, letter TEXT NOT NULL, channel TEXT NOT NULL,
+     status TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+     next_try INTEGER NOT NULL, reason TEXT,
+     test INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (did, letter, channel)) STRICT;
+   -- Agents a person has connected. Only a hash of the token is kept.
+   CREATE TABLE IF NOT EXISTS agents (
+     id TEXT PRIMARY KEY, did TEXT NOT NULL, name TEXT NOT NULL,
+     token TEXT NOT NULL UNIQUE, added INTEGER NOT NULL) STRICT;
+   -- Totals by week. Never says who, or which letter.
+   CREATE TABLE IF NOT EXISTS totals (
+     week TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL,
+     PRIMARY KEY (week, name)) STRICT;`,
+];
+
+// A newer number than ours is fine: it means we've gone back a version.
+export function prepareSchema(db, steps = STEPS) {
+  db.exec("CREATE TABLE IF NOT EXISTS schema_steps (step INTEGER PRIMARY KEY) STRICT;");
+  const done = db.get("SELECT coalesce(max(step), 0) AS step FROM schema_steps").step;
+  steps.slice(done).forEach((sql, i) =>
+    db.together(() => {
+      db.exec(sql);
+      db.run("INSERT INTO schema_steps (step) VALUES (?)", done + i + 1);
+    }));
+}
