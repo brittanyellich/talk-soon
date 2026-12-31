@@ -58,6 +58,8 @@ One switch stops every DM and email and keeps the person's choices. Everything q
 
 [Other apps can deliver the letters](records.md).
 
+The newest choice wins. If a request to turn something on is still arriving when a newer one turns it off, the older one is refused. The same goes for an email address or a letter's reminder that was just removed.
+
 ### Deleting a Talk Soon account
 
 This deletes everything the server holds about the person. A request that was already in progress can't add them back. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.

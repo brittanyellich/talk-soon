@@ -66,15 +66,12 @@ test("each admin on the list gets in, and leaving the list takes effect at once"
   assert.equal(await status(ADMIN), 404);
 });
 
-test("a request still arriving when the account is deleted can't bring it back", async (t) => {
-  const call = await start(t);
-  const did = PEOPLE[0].did;
-  await call("PUT", "/api/dm", did, { on: true });
-  const { port } = new URL(call.base);
-  const text = JSON.stringify({ on: true });
+// Sends a request whose body stops partway, runs `meanwhile`, then finishes it.
+async function slowly(call, [method, path, did, input], meanwhile) {
+  const text = JSON.stringify(input);
   let slow;
   const answer = new Promise((resolve, reject) => {
-    slow = request({ port, host: "localhost", method: "PUT", path: "/api/delivery",
+    slow = request({ port: new URL(call.base).port, host: "localhost", method, path,
       headers: { authorization: `Pretend ${did}`, "content-length": text.length } }, (res) => {
       res.resume();
       resolve(res.statusCode);
@@ -83,8 +80,67 @@ test("a request still arriving when the account is deleted can't bring it back",
   });
   slow.write(text.slice(0, 3));
   await new Promise((resolve) => setTimeout(resolve, 50));
-  await call("DELETE", "/api/me", did);
+  await meanwhile();
   slow.end(text.slice(3));
-  assert.equal(await answer, 409);
-  assert.equal((await call("GET", "/api/settings", did)).body.chosen, false);
+  return answer;
+}
+
+test("a slow request can't undo a newer off or deletion", async (t) => {
+  const did = PEOPLE[0].did;
+  const letter = "3kabcdefghij2";
+  const when = { letter, opensOn: "2099-01-01", timeZone: "UTC" };
+  const on = { on: true };
+  const off = { on: false };
+  const email = { email: "robin@example.com" };
+  for (const [slow, newer, still] of [
+    [["PUT", "/api/delivery", did, on], ["DELETE", "/api/me", did], { chosen: false }],
+    [["PUT", "/api/email", did, email], ["DELETE", "/api/me", did], { chosen: false, email: null }],
+    [["PUT", "/api/delivery", did, on], ["PUT", "/api/delivery", did, off], { delivery: false }],
+    [["PUT", "/api/dm", did, on], ["PUT", "/api/dm", did, off], { dm: false }],
+    [["PUT", "/api/email", did, email], ["DELETE", "/api/email", did], { email: null }],
+  ]) {
+    const call = await start(t);
+    await call("PUT", "/api/dm", did, on);
+    assert.equal(await slowly(call, slow, () => call(...newer)), 409, `${slow[1]} after ${newer[1]}`);
+    const now = (await call("GET", "/api/settings", did)).body;
+    for (const [name, value] of Object.entries(still)) assert.equal(now[name], value, `${slow[1]}: ${name}`);
+  }
+  // Delivery turned off, then back on, still outdates a DM choice from before.
+  {
+    const call = await start(t);
+    await call("PUT", "/api/dm", did, off);
+    assert.equal(await slowly(call, ["PUT", "/api/dm", did, on], async () => {
+      await call("PUT", "/api/delivery", did, off);
+      await call("PUT", "/api/delivery", did, on);
+    }), 409);
+    assert.equal((await call("GET", "/api/settings", did)).body.dm, false);
+  }
+  // One letter's reminder.
+  for (const [slow, newer, left] of [
+    [["PUT", "/api/reminder/on", did, { ...when, on: true }], ["PUT", "/api/reminder/on", did, { ...when, on: false }], [true]],
+    [["PUT", "/api/reminder", did, when], ["DELETE", "/api/reminder", did, { letter }], []],
+  ]) {
+    const call = await start(t);
+    await call("PUT", "/api/dm", did, on);
+    await call("PUT", "/api/reminder", did, when);
+    assert.equal(await slowly(call, slow, () => call(...newer)), 409);
+    assert.deepEqual((await call("GET", "/api/reminders", did)).body.reminders.map((r) => r.done), left);
+  }
+});
+
+test("a newer off leaves unrelated, later and other people's requests alone", async (t) => {
+  const call = await start(t);
+  const [did, , , other] = PEOPLE.map((p) => p.did);
+  const on = { on: true };
+  const deliveryOff = () => call("PUT", "/api/delivery", did, { on: false });
+  // Someone else's.
+  assert.equal(await slowly(call, ["PUT", "/api/dm", other, on], deliveryOff), 200);
+  // A different setting, and an off.
+  assert.equal(await slowly(call, ["PUT", "/api/delivery", did, on], () => call("PUT", "/api/dm", did, { on: false })), 200);
+  assert.equal(await slowly(call, ["PUT", "/api/dm", did, { on: false }], deliveryOff), 200);
+  // A fresh choice afterwards.
+  assert.equal((await call("PUT", "/api/delivery", did, on)).status, 200);
+  assert.equal((await call("PUT", "/api/dm", did, on)).status, 200);
+  const now = (await call("GET", "/api/settings", did)).body;
+  assert.deepEqual([now.delivery, now.dm], [true, true]);
 });

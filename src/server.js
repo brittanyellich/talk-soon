@@ -159,6 +159,19 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
       return {};
     },
   };
+  // A request can arrive slowly. If any of these was turned off or deleted
+  // meanwhile, the newer choice wins and the older request is refused.
+  const undoneBy = (route, { on, letter }) => {
+    if (route === "DELETE /api/me") return [];
+    const turnsOn = {
+      "PUT /api/delivery": on && ["delivery"],
+      "PUT /api/dm": on && ["delivery", "dm"],
+      "PUT /api/email": ["email"],
+      "PUT /api/reminder": [letter],
+      "PUT /api/reminder/on": on && [letter],
+    };
+    return ["account", ...(turnsOn[route] || [])];
+  };
   const adminRoutes = {
     "GET /api/admin": (did) => ({ totals: reminders.totals(), tests: reminders.tests(did) }),
     "POST /api/admin/test": (did, { letter, timeZone }) => {
@@ -195,9 +208,8 @@ export async function startApp({ reminders, people, admins, clock, test, port, h
       const did = caller(req, people);
       return reply(res, 200, await reminders.during(did, async (request) => {
         const input = await body(req);
-        // The account was deleted while this request was still arriving.
-        if (request.gone && route !== "DELETE /api/me")
-          throw Object.assign(new Error("Your Talk Soon account was just deleted."), { status: 409 });
+        if (undoneBy(route, input).some((what) => request.stopped.has(what)))
+          throw Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
         return routes[route](did, input);
       }));
     }

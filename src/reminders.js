@@ -133,11 +133,11 @@ export function createReminders({
     for (const { did } of q("SELECT did FROM people").all()) tidy(did);
   });
 
-  // Requests that are waiting for something. Deleting an account marks its
-  // requests as gone, so an older one can't bring the person back.
+  // Requests that are still arriving or waiting for something. Each one notes
+  // what was turned off or deleted meanwhile, so an older request can't undo it.
   const waiting = new Set();
   const during = async (did, work) => {
-    const request = { did, gone: false, off: false };
+    const request = { did, stopped: new Set() };
     waiting.add(request);
     try {
       return await work(request);
@@ -145,8 +145,8 @@ export function createReminders({
       waiting.delete(request);
     }
   };
-  const mark = (did, what) => {
-    for (const request of waiting) if (request.did === did) request[what] = true;
+  const stopped = (did, what) => {
+    for (const request of waiting) if (request.did === did) request.stopped.add(what);
   };
   const count = (name) => {
     const day = new Date(now());
@@ -269,7 +269,7 @@ export function createReminders({
     // Stops or restarts every DM and email, keeping the person's choices.
     setDelivery(did, on) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
-      if (!on) mark(did, "off");
+      if (!on) stopped(did, "delivery");
       together(() => {
         q(`INSERT INTO people (did, delivery) VALUES (?, ?)
            ON CONFLICT (did) DO UPDATE SET delivery = excluded.delivery`).run(did, on ? 1 : 0);
@@ -280,7 +280,7 @@ export function createReminders({
 
     // Everything held about one person. Totals stay: they don't say who.
     forget(did) {
-      mark(did, "gone");
+      stopped(did, "account");
       together(() => {
         for (const table of ["people", "reminders", "deliveries"])
           q(`DELETE FROM ${table} WHERE did = ?`).run(did);
@@ -341,7 +341,7 @@ export function createReminders({
 
     async setDm(did, on) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
-      if (!on) mark(did, "off");
+      if (!on) stopped(did, "dm");
       return during(did, async (request) => {
         if (on && !(await senders.dm.canSend(did)))
           throw new ReminderError(
@@ -349,7 +349,7 @@ export function createReminders({
             "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",
           );
         // Checking takes a moment. A newer "off" or a deletion wins.
-        if (request.gone || request.off)
+        if (on && ["account", "delivery", "dm"].some((what) => request.stopped.has(what)))
           throw new ReminderError(409, "Your settings changed while we were checking. Try again.");
         together(() => {
           q(`INSERT INTO people (did, dm) VALUES (?, ?)
@@ -393,6 +393,7 @@ export function createReminders({
     },
 
     removeEmail(did) {
+      stopped(did, "email");
       together(() => {
         q(`UPDATE people SET email = NULL, confirmed = 0, token = NULL,
            token_ends = NULL WHERE did = ?`).run(did);
@@ -430,6 +431,7 @@ export function createReminders({
       checkLetter(letter);
       if (!isDate(when.opensOn) || !isTimeZone(when.timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
+      if (!on) stopped(did, letter);
       if (!reachable(did) || nudgeAt(when) <= now()) return;
       together(() => {
         save(did, letter, when);
@@ -439,6 +441,7 @@ export function createReminders({
 
     remove(did, letter) {
       checkLetter(letter);
+      stopped(did, letter);
       together(() => {
         q("DELETE FROM reminders WHERE did = ? AND letter = ?").run(did, letter);
         q("DELETE FROM deliveries WHERE did = ? AND letter = ?").run(did, letter);
