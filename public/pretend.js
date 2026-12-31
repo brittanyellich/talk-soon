@@ -53,7 +53,7 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
       el("label", { for: "person" }, "Signed in as"),
       el("select", { id: "person", onchange: (e) => {
         be(e.target.value);
-        go("#/");
+        go(me ? "#/letters" : "#/");
       } }, el("option", { value: "", selected: !me }, "Signed out"), state.people.map((p) =>
         el("option", { value: p.did, selected: p.did === me?.did }, `${p.name} (${p.note})`))),
       el("p", {}, el("br"), "Pretend time: ", el("strong", { id: "clock" },
@@ -122,6 +122,12 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
     // After something that may have sent a message.
     refresh,
     clockNote: (at) => test.changed ? `It's ${at(now())} on the pretend clock.` : "",
+    // Gives what to tell them.
+    async signOut() {
+      be(null);
+      show(test);
+      return "You're signed out.";
+    },
     // The fields on the sign-in page, and what its button does.
     signInForm() {
       const person = el("select", { id: "who" }, test.people.map((p) => el("option", { value: p.did }, `${p.name} (${p.note})`)));

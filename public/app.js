@@ -50,7 +50,7 @@ function newPerson() {
     return work(...args);
   };
   return {
-    did, name, api,
+    did, name, api, check,
     letters: did && createLetters({ did, call: host }),
     go: only(go),
     show: only(show),
@@ -84,6 +84,21 @@ function changePerson() {
   main.replaceChildren();
   say("");
   $("admin-link").hidden = true;
+  $("sign-in").hidden = $("how-to-sign-in").hidden = !!current.did;
+  $("sign-out").hidden = !current.did;
+}
+
+async function signOut(person) {
+  if ((person.draft.text.trim() || person.pastDraft.trim()) && !(await ask({
+    title: "Sign out and lose your letter?",
+    text: "You've started a letter that isn't sealed yet. Signing out deletes it.",
+    yes: "Sign out",
+    no: "Stay signed in",
+  }))) return;
+  person.check();
+  // From here on it's nobody, so this uses the plain `go`.
+  go("#/", await session.signOut());
+  $("home").focus();
 }
 
 // Test letters are kept out of the usual lists. Only the admin has any.
@@ -425,8 +440,7 @@ async function lettersPage(person) {
       past.length ? el("ul", { class: "past" }, past.map((letter) => pastCard(person, letter)))
         : el("p", {}, "Once you open a letter, Ernest will file it here for you."),
       futureLetters(person, waiting.filter((l) => !isReady(l))),
-      el("div", { class: "actions" },
-        el("button", { class: "quiet", type: "button", onclick: act(error, () => download(person)) }, "Download my letters")),
+      el("div", { class: "actions" }, el("a", { class: "link", href: "#/settings/download" }, "Download my letters")),
     ],
     error,
   ].flat(2);
@@ -605,7 +619,7 @@ async function writePage(person, choice) {
 const notHere = ({ name }) => [
   el("h1", {}, "This letter isn't here"),
   el("p", {}, `You're signed in as ${name}. The letter may belong to another account, or it may have been deleted or left behind when you moved hosts.`),
-  el("a", { href: "#/" }, "See your letters"),
+  el("a", { href: "#/letters" }, "See your letters"),
 ];
 
 async function letterPage(person, key, chosen) {
@@ -726,6 +740,7 @@ async function settingsPage(person) {
   const error = errorLine();
   const switchError = errorLine();
   const dataError = errorLine();
+  const signOutError = errorLine();
   const { delivery } = settings;
   const flip = async () => {
     if (delivery && !(await ask({
@@ -740,6 +755,10 @@ async function settingsPage(person) {
   };
   return [
     el("h1", {}, "Settings"),
+    el("h2", { id: "account", tabindex: "-1" }, "Account"),
+    el("p", {}, `You're signed in as ${person.name}.`),
+    el("button", { class: "quiet", type: "button", onclick: act(signOutError, () => signOut(person)) }, "Sign out"),
+    signOutError,
     el("h2", { id: "appearance", tabindex: "-1" }, "Appearance"),
     el("fieldset", { "aria-labelledby": "appearance" }, Object.entries(THEMES).map(([theme, label]) =>
       el("label", { class: "check" }, el("input", { type: "radio", name: "theme",
@@ -774,9 +793,9 @@ async function settingsPage(person) {
     el("p", {}, "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
     agentPage && el("p", {}, "For each agent you connect, we keep its name and when you connected it."),
     el("p", {}, "We also count letters sealed and reminders sent, as totals that don't say who."),
-    el("h3", {}, "Your letters"),
+    el("h3", { id: "download", tabindex: "-1" }, "Your letters"),
     el("p", {}, "Save a copy of every letter in one file."),
-    el("button", { class: "quiet", type: "button", onclick: act(dataError, () => download(person)) }, "Download my letters"),
+    el("button", { class: "link", type: "button", onclick: act(dataError, () => download(person)) }, "Download my letters"),
     dataError,
     el("h3", {}, "Delete your account"),
     el("p", {}, "Delete what we keep about you. You choose whether to delete your letters too."),
@@ -797,7 +816,7 @@ function deletePage(person) {
       el("p", {}, `Your Talk Soon account is deleted, but we couldn't delete ${left === 1 ? "1 letter" : `${left} letters`} from your own account.`),
       el("div", { class: "actions" },
         el("button", { type: "button", onclick: act(error, deleteLetters) }, "Try again"),
-        el("a", { class: "button", href: "#/" }, "Keep them")),
+        el("a", { class: "button", href: "#/letters" }, "Keep them")),
       error,
     ]);
     main.focus();
@@ -948,7 +967,7 @@ const openMenu = (open) => menu.setAttribute("aria-expanded", open);
 const menuIsOpen = () => menu.getAttribute("aria-expanded") === "true";
 menu.addEventListener("click", () => openMenu(!menuIsOpen()));
 $("nav").addEventListener("click", (event) => {
-  const link = event.target.closest("a");
+  const link = event.target.closest("a, button");
   if (!link || !menuIsOpen()) return;
   openMenu(false);
   // Choosing the page they're on changes nothing else, so move focus here.
@@ -962,11 +981,12 @@ document.addEventListener("keydown", (event) => {
   openMenu(false);
   menu.focus();
 });
+$("sign-out").addEventListener("click", () => signOut(current));
 $("nav").addEventListener("focusout", ({ relatedTarget }) => {
   if (relatedTarget && !relatedTarget.closest("#menu, #nav")) openMenu(false);
 });
 const markPage = (page) => {
-  const under = { "": "letters", add: "letters", ernest: "about", delete: "settings" }[page] ?? page;
+  const under = { add: "letters", ernest: "about", delete: "settings" }[page] ?? page;
   for (const link of $("nav").querySelectorAll("a"))
     if (link.hash === `#/${under}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -981,12 +1001,15 @@ async function render() {
   const chosen = person.openNow;
   person.openNow = null;
   if (MOVED[location.hash]) history.replaceState(null, "", MOVED[location.hash]);
+  // Straight to their letters, after signing in or when they visit again. The
+  // logo is how to see the home page.
+  if (person.did && ["", "#/sign-in"].includes(location.hash)) history.replaceState(null, "", "#/letters");
   say(person.nextNote);
   $("notice").classList.toggle("receipt", person.nextNote.startsWith("Sealed."));
   person.nextNote = "";
   const [, page = "", value] = location.hash.split("/");
-  // Signed out: the home page, or signing in on the way to anything private.
-  const home = !person.did && !page;
+  // Signed out, anything private asks them to sign in on the way.
+  const home = !page;
   const signInFirst = !person.did && page && !["about", "ernest", "confirm"].includes(page);
   let nodes;
   try {
