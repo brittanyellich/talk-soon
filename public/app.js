@@ -730,6 +730,36 @@ function go(hash, note = "") {
   else location.hash = hash;
 }
 
+// The menu button only shows on narrow screens.
+const menu = $("menu");
+const openMenu = (open) => menu.setAttribute("aria-expanded", open);
+const menuIsOpen = () => menu.getAttribute("aria-expanded") === "true";
+menu.addEventListener("click", () => openMenu(!menuIsOpen()));
+$("nav").addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (!link || !menuIsOpen()) return;
+  openMenu(false);
+  // Choosing the page they're on changes nothing else, so move focus here.
+  if (link.hash === (location.hash || "#/")) main.focus();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest("#menu, #nav")) openMenu(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !menuIsOpen()) return;
+  openMenu(false);
+  menu.focus();
+});
+$("nav").addEventListener("focusout", ({ relatedTarget }) => {
+  if (relatedTarget && !relatedTarget.closest("#menu, #nav")) openMenu(false);
+});
+const markPage = (page) => {
+  const under = { add: "past", ernest: "about", delete: "reminders" }[page] ?? page;
+  for (const link of $("nav").querySelectorAll("a"))
+    if (link.hash === `#/${under}`) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+};
+
 let turn = 0;
 async function render() {
   const mine = ++turn;
@@ -737,6 +767,7 @@ async function render() {
   $("notice").classList.toggle("receipt", nextNote.startsWith("Sealed."));
   nextNote = "";
   const [, page = "", value] = location.hash.split("/");
+  markPage(page);
   let nodes;
   try {
     // Letters come from the person's own account, so they still open when our
