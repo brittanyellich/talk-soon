@@ -13,6 +13,7 @@ import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
 import { createLetters, keyFromId, newKey } from "../src/shared/letters.js";
+import { ENVELOPE, SPACE_TYPE } from "../src/shared/names.js";
 
 const [robin, sam] = PEOPLE.map((p) => p.did);
 const MARK = "Marmalade-telescope";
@@ -369,4 +370,19 @@ test("keys from the browser and from agents both work for reminders", async (t) 
   assert.equal(s.reminders.list(robin).length, 2);
   for (const bad of ["a".repeat(14), "a".repeat(27), "A".repeat(26)])
     assert.throws(() => s.reminders.set(robin, bad, when), /letter key/);
+});
+
+test("one letter with a date we can't read doesn't stop an agent from listing the rest", async (t) => {
+  const s = await start(t);
+  const token = await s.connect();
+  const first = await s.use(token, "create_letter", draft());
+  const second = await s.use(token, "create_letter", draft());
+  const space = `at:space/${robin}/${SPACE_TYPE}/self`;
+  await s.host.call(robin, "com.atproto.space.applyWrites", { space, repo: robin, writes: [
+    { $type: "com.atproto.space.applyWrites#update", collection: ENVELOPE, rkey: first.key, value: { $type: ENVELOPE, opensOn: "someday", writtenAt: 5, timeZone: "Moon/Base" } } ] });
+  const { letters } = await s.use(token, "list_future_letters", {});
+  assert.deepEqual(letters.map((l) => [l.key, l.state, l.opens_on]), [[second.key, "sealed", "2027-06-30"], [first.key, "sealed", undefined]]);
+  const sealed = await s.use(token, "get_letter", { key: first.key });
+  assert.match(sealed.message, /date can't be read/);
+  assert.ok(!JSON.stringify(sealed).includes(MARK));
 });

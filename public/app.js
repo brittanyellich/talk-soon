@@ -1,6 +1,6 @@
 import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
-import { PRESETS, addDays, addMonths, localDate, nudgeAt, opensAt } from "/shared/dates.js";
-import { canShow, createLetters, isImported, isOpened, pastLetters } from "/shared/letters.js";
+import { PRESETS, addDays, addMonths, localDate, nudgeAt } from "/shared/dates.js";
+import { byOpeningDay, canShow, createLetters, isImported, isOpened, pastLetters, isReady as isReadyAt } from "/shared/letters.js";
 import { createSession } from "/session.js";
 
 const $ = (id) => document.getElementById(id);
@@ -168,7 +168,7 @@ const written = (letter) => {
     : letter.writtenOn;
   return date ? `Written ${showDate(date)}` : "";
 };
-const isReady = (letter) => now() >= opensAt(letter);
+const isReady = (letter) => isReadyAt(letter, now());
 const say = (text) => ($("notice").textContent = text);
 
 function ask({ title, text, yes, no }) {
@@ -217,7 +217,7 @@ const envelope = (letter, tag = "a") => {
         ? `Opened ${showDate(localDate(Date.parse(letter.openedAt), letter.timeZone))}`
         : `Delivered ${showDate(letter.opensOn)}`,
       ready: "Ready to open",
-      sealed: `Sealed until ${showDate(letter.opensOn)}`,
+      sealed: letter.opensOn ? `Sealed until ${showDate(letter.opensOn)}` : "Sealed, but we can't read its date",
     }[state]),
     el("span", { class: "soft" }, [written(letter), isImported(letter) && "Added by you"].filter(Boolean).join(" · ")),
   );
@@ -232,7 +232,7 @@ async function matchReminders({ api }, list) {
   // With no way to nudge someone, our server doesn't need their dates.
   for (const letter of reachable ? list : []) {
     const r = byKey.get(letter.key);
-    if (isReady(letter) || r?.done) continue;
+    if (!letter.opensOn || isReady(letter) || r?.done) continue;
     if (r?.opensOn === letter.opensOn && r.timeZone === letter.timeZone) continue;
     await api("PUT", "/api/reminder", {
       letter: letter.key,
@@ -367,7 +367,9 @@ const opens = (person, key) => (event) => {
 
 const mayOpenEarly = (letter) => ask({
   title: "Open it early?",
-  text: `You asked for this letter to wait until ${showDate(letter.opensOn)}. Opening it now will spoil the surprise.`,
+  text: letter.opensOn
+    ? `You asked for this letter to wait until ${showDate(letter.opensOn)}. Opening it now will spoil the surprise.`
+    : "We can't read the date this letter was waiting for, so opening it now may spoil the surprise.",
   yes: "Open it anyway",
   no: "Keep it sealed",
 });
@@ -424,17 +426,17 @@ function futureLetters(person, sealed) {
   person.keepFuture = false;
   list.append(...(sealed.length ? sealed.map((letter) => {
     const error = errorLine();
-    const day = showDate(letter.opensOn);
+    const which = letter.opensOn ? `that opens ${showDate(letter.opensOn)}` : "with a date we can't read";
     return el("li", {}, art("sealed"),
-      el("div", {}, el("strong", {}, `Opens ${day}`), el("span", {}, written(letter))),
+      el("div", {}, el("strong", {}, letter.opensOn ? `Opens ${showDate(letter.opensOn)}` : "We can't read its date"), el("span", {}, written(letter))),
       el("div", { class: "choices-row" },
-        el("a", { class: "link", href: `#/letter/${letter.key}`, "aria-label": `Change the date of the letter that opens ${day}` }, "Change date"),
-        el("button", { class: "link", type: "button", "aria-label": `Open early: the letter that opens ${day}`, onclick: act(error, async () => {
+        el("a", { class: "link", href: `#/letter/${letter.key}`, "aria-label": `Change the date of the letter ${which}` }, "Change date"),
+        el("button", { class: "link", type: "button", "aria-label": `Open early: the letter ${which}`, onclick: act(error, async () => {
           if (!(await mayOpenEarly(letter))) return;
           person.openNow = { key: letter.key, early: true };
           person.go(`#/letter/${letter.key}`);
         }) }, "Open early"),
-        el("button", { class: "link", type: "button", "aria-label": `Delete letter that opens ${day}`, onclick: act(error, async () => {
+        el("button", { class: "link", type: "button", "aria-label": `Delete the letter ${which}`, onclick: act(error, async () => {
           const note = await deleteLetter(person, letter.key);
           if (!note) return;
           person.keepFuture = true;
@@ -458,7 +460,7 @@ async function lettersPage(person) {
   const { api, letters, render } = person;
   const tests = await testKeys(person).catch(() => new Set());
   const list = (await letters.list()).filter((letter) => !tests.has(letter.key));
-  const waiting = list.filter((l) => !isOpened(l)).sort((a, b) => a.opensOn.localeCompare(b.opensOn));
+  const waiting = list.filter((l) => !isOpened(l)).sort(byOpeningDay);
   const ready = waiting.filter(isReady);
   const past = pastLetters(list);
   let missing = [];
@@ -686,7 +688,7 @@ async function letterPage(person, key, chosen) {
   const ready = isReady(letter);
   // For a letter opened early: it still gets its nudge unless turned off here.
   const stillRemind = async () => {
-    if (ready) return null;
+    if (ready || !letter.opensOn) return null;
     const { reminders, reachable } = await api("GET", "/api/reminders");
     if (!reachable) return null;
     const box = el("input", {

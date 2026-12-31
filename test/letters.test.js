@@ -3,7 +3,7 @@ import test from "node:test";
 import { createFakeHost } from "../src/fake-host.js";
 import { renameSaved } from "../src/rename.js";
 import { lexicons } from "../src/shared/lexicons.js";
-import { canShow, createLetters, isOpened, newKey, pastLetters } from "../src/shared/letters.js";
+import { byOpeningDay, canShow, createLetters, isImported, isOpened, isReady, newKey, pastLetters, readable } from "../src/shared/letters.js";
 import { ENVELOPE, LETTER, PREFIX, SPACE_TYPE } from "../src/shared/names.js";
 import { PEOPLE } from "../src/people.js";
 import { tieTo } from "../src/shared/person.js";
@@ -342,4 +342,66 @@ test("deleting every letter stops at the letters it had reached", async () => {
   assert.equal(partway.sent.length, 4);
   assert.equal((await letters.list()).length, 2);
   assert.equal((await sams.list()).length, 1);
+});
+
+// Saves an envelope the way another app might, with anything in it.
+async function odd(host, did, key, value) {
+  const space = `at:space/${did}/${SPACE_TYPE}/self`;
+  await host.call(did, "com.atproto.space.applyWrites", { space, repo: did, writes: [
+    { $type: "com.atproto.space.applyWrites#update", collection: ENVELOPE, rkey: key, value: { $type: ENVELOPE, ...value } },
+  ] });
+}
+const GOOD = { writtenAt: "2026-12-31T20:00:00.000Z", opensOn: "2027-06-30", timeZone: zone };
+const BAD = ["yesterday", "", "2026-13-45", "2026-02-30", "+275760-09-13T00:00:00.000Z", 5, null, {}, [], true];
+
+test("one letter with a date we can't read doesn't hide the others", async () => {
+  for (const name of ["openedAt", "writtenAt", "importedAt", "writtenOn", "opensOn", "timeZone"])
+    for (const bad of [...BAD, undefined]) {
+      const what = `${name}: ${JSON.stringify(bad)}`;
+      const { host, letters } = setup();
+      const fine = await letters.seal(input);
+      const { key } = await letters.seal(input);
+      const saved = { ...GOOD, [name]: bad };
+      await odd(host, PEOPLE[0].did, key, saved);
+      const list = await letters.list();
+      assert.equal(list.length, 2, what);
+      // Everything the pages do with a list.
+      list.sort(byOpeningDay);
+      pastLetters(list);
+      for (const letter of list) [isOpened, isImported, (l) => isReady(l, NOW), (l) => canShow(l, { now: NOW })].forEach((f) => f(letter));
+      assert.deepEqual(await letters.envelope(fine.key), { ...fine, $type: ENVELOPE }, what);
+      // It stays sealed until they choose to open it, and then it can be read.
+      await assert.rejects(letters.open(key, { now: NOW }), /still sealed/, what);
+      assert.equal((await letters.open(key, { now: NOW, early: true })).text, input.text, what);
+      const after = await host.call(PEOPLE[0].did, "com.atproto.space.getRecord", {
+        space: `at:space/${PEOPLE[0].did}/${SPACE_TYPE}/self`, repo: PEOPLE[0].did, collection: ENVELOPE, rkey: key });
+      // Only opening it is saved. We don't tidy up what another app wrote.
+      const { openedAt, ...rest } = after.value;
+      assert.equal(openedAt, new Date(NOW).toISOString(), what);
+      const { openedAt: _, ...before } = saved;
+      assert.deepEqual(JSON.parse(JSON.stringify(rest)), JSON.parse(JSON.stringify({ $type: ENVELOPE, ...before })), what);
+      assert.equal(pastLetters(await letters.list())[0].key, key, what);
+    }
+});
+
+test("a new date fixes a letter whose date can't be read", async () => {
+  const { host, letters } = setup();
+  const { key } = await letters.seal(input);
+  await odd(host, PEOPLE[0].did, key, { ...GOOD, opensOn: "someday", timeZone: "Moon/Base" });
+  assert.equal((await letters.envelope(key)).opensOn, undefined);
+  await letters.changeDate(key, { opensOn: "2028-01-01", timeZone: zone, now: NOW });
+  const fixed = await letters.envelope(key);
+  assert.deepEqual([fixed.opensOn, fixed.timeZone, fixed.writtenAt], ["2028-01-01", zone, GOOD.writtenAt]);
+});
+
+test("a download keeps dates exactly as they were saved", async () => {
+  const { host, letters } = setup();
+  const { key } = await letters.seal(input);
+  await odd(host, PEOPLE[0].did, key, { ...GOOD, opensOn: "someday" });
+  assert.equal((await letters.download())[0].opensOn, "someday");
+});
+
+test("a record that's empty, or has a key of its own, is still a letter", () => {
+  assert.deepEqual(readable(undefined), { timeZone: "UTC" });
+  assert.equal(readable(GOOD).opensOn, GOOD.opensOn);
 });
