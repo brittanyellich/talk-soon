@@ -3,6 +3,7 @@
 import { BrowserOAuthClient, TokenInvalidError, TokenRefreshError, TokenRevokedError } from "@atproto/oauth-client-browser";
 import { SIGN_IN_METHOD, grantedAll, needsProof } from "../src/shared/permissions.js";
 import { tieTo } from "../src/shared/person.js";
+import { refuseRedirects } from "../src/shared/requests.js";
 
 const ENDED = "Your sign-in has ended, so that didn't go through. Sign in again to carry on.";
 const BRIEF = "We couldn't reach your account host. Try again in a moment.";
@@ -43,6 +44,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
     handleResolver: { resolve: async () => null },
     plcDirectoryUrl: config.plcUrl,
     allowHttp: config.local,
+    fetch: refuseRedirects(fetch),
   });
   const tabs = new BroadcastChannel("talksoon.sign-in");
   let me = null; // { did, name, id, oauth, ended }
