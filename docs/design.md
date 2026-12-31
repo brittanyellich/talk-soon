@@ -12,7 +12,7 @@ browser app ──(sign-in, letters)──────────▶ the person
 
 The browser talks to the account host directly. Letter text never passes through our server, so it can't end up in our database or logs. The server gets no access to the account. Agents work differently: see "Agents".
 
-To prove who is calling, the browser would send the reminder server a short-lived service token. The prototype uses a made-up one. See "Sign-in for the real version".
+To prove who is calling, the browser sends the reminder server a short-lived service token from the account host. The prototype uses a made-up one. See "Real sign-in".
 
 ## Pages
 
@@ -142,24 +142,41 @@ Until agents can connect online, the server refuses them: `/mcp` and `/api/agent
 
 **What's pretend:** connecting gives the person a token to paste. The real version needs its own sign-in and consent page for agents, and a separate permission from the person's account host, stored so that our database alone can't use it. The app's wording describes that real version. None of it is built.
 
-## Sign-in for the real version (not built or tested)
+## Real sign-in (tested only with made-up accounts on one computer)
 
-Permission request, with collections listed because the Space type isn't published:
+`npm run real` runs the app with real sign-in in place of the pretend one, and without the test controls. Only people listed in `INVITED` can sign in. Reminders still go to a pretend outbox.
+
+**What we ask for.** Collections are listed because the Space type isn't published. Nothing can change a letter's words once it's sealed.
 
 ```
 atproto
-space:at.talksoon.space?skey=self&collection=at.talksoon.envelope&collection=at.talksoon.letter&manage=create
-rpc:at.talksoon.setReminder?aud=did:web:talksoon.at%23<service>
-rpc:at.talksoon.deleteReminder?aud=did:web:talksoon.at%23<service>
+space:at.talksoon.space?skey=self&collection=at.talksoon.envelope&action=read_self&action=create&action=update&action=delete&manage=create
+space:at.talksoon.space?skey=self&collection=at.talksoon.letter&action=create&action=delete
+rpc:at.talksoon.signIn?aud=did:web:talksoon.at%23talksoon
 ```
 
-Each other server method, such as DM and email settings, needs its own `rpc` line. The server needs a `did:web`, so this waits until talksoon.at is set up.
+If any of it isn't granted, the sign-in is ended and the person is told why.
 
-On each call the server checks the token's signature against the DID's current `#atproto` key (refreshing once if it fails), matches `aud` and `lxm` exactly, checks it hasn't expired (60 seconds), refuses a reused `jti`, and takes the DID only from the token.
+**Signing in**
+1. Our server looks up the handle and checks the person is invited. This happens before they're sent anywhere.
+2. The browser goes to their account host and comes back. The browser holds the sign-in, and our server never sees it. A page to return to is only followed if it's one of ours.
+3. The browser asks the host for a token made out to our server, and swaps it for a cookie that lasts 12 hours. When that runs out, the browser does this again by itself.
 
-Two things to get right:
-- The token doesn't cover the request body, so HTTPS and the `jti` check matter.
-- Looking up a `did:web` makes our server fetch an address the caller chose. It must not reach internal addresses.
+**Checking the token.** The signature must match the account's current key, looked up each time. It has to name our service and our one method exactly, last a minute at most, and work only once. The DID comes only from the token. Every refusal gets the same answer.
+
+**The cookie** is random, and we keep only its hash. Other sites can't send it, page code can't read it, and changes must come from our own page. Each request also says who the page thinks is signed in. If that isn't who the cookie belongs to, it's refused.
+
+**A new token is needed**, not just the cookie, to change an email address, turn delivery on or delete the account. Turning things off never needs one.
+
+**Looking up accounts** means asking addresses that someone else chose. Only public names are asked, redirects aren't followed, answers are kept small and it gives up after 5 seconds. It still trusts DNS, so a public name that points somewhere private isn't caught here.
+
+**Signing out** clears the page first, then ends our session and the sign-in at the host. A host may say yes without doing it, so the browser checks that the old sign-in is refused, and says so if it isn't.
+
+**When the host ends a sign-in,** nothing more is sent for that person. An opened letter is cleared. A letter they're still writing stays, because it isn't saved anywhere else. If they sign in again in another tab, it carries over. Being offline or a host having a bad moment doesn't count.
+
+**Several tabs** always show the same person. Work that one person started never carries on as another.
+
+**If deleting every letter is interrupted,** they're told the next time they use the app in that browser.
 
 ## When things change
 

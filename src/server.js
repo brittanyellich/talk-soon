@@ -145,6 +145,7 @@ export async function startApp({ reminders, signIn, admins, clock, testRoutes = 
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
     "DELETE /api/me": (did) => {
       reminders.forget(did);
+      signIn.forget?.(did);
       return {};
     },
     // Says only that a letter was sealed in the browser. Not which one.
@@ -243,15 +244,23 @@ export async function startApp({ reminders, signIn, admins, clock, testRoutes = 
     res.end();
   };
   const handler = async (req, res, actual) => {
-    guard(req, actual, `http://${req.headers.host}`);
+    guard(req, actual, signIn.origin ?? `http://${req.headers.host}`);
+    // Real sign-in only works at one address: cookies and sign-in are tied to it.
+    if (signIn.origin && req.headers.host !== new URL(signIn.origin).host)
+      throw Object.assign(new Error("Wrong address"), { status: 403 });
     const path = new URL(req.url, "http://localhost").pathname;
     const route = `${req.method} ${path}`;
     if (path === "/mcp" && guide.online) return mcp(req, res);
+    if (signIn.routes && Object.hasOwn(signIn.routes, route)) {
+      const { value, headers } = await signIn.routes[route](req, await body(req));
+      return reply(res, 200, value, headers);
+    }
     if (Object.hasOwn(open, route)) return reply(res, 200, await open[route](await body(req)));
     if (Object.hasOwn(routes, route)) {
       const did = signIn.caller(req);
       return reply(res, 200, await reminders.during(did, async (request) => {
         const input = await body(req);
+        await signIn.prove?.(req, did, path, input);
         if (undoneBy(route, input).some((what) => request.stopped.has(what)))
           throw Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
         return routes[route](did, input);
@@ -260,6 +269,7 @@ export async function startApp({ reminders, signIn, admins, clock, testRoutes = 
     // Everyone else gets the same answer as for an address that doesn't exist.
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(req);
     if (admin) return reply(res, 200, await adminRoutes[route](admin, await body(req)));
+    if (req.method === "GET" && signIn.documents && Object.hasOwn(signIn.documents, path)) return reply(res, 200, signIn.documents[path]);
     if (req.method === "GET" && guide.metadata.has(path)) return reply(res, 200, guide.metadata.get(path));
     const written = req.method === "GET" && {
       "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],
@@ -276,7 +286,7 @@ export async function startApp({ reminders, signIn, admins, clock, testRoutes = 
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
-      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${signIn.connect ?? hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'`,
     });
     res.end(content);
   };

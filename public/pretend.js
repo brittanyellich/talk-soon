@@ -122,11 +122,11 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
     // After something that may have sent a message.
     refresh,
     clockNote: (at) => test.changed ? `It's ${at(now())} on the pretend clock.` : "",
-    // Gives what to tell them.
+    // Gives what went wrong, if anything.
     async signOut() {
       be(null);
       show(test);
-      return "You're signed out.";
+      return "";
     },
     // The fields on the sign-in page, and what its button does.
     signInForm() {

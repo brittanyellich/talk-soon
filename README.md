@@ -2,11 +2,11 @@
 
 Write a letter to your future self, seal it, and get a nudge when it's time to open it.
 
-This runs only on your computer with made-up people. It sends no real DMs or emails and connects to no real accounts. **Don't put a real letter in it:** letters are saved as plain text in `data/`.
+This runs only on your computer with made-up people. `npm start` sends no real DMs or emails and connects to no real accounts. **Don't put a real letter in it:** letters are saved as plain text in `data/`.
 
 ## Try it
 
-You need Node 24 or later. There's nothing to install.
+You need Node 24 or later. There's nothing to install to try it.
 
 ```
 npm start
@@ -23,7 +23,7 @@ Sign in as Morgan to see the admin page: totals, and test letters that arrive in
 
 Agents are hidden and refused until they can connect online. To try the agent tools, run `npm start -- --preview-agents`. Write one letter in the browser, then open **Settings**, connect an agent, and run the command it shows. It works on made-up letters only. The page people can share is at http://localhost:4310/agents.
 
-`npm test` runs the tests. `npm run reset` clears the made-up data; stop the app first.
+`npm test` runs the tests. Before the first time, run `npm ci --ignore-scripts`. `npm run reset` clears the made-up data; stop the app first.
 
 ## How it fits together
 
@@ -39,6 +39,8 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
 - `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
+- `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in. `npm run real` uses it in place of the made-up one. So far it has only been tested with made-up accounts
+- `src/shared/permissions.js`: what the app asks an account host for
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.
