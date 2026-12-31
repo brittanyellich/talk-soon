@@ -29,7 +29,7 @@ const FILES = new Map([
   ["/home.js", "public/home.js"],
   ["/app.js", "public/app.js"],
   ["/agents.js", "public/agents.js"],
-  ...["names", "dates", "letters", "agent-words"].map((n) => [
+  ...["names", "dates", "letters", "person", "agent-words"].map((n) => [
     `/shared/${n}.js`,
     `src/shared/${n}.js`,
   ]),

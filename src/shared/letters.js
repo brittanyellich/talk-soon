@@ -82,7 +82,7 @@ export function createLetters({ did, call, mayCreateSpace = true }) {
         );
       return true;
     } catch (error) {
-      if (error instanceof LetterError) throw error;
+      if (error instanceof LetterError || error.code === "PersonChanged") throw error;
       if (error.code === "SpaceNotFound") return false;
       if (error.code === "MethodNotImplemented")
         throw new LetterError(
@@ -277,7 +277,11 @@ export function createLetters({ did, call, mayCreateSpace = true }) {
         for (const { rkey } of await all(collection, { excludeValues: true }))
           found.set(rkey, [...(found.get(rkey) ?? []), op("delete", collection, rkey)]);
       let left = 0;
-      for (const writes of found.values()) await write(writes).catch(() => left++);
+      for (const writes of found.values())
+        await write(writes).catch((error) => {
+          if (error.code === "PersonChanged") throw error;
+          left++;
+        });
       return left;
     },
 

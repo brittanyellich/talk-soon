@@ -2,6 +2,7 @@
 // and outbox. app.js asks this file who's signed in and how to reach things, so
 // a real sign-in can take its place.
 import { addDays, addMonths, localDate, momentOf, nudgeAt } from "/shared/dates.js";
+import { tieTo } from "/shared/person.js";
 
 export async function createSession({ el, act, ask, errorLine, go, render, letters, changed }) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -10,11 +11,11 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
   let me = null;
   const now = () => Date.now() + clockGap;
 
-  async function request(url, method, input) {
+  async function request(url, method, input, did) {
     const res = await fetch(url, {
       method,
       headers: {
-        ...(me && { authorization: `Pretend ${me.did}` }),
+        ...(did && { authorization: `Pretend ${did}` }),
         ...(input && { "content-type": "application/json" }),
       },
       body: input && JSON.stringify(input),
@@ -25,7 +26,9 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
   }
 
   function be(did) {
-    me = test.people.find((p) => p.did === did) ?? null;
+    const found = test.people.find((p) => p.did === did);
+    // A new object each time, so signing out and back in counts as a change.
+    me = found ? { ...found } : null;
     if (me) sessionStorage.setItem("person", did);
     else sessionStorage.removeItem("person");
     changed();
@@ -96,16 +99,26 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
   show(test);
 
   return {
-    // Who's signed in: { did, name }, or null.
-    me: () => me,
     now,
-    // Our own server.
-    api: (method, path, input) => request(path, method, input),
-    // Straight to the person's account host. Our own server isn't involved.
-    host: (method, name, input) =>
-      method === "GET"
-        ? request(`${test.hostUrl}/xrpc/${name}?${new URLSearchParams(input)}`, method)
-        : request(`${test.hostUrl}/xrpc/${name}`, method, input),
+    // Whoever is signed in now, or nobody (no `did`), and calls that only ever
+    // go out as them.
+    connect() {
+      const person = me;
+      const did = person?.did ?? null;
+      const { check, call } = tieTo(() => me === person);
+      return {
+        did,
+        name: person?.name,
+        check,
+        // Our own server.
+        api: call((method, path, input) => request(path, method, input, did)),
+        // Straight to the person's account host. Our own server isn't involved.
+        host: call((method, name, input) =>
+          method === "GET"
+            ? request(`${test.hostUrl}/xrpc/${name}?${new URLSearchParams(input)}`, method, undefined, did)
+            : request(`${test.hostUrl}/xrpc/${name}`, method, input, did)),
+      };
+    },
     // After something that may have sent a message.
     refresh,
     clockNote: (at) => test.changed ? `It's ${at(now())} on the pretend clock.` : "",

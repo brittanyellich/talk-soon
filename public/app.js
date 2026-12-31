@@ -34,25 +34,60 @@ function fitLetter(box = $("text")) {
 }
 addEventListener("resize", () => fitLetter());
 
+let turn = 0; // Goes up with each page asked for, so an older one can tell it's late.
 let session; // Who's signed in, and how to reach our server and their account.
-let me = null; // Their DID.
-let letters;
-let isAdmin = false;
-let agentPage = false;
-let draft = { text: "", choice: "1y", custom: "" };
 const now = () => session.now();
+const newDraft = () => ({ text: "", choice: "1y", custom: "" });
 
-const api = (method, path, input) => session.api(method, path, input);
+// Everything the page holds about whoever is signed in, or about nobody (no
+// `did`). Each page and button keeps the one it started with. Once that person
+// is gone, all of these refuse, so a job they started stops where it is.
+let current;
+function newPerson() {
+  const { did, name, api, host, check } = session.connect();
+  const only = (work) => (...args) => {
+    check();
+    return work(...args);
+  };
+  return {
+    did, name, api,
+    letters: did && createLetters({ did, call: host }),
+    go: only(go),
+    show: only(show),
+    say: only(say),
+    render: async () => {
+      check();
+      await render();
+      check();
+    },
+    isAdmin: false,
+    agentPage: false,
+    draft: newDraft(),
+    pastDraft: "",
+    // The letter to show right away, because they just chose to open it. A link
+    // from a reminder doesn't set this, so it asks first.
+    // `early` is true only if they said yes to opening it before its day.
+    openNow: null,
+    // The list of future letters is closed on every visit, so nobody sees what's
+    // coming by accident. Stays open only after deleting a letter from it.
+    keepFuture: false,
+    nextNote: "",
+  };
+}
+
 // Someone signed in or out. Nothing of the last person's stays behind.
 function changePerson() {
-  me = session?.me()?.did ?? null;
-  pastDraft = "";
-  draft = { text: "", choice: "1y", custom: "" };
-  letters = me && createLetters({ did: me, call: session.host });
+  if (!session) return;
+  turn++; // Drops any page still being made for them.
+  current = newPerson();
+  if ($("dialog").open) $("dialog").close("");
+  main.replaceChildren();
+  say("");
+  $("admin-link").hidden = true;
 }
 
 // Test letters are kept out of the usual lists. Only the admin has any.
-const testKeys = async () =>
+const testKeys = async ({ isAdmin, api }) =>
   new Set(isAdmin ? (await api("GET", "/api/reminders")).reminders.filter((r) => r.test).map((r) => r.letter) : []);
 
 const showDate = (date, dateStyle = "long") =>
@@ -125,7 +160,7 @@ const envelope = (letter, tag = "a") => {
 // Fixes reminders that don't match the envelopes, for example after a change
 // in another app or a failed request. Never removes one: a letter that isn't
 // here may have been left behind by a host move.
-async function matchReminders(list) {
+async function matchReminders({ api }, list) {
   const { reminders, reachable } = await api("GET", "/api/reminders");
   const byKey = new Map(reminders.map((r) => [r.letter, r]));
   // With no way to nudge someone, our server doesn't need their dates.
@@ -152,13 +187,13 @@ const ernest = () => el("img", {
 });
 
 // Nothing about agents shows until they can connect online.
-const agentPrivacy = () => agentPage ? [
+const agentPrivacy = ({ agentPage }) => agentPage ? [
   el("h2", { id: "agents", tabindex: "-1" }, "If you use an agent"),
   ...AGENT_PRIVACY.map((text) => el("p", {}, text)),
   el("p", {}, el("a", { href: "/agents" }, "How to use Talk Soon with your agent")),
 ] : [];
 
-async function agentSettings() {
+async function agentSettings({ agentPage, api, render, say }) {
   if (!agentPage) return [];
   const { agents } = await api("GET", "/api/agents");
   const error = errorLine();
@@ -204,7 +239,7 @@ async function agentSettings() {
   ];
 }
 
-const aboutPage = () => [
+const aboutPage = (person) => [
   el("h1", {}, "About Talk Soon"),
   el("p", {}, "Talk Soon is for writing letters to your future self. Write one, pick a date, and seal it. When the day comes, you can open it, and we'll send you a reminder if you'd like one."),
   el("p", {}, "It's a way to hear from the person you were. Your letters are kept in ",
@@ -212,7 +247,7 @@ const aboutPage = () => [
     ", not ours, so they stay with you even if this app goes away."),
   el("h2", { id: "privacy", tabindex: "-1" }, "Who can read your letters"),
   el("p", {}, "Private, but not end-to-end encrypted. Whoever runs your account host could technically read your letters."),
-  ...agentPrivacy(),
+  ...agentPrivacy(person),
   el("h2", {}, "About Ernest"),
   ernest(),
   el("p", {}, "Ernest enjoys long walks, damp mornings, and a very organized filing system."),
@@ -220,11 +255,11 @@ const aboutPage = () => [
   el("a", { class: "button", href: "#/write" }, "Write a letter"),
 ];
 
-let pastDraft = "";
-async function addPage() {
+async function addPage(person) {
+  const { api, letters, go, say } = person;
   await letters.list();
   const today = localDate(now(), zone);
-  const text = letterBox(pastDraft, (value) => (pastDraft = value));
+  const text = letterBox(person.pastDraft, (value) => (person.pastDraft = value));
   const delivered = el("input", { type: "date", id: "delivered", max: today });
   const wrote = el("input", { type: "date", id: "wrote", max: today });
   const error = errorLine();
@@ -241,7 +276,7 @@ async function addPage() {
         timeZone: zone,
         now: now(),
       });
-      pastDraft = "";
+      person.pastDraft = "";
       api("POST", "/api/imported").catch(() => {});
       if (!another) return go("#/letters", "Added to your past letters.");
       text.value = delivered.value = wrote.value = "";
@@ -260,12 +295,8 @@ async function addPage() {
   ];
 }
 
-// The letter to show right away, because someone just chose to open it. A link
-// from a reminder doesn't set this, so it asks first.
-// `early` is true only if they said yes to opening it before its day.
-let openNow = null;
-const opens = (key) => (event) => {
-  if (!event.metaKey && !event.ctrlKey && !event.shiftKey) openNow = { key, early: false };
+const opens = (person, key) => (event) => {
+  if (!event.metaKey && !event.ctrlKey && !event.shiftKey) person.openNow = { key, early: false };
 };
 
 const mayOpenEarly = (letter) => ask({
@@ -276,7 +307,7 @@ const mayOpenEarly = (letter) => ask({
 });
 
 // Gives what to tell them, or nothing if they kept it.
-async function deleteLetter(key) {
+async function deleteLetter({ api, letters }, key) {
   const sure = await ask({
     title: "Delete this letter?",
     text: "It will be removed from your account, along with its reminder. You can't undo this.",
@@ -295,10 +326,10 @@ async function deleteLetter(key) {
 
 const art = (kind) => el("span", { class: `art ${kind}`, "aria-hidden": "true" });
 
-function arrivals(ready) {
+function arrivals(person, ready) {
   const [first] = ready;
   const arrived = first.opensOn === localDate(now(), first.timeZone) ? "today" : showDate(first.opensOn);
-  const link = (letter, text) => el("a", { class: "link", href: `#/letter/${letter.key}`, onclick: opens(letter.key) },
+  const link = (letter, text) => el("a", { class: "link", href: `#/letter/${letter.key}`, onclick: opens(person, letter.key) },
     text, el("span", { "aria-hidden": "true" }, " →"));
   return el("section", { class: "mail arrived", "aria-labelledby": "arrived" },
     art("ready"),
@@ -312,23 +343,19 @@ function arrivals(ready) {
     el("img", { src: "/ernest-wave.webp", width: 800, height: 533, alt: "Ernest the snail waving hello" }));
 }
 
-const pastCard = (letter) => el("li", {}, el("a", { href: `#/letter/${letter.key}`, onclick: opens(letter.key) },
+const pastCard = (person, letter) => el("li", {}, el("a", { href: `#/letter/${letter.key}`, onclick: opens(person, letter.key) },
   art("opened"),
   el("strong", {}, showDate(letter.openedAt ? localDate(Date.parse(letter.openedAt), letter.timeZone) : letter.opensOn)),
   el("span", {}, [written(letter), isImported(letter) && "Added by you"].filter(Boolean).join(" · "))));
 
-// Closed on every visit, so nobody sees what's coming by accident. Stays open
-// only after deleting a letter from it.
-let keepFuture = false;
-
-function futureLetters(sealed) {
-  const list = el("ul", { class: "future", id: "later", hidden: !keepFuture });
-  const toggle = el("button", { type: "button", id: "future", "aria-expanded": String(keepFuture), "aria-controls": "later",
+function futureLetters(person, sealed) {
+  const list = el("ul", { class: "future", id: "later", hidden: !person.keepFuture });
+  const toggle = el("button", { type: "button", id: "future", "aria-expanded": String(person.keepFuture), "aria-controls": "later",
     "aria-describedby": "spoilers", onclick: () => {
       list.hidden = !list.hidden;
       toggle.setAttribute("aria-expanded", String(!list.hidden));
     } }, "Future letters");
-  keepFuture = false;
+  person.keepFuture = false;
   list.append(...(sealed.length ? sealed.map((letter) => {
     const error = errorLine();
     const day = showDate(letter.opensOn);
@@ -338,15 +365,15 @@ function futureLetters(sealed) {
         el("a", { class: "link", href: `#/letter/${letter.key}`, "aria-label": `Change the date of the letter that opens ${day}` }, "Change date"),
         el("button", { class: "link", type: "button", "aria-label": `Open early: the letter that opens ${day}`, onclick: act(error, async () => {
           if (!(await mayOpenEarly(letter))) return;
-          openNow = { key: letter.key, early: true };
-          go(`#/letter/${letter.key}`);
+          person.openNow = { key: letter.key, early: true };
+          person.go(`#/letter/${letter.key}`);
         }) }, "Open early"),
         el("button", { class: "link", type: "button", "aria-label": `Delete letter that opens ${day}`, onclick: act(error, async () => {
-          const note = await deleteLetter(letter.key);
+          const note = await deleteLetter(person, letter.key);
           if (!note) return;
-          keepFuture = true;
-          nextNote = note;
-          await render();
+          person.keepFuture = true;
+          person.nextNote = note;
+          await person.render();
           $("future")?.focus();
         }) }, "Delete letter")),
       error);
@@ -361,8 +388,9 @@ function futureLetters(sealed) {
   ];
 }
 
-async function lettersPage() {
-  const tests = await testKeys().catch(() => new Set());
+async function lettersPage(person) {
+  const { api, letters, render } = person;
+  const tests = await testKeys(person).catch(() => new Set());
   const list = (await letters.list()).filter((letter) => !tests.has(letter.key));
   const waiting = list.filter((l) => !isOpened(l)).sort((a, b) => a.opensOn.localeCompare(b.opensOn));
   const ready = waiting.filter(isReady);
@@ -371,7 +399,7 @@ async function lettersPage() {
   let unsent = [];
   let trouble;
   try {
-    ({ missing, unsent } = await matchReminders(list));
+    ({ missing, unsent } = await matchReminders(person, list));
   } catch {
     trouble = "Your letters are safe, but we couldn't check your reminders. Reload to try again.";
   }
@@ -388,23 +416,23 @@ async function lettersPage() {
         await api("DELETE", "/api/reminder", { letter: r.letter });
         await render();
       }) }, "Remove its reminder"))),
-    ready.length > 0 && arrivals(ready),
+    ready.length > 0 && arrivals(person, ready),
     !list.length ? el("div", { class: "empty" }, ernest(),
       el("p", {}, "No letters yet. Write one, and Ernest will take it from there."),
       el("p", {}, "Got a letter from yourself somewhere else? ", addPast))
     : [
       el("div", { class: "top" }, el("h2", {}, "Past letters"), addPast),
-      past.length ? el("ul", { class: "past" }, past.map(pastCard))
+      past.length ? el("ul", { class: "past" }, past.map((letter) => pastCard(person, letter)))
         : el("p", {}, "Once you open a letter, Ernest will file it here for you."),
-      futureLetters(waiting.filter((l) => !isReady(l))),
+      futureLetters(person, waiting.filter((l) => !isReady(l))),
       el("div", { class: "actions" },
-        el("button", { class: "quiet", type: "button", onclick: act(error, download) }, "Download my letters")),
+        el("button", { class: "quiet", type: "button", onclick: act(error, () => download(person)) }, "Download my letters")),
     ],
     error,
   ].flat(2);
 }
 
-async function download() {
+async function download({ letters }) {
   const sure = await ask({
     title: "Download every letter?",
     text: "The file includes the full text of letters that are still sealed.",
@@ -458,7 +486,7 @@ function datePicker({ choice, custom, onchange }) {
   };
 }
 
-function reminderChoices(settings) {
+function reminderChoices({ api }, settings) {
   if (!settings.delivery)
     return {
       node: el("p", { class: "soft" }, "Delivery is off, so we won't send a reminder. Your letter will wait for you here. ",
@@ -519,21 +547,22 @@ function signInPage() {
   ];
 }
 
-async function writePage(choice) {
+async function writePage(person, choice) {
+  const { api, letters, go } = person;
   // A stamp picked on the home page. It's in the address so it lasts through
   // signing in, then taken out so it can't undo a later choice.
   if (choice === "custom" || PRESETS.some((p) => p.id === choice)) {
-    draft.choice = choice;
+    person.draft.choice = choice;
     history.replaceState(null, "", "#/write");
   }
   // Finds out now, not after writing, if Spaces won't work.
   const already = await letters.list();
   const settings = await api("GET", "/api/settings");
-  const text = letterBox(draft.text, (value) => (draft.text = value), { placeholder: "Dear future me…" });
-  const date = datePicker({ ...draft, onchange: (picked) => Object.assign(draft, picked) });
+  const text = letterBox(person.draft.text, (value) => (person.draft.text = value), { placeholder: "Dear future me…" });
+  const date = datePicker({ ...person.draft, onchange: (picked) => Object.assign(person.draft, picked) });
   // Suggest a DM for a first letter. Someone coming back after deleting their
   // account has letters but no choices, so theirs stay off until they choose.
-  const how = reminderChoices({ ...settings, suggestDm: !already.length });
+  const how = reminderChoices(person, { ...settings, suggestDm: !already.length });
   const error = errorLine();
   return [
     el("h1", {}, "Dear future me"),
@@ -546,7 +575,7 @@ async function writePage(choice) {
         timeZone: zone,
         now: now(),
       });
-      draft = { text: "", choice: "1y", custom: "" };
+      person.draft = newDraft();
       // Adds one to a total. Never says which letter.
       api("POST", "/api/sealed").catch(() => {});
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
@@ -573,18 +602,19 @@ async function writePage(choice) {
   ];
 }
 
-const notHere = () => [
+const notHere = ({ name }) => [
   el("h1", {}, "This letter isn't here"),
-  el("p", {}, `You're signed in as ${session.me().name}. The letter may belong to another account, or it may have been deleted or left behind when you moved hosts.`),
+  el("p", {}, `You're signed in as ${name}. The letter may belong to another account, or it may have been deleted or left behind when you moved hosts.`),
   el("a", { href: "#/" }, "See your letters"),
 ];
 
-async function letterPage(key, chosen) {
+async function letterPage(person, key, chosen) {
+  const { api, letters, go, show } = person;
   let letter;
   try {
     letter = await letters.envelope(key);
   } catch (error) {
-    if (error.code === "RecordNotFound") return notHere();
+    if (error.code === "RecordNotFound") return notHere(person);
     throw error;
   }
   const error = errorLine();
@@ -631,7 +661,7 @@ async function letterPage(key, chosen) {
     el("button", { class: "quiet", type: "button", onclick: act(error, remove) }, "Delete letter"),
     error);
   const remove = async () => {
-    const note = await deleteLetter(key);
+    const note = await deleteLetter(person, key);
     if (note) go("#/letters", note);
   };
 
@@ -689,9 +719,10 @@ function setTheme(theme) {
   }
 }
 
-async function settingsPage() {
+async function settingsPage(person) {
+  const { agentPage, api, letters, go, render, say } = person;
   const settings = await api("GET", "/api/settings");
-  const how = reminderChoices(settings);
+  const how = reminderChoices(person, settings);
   const error = errorLine();
   const switchError = errorLine();
   const dataError = errorLine();
@@ -704,7 +735,7 @@ async function settingsPage() {
       no: "Keep it on",
     }))) return;
     await api("PUT", "/api/delivery", { on: !delivery });
-    if (!delivery) await matchReminders(await letters.list());
+    if (!delivery) await matchReminders(person, await letters.list());
     go("#/settings/reminders", delivery ? "Delivery is off." : "Delivery is on for letters that haven't arrived yet.");
   };
   return [
@@ -725,7 +756,7 @@ async function settingsPage() {
         ? "Saved. Check your email to confirm your address."
         : "Saved.");
       // Letters sealed while reminders were off can have one now.
-      await matchReminders(await letters.list());
+      await matchReminders(person, await letters.list());
     }) }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save"))),
     el("h3", {}, "Delivery"),
     el("p", {}, delivery
@@ -745,16 +776,17 @@ async function settingsPage() {
     el("p", {}, "We also count letters sealed and reminders sent, as totals that don't say who."),
     el("h3", {}, "Your letters"),
     el("p", {}, "Save a copy of every letter in one file."),
-    el("button", { class: "quiet", type: "button", onclick: act(dataError, download) }, "Download my letters"),
+    el("button", { class: "quiet", type: "button", onclick: act(dataError, () => download(person)) }, "Download my letters"),
     dataError,
     el("h3", {}, "Delete your account"),
     el("p", {}, "Delete what we keep about you. You choose whether to delete your letters too."),
     el("a", { href: "#/delete" }, "Delete my Talk Soon account"),
-    ...await agentSettings(),
+    ...await agentSettings(person),
   ];
 }
 
-function deletePage() {
+function deletePage(person) {
+  const { agentPage, api, letters, go, show } = person;
   const error = errorLine();
   const too = el("input", { type: "checkbox", id: "letters-too" });
   const deleteLetters = async () => {
@@ -774,7 +806,7 @@ function deletePage() {
     el("h1", {}, "Delete your Talk Soon account"),
     el("p", {}, `This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders${agentPage ? ", delivery history and connected agents" : " and delivery history"}. We won't send you anything else.`),
     el("p", {}, "Your letters stay in your own account, so they'll be here if you come back. Reminders will stay off until you turn them on."),
-    el("button", { class: "quiet", type: "button", onclick: act(error, download) }, "Download my letters"),
+    el("button", { class: "quiet", type: "button", onclick: act(error, () => download(person)) }, "Download my letters"),
     el("form", { onsubmit: act(error, async () => {
       if (!(await ask({
         title: too.checked ? "Delete your account and every letter?" : "Delete your Talk Soon account?",
@@ -786,7 +818,7 @@ function deletePage() {
       }))) return;
       // Ours first, so nothing is sent about a letter that's being deleted.
       await api("DELETE", "/api/me");
-      draft = { text: "", choice: "1y", custom: "" };
+      person.draft = newDraft();
       if (!too.checked)
         return go("#/", "Your Talk Soon account is deleted. Your letters are still in your own account.");
       await deleteLetters();
@@ -816,7 +848,7 @@ const arrivesIn = (at) => {
   return `${left} ${session.clockNote(clockTime)}`.trim();
 };
 
-async function adminPage() {
+async function adminPage({ api, letters, render }) {
   const mine = turn;
   const { totals, tests } = await api("GET", "/api/admin");
   const error = errorLine();
@@ -878,7 +910,8 @@ async function adminPage() {
   ];
 }
 
-function confirmPage(token) {
+function confirmPage(person, token) {
+  const { did, api, letters, go } = person;
   const error = errorLine();
   return [
     el("h1", {}, "Confirm your email"),
@@ -887,7 +920,7 @@ function confirmPage(token) {
       await api("POST", "/api/confirm", { token });
       // We don't keep dates until there's an address to use. Add them now. If
       // this fails, or the link was for another account, the next visit does it.
-      if (me) await letters.list().then(matchReminders).catch(() => {});
+      if (did) await letters.list().then((list) => matchReminders(person, list)).catch(() => {});
       go("#/settings/reminders", "Email confirmed.");
     }) }, "Confirm email"),
     error,
@@ -898,9 +931,8 @@ const show = (nodes) => {
   main.replaceChildren(...nodes.filter(Boolean));
   fitLetter();
 };
-let nextNote = "";
 function go(hash, note = "") {
-  nextNote = note;
+  current.nextNote = note;
   if (location.hash === hash) render();
   else location.hash = hash;
 }
@@ -943,38 +975,40 @@ const markPage = (page) => {
 // Addresses that have changed. Old links and bookmarks still work.
 const MOVED = { "#/past": "#/letters", "#/reminders": "#/settings", "#/agents": "#/settings/agents" };
 
-let turn = 0;
 async function render() {
   const mine = ++turn;
-  const chosen = openNow;
-  openNow = null;
+  const person = current;
+  const chosen = person.openNow;
+  person.openNow = null;
   if (MOVED[location.hash]) history.replaceState(null, "", MOVED[location.hash]);
-  say(nextNote);
-  $("notice").classList.toggle("receipt", nextNote.startsWith("Sealed."));
-  nextNote = "";
+  say(person.nextNote);
+  $("notice").classList.toggle("receipt", person.nextNote.startsWith("Sealed."));
+  person.nextNote = "";
   const [, page = "", value] = location.hash.split("/");
   // Signed out: the home page, or signing in on the way to anything private.
-  const home = !me && !page;
-  const signInFirst = !me && page && !["about", "ernest", "confirm"].includes(page);
+  const home = !person.did && !page;
+  const signInFirst = !person.did && page && !["about", "ernest", "confirm"].includes(page);
   let nodes;
   try {
     // Letters come from the person's own account, so they still open when our
     // server is down.
-    const mySettings = me && await api("GET", "/api/settings").catch(() => null);
-    isAdmin = !!mySettings?.admin;
-    agentPage = !!mySettings?.agentPage;
-    $("admin-link").hidden = !isAdmin;
+    const mySettings = person.did && await person.api("GET", "/api/settings").catch(() => null);
+    // They went somewhere else, or someone else signed in, while we waited.
+    if (mine !== turn) return;
+    person.isAdmin = !!mySettings?.admin;
+    person.agentPage = !!mySettings?.agentPage;
+    $("admin-link").hidden = !person.isAdmin;
     nodes = home ? [] : signInFirst ? signInPage() : await ({
       add: addPage,
       about: aboutPage,
       ernest: aboutPage, // The page's old address.
-      write: () => writePage(value),
-      letter: () => letterPage(value, chosen?.key === value ? chosen : null),
+      write: () => writePage(person, value),
+      letter: () => letterPage(person, value, chosen?.key === value ? chosen : null),
       settings: settingsPage,
       delete: deletePage,
-      ...(isAdmin && { admin: adminPage }),
-      confirm: () => confirmPage(value),
-    }[page] ?? lettersPage)();
+      ...(person.isAdmin && { admin: adminPage }),
+      confirm: () => confirmPage(person, value),
+    }[page] ?? lettersPage)(person);
   } catch (error) {
     nodes = [
       el("h1", {}, "That didn't work"),
@@ -989,7 +1023,7 @@ async function render() {
 }
 
 addEventListener("beforeunload", (event) => {
-  if (draft.text.trim() || pastDraft.trim()) event.preventDefault();
+  if (current?.draft.text.trim() || current?.pastDraft.trim()) event.preventDefault();
 });
 // Links such as #/settings/data and #/about/privacy go to one part of a page.
 function focusSection() {
@@ -1008,7 +1042,7 @@ addEventListener("hashchange", async () => {
 });
 
 session = await createSession({
-  el, act, ask, errorLine, go, render, letters: () => letters, changed: changePerson,
+  el, act, ask, errorLine, go, render, letters: () => current.letters, changed: changePerson,
 });
 changePerson();
 await render();

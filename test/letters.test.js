@@ -6,6 +6,7 @@ import { lexicons } from "../src/shared/lexicons.js";
 import { canShow, createLetters, isOpened, newKey, pastLetters } from "../src/shared/letters.js";
 import { ENVELOPE, LETTER, PREFIX, SPACE_TYPE } from "../src/shared/names.js";
 import { PEOPLE } from "../src/people.js";
+import { tieTo } from "../src/shared/person.js";
 
 const NOW = Date.parse("2026-12-31T20:00:00Z");
 const zone = "America/Los_Angeles";
@@ -278,4 +279,67 @@ test("a letter added with a date still to come stays sealed", async () => {
   ] });
   assert.equal(pastLetters(await letters.list()).length, 0);
   await assert.rejects(letters.open(key, { now: NOW }), /still sealed/);
+});
+
+// Signed in as Robin. Sam takes over while Robin's request number `after` is on
+// its way back, or before the first one if it's 0.
+function switching(host, after) {
+  let isRobin = after > 0;
+  const sent = [];
+  const letters = createLetters({
+    did: PEOPLE[0].did,
+    call: tieTo(() => isRobin).call(async (_, name, input) => {
+      sent.push(name);
+      if (sent.length === after) isRobin = false;
+      return host.call(PEOPLE[0].did, name, input);
+    }),
+  });
+  return { letters, sent };
+}
+
+const JOBS = {
+  seal: (letters) => letters.seal({ ...input, text: "Second." }),
+  open: (letters, key) => letters.open(key, { now: NOW, early: true }),
+  "change date": (letters, key) => letters.changeDate(key, { opensOn: "2029-01-01", timeZone: zone, now: NOW }),
+  download: (letters) => letters.download(),
+};
+for (const [name, job] of Object.entries(JOBS))
+  test(`${name}: switching person partway stops it, and nothing goes out as the next person`, async () => {
+    const fresh = async () => {
+      const { host, letters } = setup();
+      return { host, key: (await letters.seal(input)).key };
+    };
+    const whole = await fresh();
+    const { letters, sent } = switching(whole.host, Infinity);
+    await job(letters, whole.key);
+    for (let after = 0; after <= sent.length; after++) {
+      const { host, key } = await fresh();
+      const partway = switching(host, after);
+      await assert.rejects(job(partway.letters, key), { code: "PersonChanged" });
+      assert.equal(partway.sent.length, after);
+    }
+  });
+
+test("a first letter stopped partway makes no Space for the next person", async () => {
+  const host = createFakeHost({ people: PEOPLE });
+  const { letters, sent } = switching(host, 2);
+  await assert.rejects(letters.seal(input), { code: "PersonChanged" });
+  assert.deepEqual(sent.map((n) => n.split(".").pop()), ["getSpace", "createSpace"]);
+  const { letters: sams } = setup(PEOPLE[1].did, host);
+  const uri = `at:space/${PEOPLE[1].did}/${SPACE_TYPE}/self`;
+  assert.throws(() => host.call(PEOPLE[1].did, "com.atproto.space.getSpace", { space: uri }), { code: "SpaceNotFound" });
+  assert.deepEqual(await sams.list(), []);
+});
+
+test("deleting every letter stops at the letters it had reached", async () => {
+  const { host, letters } = setup();
+  const { letters: sams } = setup(PEOPLE[1].did, host);
+  for (let i = 0; i < 3; i++) await letters.seal(input);
+  await sams.seal(input);
+  // getSpace, the two lists, then the first delete.
+  const partway = switching(host, 4);
+  await assert.rejects(partway.letters.removeAll(), { code: "PersonChanged" });
+  assert.equal(partway.sent.length, 4);
+  assert.equal((await letters.list()).length, 2);
+  assert.equal((await sams.list()).length, 1);
 });

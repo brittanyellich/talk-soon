@@ -30,6 +30,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/shared/names.js`: the record name prefix, in one place
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
+- `src/shared/person.js`: stops one person's unfinished work when someone else signs in
 - `src/agent-tools.js` and `src/mcp.js`: the four agent tools
 - `src/agent-guide.js`: everything agents are told, in one place
 - `docs/records.md`: the record format, for other apps
