@@ -10,8 +10,14 @@ Each letter is two records with the same key:
 
 | Record | Fields |
 |---|---|
-| `at.talksoon.envelope` | `writtenAt`, `opensOn` (YYYY-MM-DD), `timeZone` (IANA name), optional `openedAt` |
+| `at.talksoon.envelope` | `opensOn` (YYYY-MM-DD), `timeZone` (IANA name), and optional `writtenAt`, `openedAt`, `writtenOn`, `importedAt` |
 | `at.talksoon.letter` | `text` |
+
+A letter counts as opened if it has `openedAt`, or if it has `importedAt` and `opensOn` is no later than the `importedAt` day in `timeZone`.
+
+`importedAt` is when the person added a letter by hand after it had already been delivered somewhere else. Its `opensOn` is the day it was delivered, and `timeZone` is the person's own when they added it. Don't add `openedAt` to it, and never send a reminder for it. If `opensOn` is later than the day it was added, treat it as sealed.
+
+Use `writtenAt` when the exact time is known and `writtenOn` when only the day is. Never write both. If a letter has both, use `writtenAt`. If it has neither, the date is unknown, so don't show one.
 
 The full definitions are in [lexicons.js](../src/shared/lexicons.js).
 

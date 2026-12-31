@@ -3,7 +3,7 @@ import test from "node:test";
 import { createFakeHost } from "../src/fake-host.js";
 import { renameSaved } from "../src/rename.js";
 import { lexicons } from "../src/shared/lexicons.js";
-import { createLetters, newKey, pastLetters } from "../src/shared/letters.js";
+import { createLetters, isOpened, newKey, pastLetters } from "../src/shared/letters.js";
 import { ENVELOPE, LETTER, PREFIX, SPACE_TYPE } from "../src/shared/names.js";
 import { PEOPLE } from "../src/people.js";
 
@@ -203,4 +203,58 @@ test("two tabs creating the Space at once both work", async () => {
   const call = async (_, name, input) => host.call(did, name, input);
   await Promise.all([createLetters({ did, call }).seal(input), createLetters({ did, call }).seal(input)]);
   assert.equal((await createLetters({ did, call }).list()).length, 2);
+});
+
+test("a past letter is added as opened, with only the dates the person gave", async () => {
+  const { letters } = setup();
+  const past = (extra) => letters.addPast({ text: "Made-up old words", deliveredOn: "2020-05-01", timeZone: zone, now: NOW, ...extra });
+  const { key } = await past();
+  const envelope = await letters.envelope(key);
+  assert.deepEqual(Object.keys(envelope).sort(), ["$type", "importedAt", "key", "opensOn", "timeZone"]);
+  const known = await past({ writtenOn: "2019-05-01", deliveredOn: "2021-05-01" });
+  assert.equal((await letters.envelope(known.key)).writtenOn, "2019-05-01");
+  // Sorted by the day each was delivered or opened, not the day it was added.
+  const sealed = await letters.seal({ ...input, opensOn: "2027-01-02" });
+  await letters.open(sealed.key, { now: NOW, early: true });
+  const older = await past({ deliveredOn: "2010-05-01" });
+  assert.deepEqual(pastLetters(await letters.list()).map((l) => l.key), [sealed.key, known.key, key, older.key]);
+  // Reading it changes nothing.
+  assert.equal((await letters.open(key, { now: NOW })).text, "Made-up old words");
+  assert.deepEqual(await letters.envelope(key), envelope);
+  await assert.rejects(letters.changeDate(key, { opensOn: "2030-01-01", timeZone: zone, now: NOW }), /already arrived/);
+});
+
+test("past letters need sensible dates and some text", async () => {
+  const { letters } = setup();
+  const add = (extra) => letters.addPast({ text: "Made-up", deliveredOn: "2020-05-01", timeZone: zone, now: NOW, ...extra });
+  await assert.rejects(add({ deliveredOn: "2027-01-01" }), /future/);
+  await assert.rejects(add({ deliveredOn: "" }), /delivered/);
+  await assert.rejects(add({ writtenOn: "2020-05-02" }), /after it was delivered/);
+  await assert.rejects(add({ writtenOn: "incomplete" }), /written/);
+  await assert.rejects(add({ text: " " }), /Paste/);
+  await add({ deliveredOn: "2026-12-31" }); // Today is fine.
+  assert.equal((await letters.list()).length, 1);
+});
+
+test("a letter only counts as imported if it had arrived by the day it was added", () => {
+  const at = (extra) => ({ key: "a", timeZone: zone, opensOn: "2026-12-31", ...extra });
+  // Late on the 31st in Los Angeles, when it's already the 1st in UTC.
+  const importedAt = "2027-01-01T05:00:00.000Z";
+  assert.equal(isOpened(at({ importedAt })), true, "delivered today");
+  assert.equal(isOpened(at({ importedAt, opensOn: "2027-01-01" })), false, "still to come");
+  assert.equal(isOpened(at({ importedAt, opensOn: "2027-01-01", openedAt: importedAt })), true);
+  assert.equal(isOpened(at({})), false);
+});
+
+test("a letter added with a date still to come stays sealed", async () => {
+  const { host, letters } = setup();
+  const { key } = await letters.seal({ ...input, opensOn: "2028-01-02" });
+  const { $type, key: _, ...envelope } = await letters.envelope(key);
+  const did = PEOPLE[0].did;
+  host.call(did, "com.atproto.space.applyWrites", { space: `at:space/${did}/${SPACE_TYPE}/self`, repo: did, writes: [
+    { $type: "com.atproto.space.applyWrites#update", collection: ENVELOPE, rkey: key,
+      value: { $type: ENVELOPE, ...envelope, importedAt: new Date(NOW).toISOString() } },
+  ] });
+  assert.equal(pastLetters(await letters.list()).length, 0);
+  await assert.rejects(letters.open(key, { now: NOW }), /still sealed/);
 });

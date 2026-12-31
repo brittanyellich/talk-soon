@@ -87,6 +87,19 @@ export const opensAt = ({ opensOn, timeZone }) =>
 export const nudgeAt = ({ opensOn, timeZone }) =>
   momentOf(opensOn, NUDGE_TIME, timeZone);
 
+// For a letter that already arrived. Returns a message, or null if it's fine.
+export function pastDateProblem({ deliveredOn, writtenOn, timeZone, now }) {
+  if (!isTimeZone(timeZone)) return "That time zone isn't recognized.";
+  if (!isDate(deliveredOn)) return "Enter the full date it was delivered.";
+  if (deliveredOn > localDate(now, timeZone))
+    return "The delivered date can't be in the future.";
+  if (deliveredOn < "1900-01-01") return "Check the year it was delivered.";
+  if (!writtenOn) return null;
+  if (!isDate(writtenOn) || writtenOn < "1900-01-01") return "Check the date it was written.";
+  if (writtenOn > deliveredOn) return "It can't be written after it was delivered.";
+  return null;
+}
+
 // Returns a message for the person, or null if the date is fine.
 export function dateProblem(opensOn, timeZone, now) {
   if (!isTimeZone(timeZone)) return "That time zone isn't recognized.";

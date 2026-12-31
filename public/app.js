@@ -7,7 +7,7 @@ import {
   nudgeAt,
   opensAt,
 } from "/shared/dates.js";
-import { createLetters, pastLetters } from "/shared/letters.js";
+import { createLetters, isImported, isOpened, pastLetters } from "/shared/letters.js";
 
 const $ = (id) => document.getElementById(id);
 const main = $("main");
@@ -50,6 +50,7 @@ async function request(url, method, token, input) {
 const api = (method, path, input) => request(path, method, me, input);
 const signIn = (did) => {
   me = did;
+  pastDraft = "";
   sessionStorage.setItem("person", did);
   draft = { text: "", choice: "1y", custom: "" };
   letters = createLetters({
@@ -71,8 +72,13 @@ const showDate = (date, dateStyle = "long") =>
     dateStyle,
     timeZone: "UTC",
   });
-const writtenOn = (letter) =>
-  showDate(localDate(Date.parse(letter.writtenAt), letter.timeZone));
+// Blank when nobody knows. The app never makes a date up.
+const written = (letter) => {
+  const date = letter.writtenAt
+    ? localDate(Date.parse(letter.writtenAt), letter.timeZone)
+    : letter.writtenOn;
+  return date ? `Written ${showDate(date)}` : "";
+};
 const isReady = (letter) => now() >= opensAt(letter);
 const say = (text) => ($("notice").textContent = text);
 
@@ -99,7 +105,7 @@ const act = (error, work) => async (event) => {
   button.disabled = true;
   error.textContent = "";
   try {
-    await work();
+    await work(event);
   } catch (problem) {
     error.textContent = problem.message;
   } finally {
@@ -113,16 +119,18 @@ const act = (error, work) => async (event) => {
 const errorLine = () => el("p", { class: "error", role: "alert" });
 
 const envelope = (letter, tag = "a") => {
-  const state = letter.openedAt ? "opened" : isReady(letter) ? "ready" : "sealed";
+  const state = isOpened(letter) ? "opened" : isReady(letter) ? "ready" : "sealed";
   return el(
     tag,
     { class: `envelope ${state}`, href: tag === "a" ? `#/letter/${letter.key}` : null },
     el("strong", {}, {
-      opened: letter.openedAt && `Opened ${showDate(localDate(Date.parse(letter.openedAt), letter.timeZone))}`,
+      opened: letter.openedAt
+        ? `Opened ${showDate(localDate(Date.parse(letter.openedAt), letter.timeZone))}`
+        : `Delivered ${showDate(letter.opensOn)}`,
       ready: "Ready to open",
       sealed: `Sealed until ${showDate(letter.opensOn)}`,
     }[state]),
-    el("span", { class: "soft" }, `Written ${writtenOn(letter)}`),
+    el("span", { class: "soft" }, [written(letter), isImported(letter) && "Added by you"].filter(Boolean).join(" · ")),
   );
 };
 
@@ -165,6 +173,62 @@ async function pastPage() {
       : el("div", { class: "empty" }, ernest(),
           el("p", {}, "Once you open a letter, Ernest will file it here for you."),
           el("a", { class: "button", href: "#/write" }, "Write a letter")),
+    el("p", { class: "add-past" }, "Got a letter from yourself somewhere else? ", el("a", { href: "#/add" }, "Add a past letter")),
+  ];
+}
+
+const aboutPage = () => [
+  el("h1", {}, "About Talk Soon"),
+  el("p", {}, "Talk Soon is for writing letters to your future self. Write one, pick a date, and seal it. When the day comes, you can open it, and we'll send you a reminder if you'd like one."),
+  el("p", {}, "It's a way to hear from the person you were. Your letters are kept in ",
+    el("a", { href: "https://atproto.com" }, "your own account"),
+    ", not ours, so they stay with you even if this app goes away."),
+  el("h2", { id: "privacy", tabindex: "-1" }, "Who can read your letters"),
+  el("p", {}, "Private, but not end-to-end encrypted. Whoever runs your account host could technically read your letters."),
+  el("h2", {}, "About Ernest"),
+  ernest(),
+  el("p", {}, "Ernest enjoys long walks, damp mornings, and a very organized filing system."),
+  el("p", {}, "He would like you to know that five years is actually quite a reasonable amount of time to get somewhere."),
+  el("a", { class: "button", href: "#/write" }, "Write a letter"),
+];
+
+let pastDraft = "";
+async function addPage() {
+  await letters.list();
+  const today = localDate(now(), zone);
+  const text = el("textarea", { id: "text", oninput: () => (pastDraft = text.value) });
+  text.value = pastDraft;
+  const delivered = el("input", { type: "date", id: "delivered", max: today });
+  const wrote = el("input", { type: "date", id: "wrote", max: today });
+  const error = errorLine();
+  return [
+    el("h1", {}, "Add a past letter"),
+    el("p", {}, "Paste a letter your past self already sent you. It goes straight to your account and into Past letters. We never receive the words."),
+    el("form", { noValidate: true, onsubmit: act(error, async (event) => {
+      const another = event.submitter?.value === "another";
+      await letters.addPast({
+        text: text.value,
+        deliveredOn: delivered.value,
+        // A half-typed date reads as blank, so catch it instead of dropping it.
+        writtenOn: wrote.validity.badInput ? "incomplete" : wrote.value,
+        timeZone: zone,
+        now: now(),
+      });
+      pastDraft = "";
+      api("POST", "/api/imported").catch(() => {});
+      if (!another) return go("#/past", "Added to your past letters.");
+      text.value = delivered.value = wrote.value = "";
+      say("Added. Ready for the next one.");
+      text.focus();
+    }) },
+      el("label", { for: "text" }, "Letter"), text,
+      el("div", { class: "pair" },
+        el("div", {}, el("label", { for: "delivered" }, "Date delivered"), delivered),
+        el("div", {}, el("label", { for: "wrote" }, "Date written (if you know it)"), wrote)),
+      error,
+      el("div", { class: "actions" },
+        el("button", {}, "Save"),
+        el("button", { class: "quiet", value: "another" }, "Save and add another"))),
   ];
 }
 
@@ -203,9 +267,9 @@ async function homePage() {
         await api("DELETE", "/api/reminder", { letter: r.letter });
         await render();
       }) }, "Remove its reminder"))),
-    group("Ready to open", list.filter((l) => !l.openedAt && isReady(l))),
-    group("Sealed", list.filter((l) => !l.openedAt && !isReady(l))),
-    list.some((l) => l.openedAt) && el("a", { href: "#/past" }, "See past letters from you →"),
+    group("Ready to open", list.filter((l) => !isOpened(l) && isReady(l))),
+    group("Sealed", list.filter((l) => !isOpened(l) && !isReady(l))),
+    list.some(isOpened) && el("a", { href: "#/past" }, "See past letters from you →"),
     list.length > 0 && el("div", { class: "actions" },
       el("button", { class: "quiet", type: "button", onclick: act(error, download) }, "Download my letters")),
     error,
@@ -321,7 +385,7 @@ async function writePage() {
   const error = errorLine();
   return [
     el("h1", {}, "Dear future me"),
-    el("form", { novalidate: true, onsubmit: act(error, async () => {
+    el("form", { noValidate: true, onsubmit: act(error, async () => {
       if (!text.value.trim()) throw new Error("Write something first.");
       const saved = await how.save();
       const letter = await letters.seal({
@@ -347,7 +411,11 @@ async function writePage() {
       await loadTest();
       go("#/", note);
     }) },
-      el("label", { for: "text" }, "Your letter"), text,
+      el("div", { class: "beside" },
+        el("label", { for: "text" }, "Your letter"),
+        // What they've written so far is still here when they come back.
+        el("a", { href: "#/about/privacy" }, "Who can read my letters?")),
+      text,
       date.node, how.node, error,
       el("div", { class: "actions" }, el("button", {}, "Seal letter"))),
   ];
@@ -396,7 +464,7 @@ async function letterPage(key) {
     if (ready) await api("PUT", "/api/reminder/read", { letter: key }).catch(() => {});
     show([
       el("h1", {}, "Dear future me"),
-      el("p", { class: "soft" }, `Written ${writtenOn(opened)}`),
+      el("p", { class: "soft" }, [written(opened), isImported(opened) && `Delivered ${showDate(opened.opensOn)}`].filter(Boolean).join(" · ")),
       el("article", { class: "paper" }, opened.text),
       await stillRemind().catch(() => null),
       actions(),
@@ -424,14 +492,14 @@ async function letterPage(key) {
     go("#/", note);
   };
 
-  if (letter.openedAt || ready)
+  if (isOpened(letter) || ready)
     return [
-      el("h1", {}, letter.openedAt ? "You've opened this letter" : "Told you we'd talk soon."),
+      el("h1", {}, isImported(letter) ? "A letter you added" : letter.openedAt ? "You've opened this letter" : "Told you we'd talk soon."),
       el("div", { class: "big" }, envelope(letter, "div")),
       await stillRemind().catch(() => null),
       el("div", { class: "actions" },
         el("button", { type: "button", onclick: act(error, () => open(!ready)) },
-          letter.openedAt ? "Read it again" : "Open your letter"),
+          isImported(letter) ? "Read it" : letter.openedAt ? "Read it again" : "Open your letter"),
         el("button", { class: "quiet", type: "button", onclick: act(error, remove) }, "Delete letter")),
       error,
     ];
@@ -442,7 +510,7 @@ async function letterPage(key) {
     el("div", { class: "big" }, envelope(letter, "div")),
     el("details", {},
       el("summary", {}, "Change the date"),
-      el("form", { novalidate: true, onsubmit: act(error, async () => {
+      el("form", { noValidate: true, onsubmit: act(error, async () => {
         const next = await letters.changeDate(key, { opensOn: date.value(), timeZone: zone, now: now() });
         let note = `Date changed. It opens ${showDate(next.opensOn)}.`;
         try {
@@ -489,7 +557,7 @@ async function remindersPage() {
     el("p", {}, delivery
       ? "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."
       : "Delivery is off. We won't send you any DMs or emails. Your letters still open here on their day."),
-    delivery && el("form", { novalidate: true, onsubmit: act(error, async () => {
+    delivery && el("form", { noValidate: true, onsubmit: act(error, async () => {
       const saved = await how.save({ resend: true });
       await loadTest();
       await render();
@@ -568,6 +636,14 @@ const STATUS = {
   off: "not sent, delivery was turned off",
 };
 
+const clockTime = (at) => new Date(at).toLocaleTimeString("en-US", { timeStyle: "short" });
+const arrivesIn = (at) => {
+  const ms = at - now();
+  const minutes = Math.round(ms / 60_000);
+  const left = ms <= 0 ? "Arriving now." : minutes > 1 ? `Arrives in ${minutes} minutes.` : "Arrives in about a minute.";
+  return test.changed ? `${left} It's ${clockTime(now())} on the pretend clock.` : left;
+};
+
 async function adminPage() {
   const mine = turn;
   const { totals, tests } = await api("GET", "/api/admin");
@@ -575,10 +651,10 @@ async function adminPage() {
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
   const showTests = (items) => list.replaceChildren(...items.map((t) => el("li", {},
-    el("strong", {}, `Test letter for ${new Date(t.sendAt).toLocaleTimeString("en-US", { timeStyle: "short" })}`),
+    el("strong", {}, `Test letter for ${clockTime(t.sendAt)}`),
     el("p", {}, t.deliveries.length
       ? t.deliveries.map((d) => `${d.channel === "dm" ? "DM" : "Email"}: ${STATUS[d.status]}${d.reason ? ` (${d.reason})` : ""}`).join(". ")
-      : t.done ? "Not sent. Delivery was off." : "Waiting for its time."),
+      : t.done ? "Not sent. Delivery was off." : arrivesIn(t.sendAt)),
     el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
       await letters.remove(t.letter).catch((problem) => {
         if (problem.code !== "RecordNotFound") throw problem;
@@ -600,6 +676,7 @@ async function adminPage() {
       number("People with saved choices", totals.people),
       number("Letters sealed in the browser", totals.sealed_browser),
       number("Letters sealed by agents", totals.sealed_agent),
+      number("Past letters added", totals.imported),
       number("Waiting letters with a reminder", totals.waiting),
       number("DMs sent", totals.sent_dm),
       number("Emails sent", totals.sent_email),
@@ -668,13 +745,9 @@ async function render() {
     $("admin-link").hidden = !isAdmin;
     nodes = await ({
       past: pastPage,
-      ernest: () => [
-        el("h1", {}, "Meet Ernest"),
-        ernest(),
-        el("p", {}, "Ernest enjoys long walks, damp mornings, and a very organized filing system."),
-        el("p", {}, "He would like you to know that five years is actually quite a reasonable amount of time to get somewhere."),
-        el("a", { class: "button", href: "#/write" }, "Write a letter"),
-      ],
+      add: addPage,
+      about: aboutPage,
+      ernest: aboutPage, // The page's old address.
       write: writePage,
       letter: () => letterPage(value),
       reminders: remindersPage,
@@ -752,10 +825,11 @@ function setTest(state) {
 const loadTest = async () => setTest(await request("/test/state", "GET"));
 
 addEventListener("beforeunload", (event) => {
-  if (draft.text.trim()) event.preventDefault();
+  if (draft.text.trim() || pastDraft.trim()) event.preventDefault();
 });
 addEventListener("hashchange", async () => {
   await render();
+  if (location.hash === "#/about/privacy") return $("privacy")?.focus();
   main.focus();
   scrollTo(0, 0);
 });

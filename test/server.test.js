@@ -46,6 +46,27 @@ test("a browser can only add to the browser total", async (t) => {
   assert.deepEqual([totals.sealed_browser, totals.sealed_agent], [1, 0]);
 });
 
+test("imported letters have their own total", async (t) => {
+  const call = await start(t);
+  await call("POST", "/api/imported", PEOPLE[0].did);
+  const { totals } = (await call("GET", "/api/admin", ADMIN)).body;
+  assert.deepEqual([totals.imported, totals.sealed_browser, totals.waiting], [1, 0, 0]);
+});
+
+test("link previews are the same everywhere and the image is served", async (t) => {
+  const admins = new Set();
+  const reminders = {};
+  const server = await startApp({ reminders, people: PEOPLE, admins, clock: {}, test: {}, port: 0, hostUrl: "http://localhost:1" });
+  t.after(() => server.close());
+  const base = `http://localhost:${server.address().port}`;
+  const html = await (await fetch(base)).text();
+  assert.match(html, /property="og:image" content="https:\/\/talksoon\.at\/preview\.png"/);
+  const image = await fetch(`${base}/preview.png`);
+  assert.equal(image.headers.get("content-type"), "image/png");
+  const bytes = Buffer.from(await image.arrayBuffer());
+  assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [1200, 630]);
+});
+
 test("the admin list takes several DIDs and refuses anything else", () => {
   const plc = "did:plc:" + "a2".repeat(12);
   assert.deepEqual([...readAdmins(` ${plc} , did:web:example.com `)], [plc, "did:web:example.com"]);

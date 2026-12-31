@@ -27,7 +27,7 @@ main:focus-visible { outline: none; }
 h1 { font: 600 1.8rem/1.25 var(--serif); margin: 0 0 0.75rem; }
 h2 { font: 600 1.2rem var(--serif); margin: 2rem 0 0.75rem; }
 p { margin: 0 0 1rem; }
-.soft, footer { color: var(--soft); font-size: 0.92rem; }
+.soft { color: var(--soft); font-size: 0.92rem; }
 button, .button {
   display: inline-block; min-height: 2.75rem; padding: 0.55rem 1.1rem;
   border: 1px solid var(--accent); border-radius: 0.5rem;
@@ -62,7 +62,6 @@ legend { padding: 0; font-weight: 600; margin-bottom: 0.5rem; }
 }
 #notice { margin: 1.25rem 0 0; }
 #notice:not(:empty) { padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--paper); }
-footer { border-top: 1px solid var(--line); padding-top: 1rem; }
 dialog { max-width: 28rem; padding: 1.5rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--paper); color: var(--ink); }
 dialog h2 { margin-top: 0; }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
@@ -74,6 +73,8 @@ summary { cursor: pointer; font-weight: 600; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: .5rem .4rem; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
 th:first-child, td:first-child { text-align: left; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; margin-top: 1.25rem; }
+.add-past { margin-top: 2rem; text-align: center; }
 .scroll { overflow-x: auto; font-size: .92rem; }
 .scroll td:first-child { white-space: nowrap; }
 .scroll :is(th, td) { padding-inline: .2rem; }
@@ -92,7 +93,7 @@ header { align-items: center; border-bottom: 1px solid var(--line); padding-bott
 nav { flex-wrap: wrap; gap: .65rem 1.3rem; }
 nav a { color: inherit; font: bold 1rem var(--serif); text-decoration: none; }
 nav a:hover, a.envelope:hover strong { text-decoration: underline; color: var(--accent); }
-main:not(:has(.hero, .letters)), footer, #test { max-width: 42rem; margin-inline: auto; }
+main:not(:has(.hero, .letters)), #test { max-width: 42rem; margin-inline: auto; }
 #notice:empty { margin: 0; }
 h1 { font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -.035em; }
 h2, legend { font: bold 1.5rem var(--serif); }
@@ -156,3 +157,5 @@ textarea { line-height: 2rem; background-image: repeating-linear-gradient(transp
   from { opacity: 0; transform: perspective(700px) rotateX(-14deg) translateY(12px); }
   to { opacity: 1; transform: none; }
 }
+.beside { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; }
+.beside a { font-size: 0.92rem; }
