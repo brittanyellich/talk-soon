@@ -92,6 +92,19 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 Off unless the person adds an address and confirms it from a link. Opening the link only shows a button, because mail scanners open links. Removing the address deletes it.
 
+There are three emails: a letter is ready, confirm your address, and your address was changed (sent to the old one). They're designed in `src/emails.js` but not connected to sending yet.
+
+- **Pictures travel inside the email** as attachments shown in place. Loading them from our server would tell us when someone opened it, and possibly their IP address. Many mail apps also block pictures from outside. This adds about 70 KB to the letter email and 6 KB to the others.
+- **No tracking.** Each email loads nothing and links only to Talk Soon. The provider's open and click tracking must be off.
+- **No letter text**, and nothing that hints at it. The letter link holds the letter's key, which only works for someone signed in to that account. The confirmation and unsubscribe links are private to one person.
+- **The new address is never shown** in the email to the old one.
+
+Before connecting them:
+
+- The server doesn't store when a letter was written, so the email leaves the date out unless it's given one.
+- The unsubscribe link needs a page that works without signing in. Like confirming, opening it should only show a button.
+- The old address has to be read before a change replaces it.
+
 ## Sign-in for the real version (not built or tested)
 
 Permission request, with collections listed because the Space type isn't published:

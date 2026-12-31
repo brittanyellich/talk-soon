@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node src/main.js",
     "test": "node --test test/*.test.js",
+    "emails": "node src/email-preview.js",
     "reset": "node src/main.js --reset"
   }
 }
