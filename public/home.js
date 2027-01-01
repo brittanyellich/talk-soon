@@ -6,6 +6,14 @@ welcome.addEventListener("click", (event) => {
   if (event.target.closest(".close, a")) welcome.close();
 });
 
+// Set by our server if this site can't send every kind of reminder.
+const { reminders } = document.documentElement.dataset;
+if (reminders != null)
+  document.getElementById("how-we-remind").textContent = reminders
+    ? "When it’s ready, we’ll send you a reminder, if you’d like one. Reminders never include what you wrote."
+    : "We can’t send reminders yet, so come back on the day to open your letter.";
+document.getElementById("turn-off-delivery").hidden = reminders === "";
+
 const answer = document.getElementById("who-can-read");
 const showAnswer = () => {
   answer.open = true;

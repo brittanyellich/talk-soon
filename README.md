@@ -23,6 +23,8 @@ Sign in as Morgan to see the admin page, at http://localhost:4310/admin: totals,
 
 Agents are hidden and refused until they can connect online. To try the agent tools, run `npm start -- --preview-agents`. Write one letter in the browser, then open **Settings**, connect an agent, and run the command it shows. It works on made-up letters only. The page people can share is at http://localhost:4310/agents.
 
+The first version online won't be able to send reminders. To see the app that way, run `npm start -- --cannot-send`.
+
 `npm test` runs the tests. Before the first time, run `npm ci --ignore-scripts`. `npm run reset` clears the made-up data; stop the app first.
 
 ## How it fits together
@@ -32,6 +34,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
+- `src/page.js`: marks the app's page when a site can't send every kind of reminder
 - `src/cloudflare-login.js`: online, checks that a request came through Cloudflare's login. Not used on this computer
 - `src/agent-tools.js` and `src/mcp.js`: the four agent tools
 - `src/agent-guide.js`: everything agents are told, in one place
