@@ -43,7 +43,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 ## How it fits together
 
 - `src/shared/names.js`: the record name prefix, in one place
-- `src/shared/lexicons.js`: draft record types
+- `src/shared/lexicons.js`: the record types
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
 - `src/ledger.js`: a second database that remembers what was turned off, deleted or sent, so restoring the main one can't undo it. Nothing is sent unless it agrees
