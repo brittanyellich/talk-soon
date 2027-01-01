@@ -78,6 +78,8 @@ function newPerson() {
     agentPage: false,
     draft: newDraft(),
     pastDraft: "",
+    // Addresses whose confirmation link may not have been sent. See saveChoices.
+    unsent: new Set(),
     // The letter to show right away, because they just chose to open it. A link
     // from a reminder doesn't set this, so it asks first.
     // `early` is true only if they said yes to opening it before its day.
@@ -107,7 +109,7 @@ function changePerson(note = "") {
   current = newPerson();
   current.nextNote = note;
   if (last?.did && last.did === current.did)
-    Object.assign(current, { draft: last.draft, pastDraft: last.pastDraft });
+    Object.assign(current, { draft: last.draft, pastDraft: last.pastDraft, unsent: last.unsent });
   if ($("dialog").open) $("dialog").close("");
   main.replaceChildren();
   say("");
@@ -588,7 +590,7 @@ function datePicker({ choice, custom, onchange }) {
   };
 }
 
-function reminderChoices({ api }, settings) {
+function reminderChoices({ api, unsent }, settings) {
   if (!canRemind)
     return {
       node: el("p", { class: "soft" }, "We can't send reminders yet, so come back on the day to open your letter."),
@@ -616,8 +618,7 @@ function reminderChoices({ api }, settings) {
   const allPaused = can.email && !!settings.paused?.email;
   // What's shown comes from the server's last answer.
   let now = settings;
-  let unsent = null; // An address whose link may not have been sent. Saving again sends one.
-  const showHint = () => (hint.textContent = now.emailConfirmed ? "Confirmed" : "We'll send a link to confirm it. No reminders go there until you do.");
+  const showHint = () => (hint.textContent = now.emailConfirmed && address.value.trim() === now.email ? "Confirmed" : "We'll send a link to confirm it. No reminders go there until you do.");
   const fill = () => {
     dm.checked = can.dm && (now.chosen ? now.dm : !!now.suggestDm && !settings.paused?.dm);
     email.checked = can.email && !!now.email;
@@ -627,6 +628,7 @@ function reminderChoices({ api }, settings) {
   };
   dm.addEventListener("change", update);
   email.addEventListener("change", update);
+  address.addEventListener("input", showHint);
   fill();
   return {
     node: el("fieldset", { class: "ways" }, el("legend", {}, "How should we tell you?"),
@@ -639,9 +641,8 @@ function reminderChoices({ api }, settings) {
     async save({ resend = false, instead } = {}) {
       const on = { dm: dm.checked, email: email.checked };
       const to = address.value.trim();
-      const saved = await saveChoices({ api, can, now, resend: resend || (!!unsent && to === unsent), instead, want: { dm: on.dm, email: on.email && to } });
+      const saved = await saveChoices({ api, can, now, resend, unsent, instead, want: { dm: on.dm, email: on.email && to } });
       now = saved.settings;
-      unsent = saved.unsent;
       showHint();
       // Their ticks stay as they are, so they can try again.
       if (saved.problem) throw new Error(saved.problem);
