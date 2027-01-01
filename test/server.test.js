@@ -61,7 +61,7 @@ test("imported letters have their own total", async (t) => {
 
 test("link previews are the same everywhere and the image is served", async (t) => {
   const admins = new Set();
-  const reminders = {};
+  const reminders = { canSend: { dm: true, email: true } };
   const server = await startApp({ reminders, signIn: createPretendSignIn(PEOPLE), admins, clock: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
   const base = `http://localhost:${server.address().port}`;

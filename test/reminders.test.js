@@ -948,3 +948,17 @@ test("a pretend reminder left over when sending is added goes nowhere", async (t
   assert.equal(s.all.outbox().length, 0);
   assert.equal(s.reminders.nextDue(), null);
 });
+
+test("a site with any real way to send has no pretend one", async (t) => {
+  for (const keep of [["dm"], ["email"], ["dm", "email"]]) {
+    const s = await setupMissing(t, { keep });
+    assert.equal(s.reminders.pretends, false);
+    assert.throws(() => s.reminders.addTest(robin, "3kabcdefghij3", "UTC"), { status: 409 });
+  }
+  const s = await setupMissing(t, { keep: ["dm"], before: everythingOn });
+  s.reminders.addTest(robin, "3kabcdefghij3", "UTC");
+  s.time.now += TEST_DELAY;
+  await s.reminders.tick();
+  assert.deepEqual(s.reminders.tests(robin)[0].deliveries.map((d) => d.channel), ["dm"]);
+  assert.deepEqual(s.all.outbox().map((m) => m.channel), ["dm"]);
+});
