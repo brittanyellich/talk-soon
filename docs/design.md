@@ -62,7 +62,7 @@ It stores:
 |---|---|
 | people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. When the address was given. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
-| deliveries | DID, letter key, channel, status, tries, when it failed (for a day). For a DM also: how often it was refused in a way that may be about our own account, when that last happened (for a day), and whether it can still come back |
+| deliveries | DID, letter key, channel, status, tries, when it failed (for a day). For a DM also: how often it was refused in a way that may be about our own account, the order of its last try and last such refusal among everyone's, and whether it can still come back |
 | dm_account | Talk Soon's own Bluesky sign-in, encrypted |
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
@@ -168,7 +168,7 @@ DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, a
 
 **Three people refused in a row:** if three different people get a 403 and no DM goes out in between, it's probably about our own account. All DMs wait for an hour, and Admin says why. One person's refusals count once, and checking someone's chat settings never counts.
 
-- **Tries:** those reminders get back the tries that those refusals used. One that had just used its last can come back for up to a day. It doesn't if the letter was read, deleted or moved, its reminder, DMs or delivery were turned off, even if they're on again, or its email went out or may have. A message with no clear answer never comes back. To do this we keep nothing about the letter's date, only when the DM failed and when it was last refused, for a day.
+- **Tries:** those reminders get back the tries that those refusals used. One that had just used its last can come back for up to a day. It doesn't if the letter was read, deleted or moved, its reminder, DMs or delivery were turned off, even if they're on again, or its email went out or may have. A message with no clear answer never comes back. To do this we keep nothing about the letter's date, only when the DM failed, for a day, and the order in which DMs were tried.
 - **Order:** the reminder that could have gone first always goes first. So those go after what was already due, and before what comes due later. Neither can keep the other waiting for good.
 - **If someone else's DM goes out** after the wait, the refusals were about those people. From then on those reminders use up tries as usual, and can't make everyone wait again. If we only find out later that it went out, anyone refused since then still counts. That ends with the reminder, or once a DM to that person goes out. Their later letters count again.
 - **If nothing goes out,** this repeats every hour, with at most three tries each time, and no reminder is lost. That's on purpose, even if it's really about those three people: we can't tell until someone else's DM goes out. The exception is one we'd already decided was about the person: if our account is blocked after that, it can use up its tries and fail.

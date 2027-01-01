@@ -425,20 +425,16 @@ export function createReminders({
   //
   // What was due before then goes first. Once anyone's DM goes out, it wasn't
   // about our account, so these reminders can't make everyone wait again.
-  let refusedBefore = 0;
-  const refusedAs = new Map(); // Only for their order, so a restart can lose it.
   const refusedDm = (row) =>
     together(() => {
-      refusedAs.set(keyOf(row), ++refusedBefore);
-      q(`UPDATE deliveries SET refused = refused + 1, refused_at = ?
-         WHERE did = ? AND letter = ? AND channel = 'dm' AND attempt IS ? AND excused < 2`).run(now(), row.did, row.letter, row.attempt);
-      const all = q("SELECT * FROM deliveries WHERE channel = 'dm' AND refused > 0").all();
+      q(`UPDATE deliveries SET refused = refused + 1, refused_turn = turn
+         WHERE did = ? AND letter = ? AND channel = 'dm' AND attempt IS ? AND excused < 2`).run(row.did, row.letter, row.attempt);
+      const all = q("SELECT * FROM deliveries WHERE channel = 'dm' AND refused > 0 ORDER BY refused_turn").all();
       if (new Set(all.map(({ did }) => did)).size < SEVERAL) return null;
       hold("dm", { refused: true, wait: SEVERAL_WAIT, code: "SeveralRefused" });
       const { until } = q("SELECT until FROM waits WHERE channel = 'dm'").get();
       // In the order they were refused, so the same people aren't always first.
       // None of them goes before the wait is over.
-      all.sort((a, b) => (refusedAs.get(keyOf(a)) ?? 0) - (refusedAs.get(keyOf(b)) ?? 0));
       for (const [i, one] of all.entries()) {
         const turn = until - (all.length - 1 - i);
         let { status, outcome, next_try, retry_at, due } = one;
@@ -452,15 +448,14 @@ export function createReminders({
              status = ?, outcome = ?, next_try = ?, retry_at = ?, due = ?
            WHERE did = ? AND letter = ? AND channel = 'dm'`).run(status, outcome, next_try, retry_at, due, one.did, one.letter);
       }
-      refusedAs.clear();
       return until;
     });
   // This person can be reached, so their other refusals weren't about them.
-  // `at` is when it went out, if we only found that out later. Anyone refused
-  // since then still counts, because our account may have been blocked after it.
-  const dmWentOut = ({ did }, at = now()) =>
+  // We may only find out later that it went out. Anyone refused since then still
+  // counts, because our account may have been blocked after it.
+  const dmWentOut = ({ did, turn }) =>
     q(`UPDATE deliveries SET refused = 0, excused = CASE WHEN did = ? THEN 0 WHEN excused = 1 THEN 2 ELSE excused END
-       WHERE channel = 'dm' AND (refused > 0 OR excused > 0) AND refused_at <= ?`).run(did, at);
+       WHERE channel = 'dm' AND (refused > 0 OR excused > 0) AND refused_turn < ?`).run(did, turn);
   const isWaiting = (channel) => !!q("SELECT 1 FROM waits WHERE channel = ? AND until > ?").get(channel, now());
   const paused = () => JSON.stringify([...CHANNELS, "pretend"].filter((channel) => !switches.mark(channel)));
   const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
@@ -478,8 +473,7 @@ export function createReminders({
       } catch {}
       const wait = CHECK_AGAIN[row.checks];
       if (found === true) {
-        // `next_try` was when it was tried, and each check moved it on.
-        if (row.channel === "dm") dmWentOut(row, row.next_try - CHECK_AGAIN.slice(0, row.checks).reduce((a, b) => a + b, 0));
+        if (row.channel === "dm") dmWentOut(row);
         await report(row, "sent");
       } else if (wait === undefined) await report(row, "unsure", "NoAnswer");
       else
@@ -510,7 +504,6 @@ export function createReminders({
       limits.tidy();
       q("UPDATE deliveries SET due = NULL WHERE status = 'off' AND due IS NOT NULL").run();
       q("UPDATE deliveries SET next_try = 0 WHERE status = 'failed' AND next_try BETWEEN 1 AND ?").run(now() - COME_BACK);
-      q("UPDATE deliveries SET refused_at = 0 WHERE refused_at BETWEEN 1 AND ?").run(now() - COME_BACK);
       for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -555,7 +548,7 @@ export function createReminders({
       }
       tried++;
       const row = q(`UPDATE deliveries SET status = 'sending', tries = tries + 1,
-          attempt = ?, checks = 0, next_try = ?
+          attempt = ?, checks = 0, next_try = ?, turn = 1 + (SELECT max(turn) FROM deliveries)
         WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending' RETURNING *`)
         .get(randomBytes(16).toString("hex"), now(), waiting.did, waiting.letter, waiting.channel);
       if (!row) continue;

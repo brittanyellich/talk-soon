@@ -586,9 +586,7 @@ test("but not for anyone refused since it went out", async () => {
     await s.add("c", { day: laterDay(1) });
     await s.add("d", { day: laterDay(1) });
     for (const name of "ef") await s.add(name, { day: laterDay(2) });
-    // Dana's comes due a minute after Casey's.
-    const sent = NINE + 24 * HOUR;
-    s.db.run("UPDATE reminders SET send_at = ? WHERE did = ?", sent + MINUTE, person("d"));
+    const sent = NINE + 24 * HOUR; // Casey's, and then Dana is refused.
     s.refuse = { everyone: refusal(), c: lost };
     await s.through(sent + (found - 1) * MINUTE);
     assert.deepEqual([s.row("c").status, refusedCount(s, "a")], ["sending", 5]);
@@ -599,13 +597,30 @@ test("but not for anyone refused since it went out", async () => {
     assert.deepEqual([s.row("c").status, refusedCount(s, "a"), refusedCount(s, "d")], ["sent", 0, before]);
     await s.through(NINE + 48 * HOUR);
     assert.equal(s.reminders.waits().length, 1, "Dana and the next two make three");
-    assert.ok(s.db.get("SELECT refused_at FROM deliveries WHERE did = ?", person("d")).refused_at > sent);
-    // Only kept for a day.
-    s.refuse = {};
-    await s.through(NINE + 96 * HOUR);
-    await s.reminders.tick();
-    assert.equal(s.db.get("SELECT max(refused_at) AS at FROM deliveries").at, 0);
   }
+});
+
+test("the order counts, even if it all happened at the same moment", async () => {
+  // Alex is refused before Casey's goes out, and Dana after.
+  const s = setup();
+  for (const name of "acd") await s.add(name);
+  s.refuse = { everyone: refusal(), c: lost };
+  s.find = ["c"];
+  await s.at(NINE);
+  assert.deepEqual(s.asked, [..."acd"]);
+  assert.deepEqual([s.row("c").status, refusedCount(s, "a"), refusedCount(s, "d")], ["sent", 0, 1]);
+
+  // With nobody refused before it, the two after it get all their tries back.
+  const other = setup();
+  for (const name of "cde") await other.add(name);
+  await other.add("f", { day: laterDay(1) });
+  other.refuse = { everyone: refusal(), c: lost };
+  other.find = ["c"];
+  await other.at(NINE);
+  assert.deepEqual([other.asked.join(""), other.row("c").status, refusedCount(other, "d"), refusedCount(other, "e")], ["cde", "sent", 1, 1]);
+  await other.through(NINE + 24 * HOUR);
+  assert.equal(other.reminders.waits().length, 1);
+  for (const name of "def") assert.equal(other.row(name).tries, 0, name);
 });
 
 test("a pause during the wait wins, and the end of the wait turns nothing on", async () => {
