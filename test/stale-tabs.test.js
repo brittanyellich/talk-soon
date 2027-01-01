@@ -43,9 +43,9 @@ async function start(t) {
     limits: { request: async () => {}, account: async (_, method, path) => s.counter?.(method, path) } });
   t.after(() => { server.close(); s.reminders.close(); });
   // The same as the app's own: an error has the answer's code and number.
-  s.api = async (method, path, input) => {
+  s.api = async (method, path, input, did = robin) => {
     const res = await fetch(`http://localhost:${server.address().port}${path}`, {
-      method, headers: { authorization: `Pretend ${robin}`, "content-type": "application/json" }, body: input && JSON.stringify(input) });
+      method, headers: { authorization: `Pretend ${did}`, "content-type": "application/json" }, body: input && JSON.stringify(input) });
     const value = await res.json();
     if (!res.ok) throw Object.assign(new Error(value.message), { code: value.error, version: value.version, status: res.status });
     return value;
@@ -477,6 +477,51 @@ test("what someone chooses after an address is refused like that stays", async (
     await s.restart().settleChanges();
     assert.equal((await s.api("GET", "/api/settings")).dm, true, when);
     assert.deepEqual(s.db.all("SELECT kind FROM choices WHERE did = ? AND kind = 'dm'", robin).length, 1, when);
+  }
+});
+
+test("what someone chooses while the daily job is busy with someone else stays", async (t) => {
+  for (const [path, input, kept] of [
+    ["/api/dm", { on: true }, { dm: true }],
+    ["/api/email", { email: "fresh@example.com" }, { email: "fresh@example.com" }],
+  ]) {
+    const s = await start(t);
+    s.senders.dm.canSend = async () => true;
+    const people = [PEOPLE[0].did, PEOPLE[2].did];
+    const as = (did) => (method, path, input) => s.api(method, path, input, did);
+    for (const did of people) await as(did)("PUT", "/api/delivery", { on: true });
+    s.loses = "record";
+    for (const did of people) await assert.rejects(as(did)("DELETE", "/api/me"), { status: 503 });
+    s.loses = undefined;
+    const held = [];
+    for (const did of people) {
+      const one = hold(s, (change) => change.kind === "address");
+      const asking = as(did)("PUT", "/api/email", { email: "old@example.com" });
+      asking.catch(() => {});
+      await one.started;
+      held.push({ ...one, asking });
+    }
+    s.hold = undefined;
+    await s.reminders.settleChanges();
+    for (const { go, asking } of held) go(), await assert.rejects(asking, { status: 409 });
+    const left = () => s.db.all("SELECT did FROM choices WHERE kind = 'address' AND value = 'changed'").map(({ did }) => did).sort();
+    assert.deepEqual(left(), [...people].sort());
+    // Whoever the job takes first, the other one chooses something meanwhile.
+    const saving = hold(s, ({ kind }) => kind === "account");
+    let busyWith;
+    const { hold: waits } = s;
+    s.hold = (change) => (change.kind === "account" && (busyWith ??= change.did), waits(change));
+    const settling = s.reminders.settleChanges();
+    await saving.started;
+    const other = people.find((did) => did !== busyWith);
+    await as(other)("PUT", path, input);
+    saving.go();
+    await settling;
+    s.now += HOUR;
+    await s.restart().settleChanges();
+    const settings = await as(other)("GET", "/api/settings");
+    for (const [name, value] of Object.entries(kept)) assert.equal(settings[name], value, `${path}: ${name}`);
+    assert.deepEqual(s.db.all("SELECT * FROM choices WHERE did = ?", busyWith), [], path);
   }
 });
 

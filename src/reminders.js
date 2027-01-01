@@ -1289,12 +1289,19 @@ export function createReminders({
       const { count } = q("SELECT count FROM office").get();
       await choices.repair({ things, missing, settle: settleChange });
       // An address we refused because the account was deleted. Only its version is
-      // left, and nothing else about them, so the deletion is made to cover it. Not
-      // while they're asking for something: the next run does it.
-      for (const { did } of q(`SELECT did FROM choices WHERE kind = 'address' AND value = 'changed' EXCEPT SELECT did FROM people
-          EXCEPT SELECT did FROM reminders EXCEPT SELECT did FROM agents`).all())
-        if (![...waiting].some((request) => request.did === did))
-          await change({ did, kind: "account", value: "deleted", version: await choices.version() }, (version) => deleteOlder(did, version));
+      // left, and nothing else about them, so the deletion is made to cover it.
+      const left = `SELECT did, restore, count FROM choices WHERE kind = 'address' AND value = 'changed' AND did NOT IN
+        (SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM agents)`;
+      for (const old of q(left).all()) {
+        const { did } = old;
+        const version = await choices.version();
+        // They may have chosen something while we waited, here or for the one before.
+        // Anything they ask for after this is newer than the version we have. If
+        // they're asking for something right now, the next run does it.
+        const same = q(`${left} AND did = ? AND restore = ? AND count = ?`).get(did, old.restore, old.count);
+        if (!same || [...waiting].some((request) => request.did === did)) continue;
+        await change({ did, kind: "account", value: "deleted", version }, (version) => deleteOlder(did, version));
+      }
       q("UPDATE reminders SET moving = NULL WHERE moving <= ?").run(count);
     },
     clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),
