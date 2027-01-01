@@ -674,6 +674,49 @@ test("a place is only kept until the move is settled", async () => {
   assert.deepEqual([kept(), s.reminders.room(robin)], [0, 499]);
 });
 
+test("settling one move doesn't take away the place kept for a newer one", async () => {
+  const marks = (s) => s.db.get("SELECT count(moving) AS n FROM reminders").n;
+  // The ledger saves the change, but we don't hear about it.
+  const lose = (s, real) => {
+    s.ledger.record = async (input) => {
+      s.ledger.record = real;
+      await real(input);
+      throw new Error("Lost");
+    };
+  };
+
+  // It starts while the daily job is finishing.
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 1);
+  const { record, tidy } = s.ledger;
+  s.ledger.tidy = async (input) => {
+    s.ledger.tidy = tidy;
+    lose(s, record);
+    await assert.rejects(s.reminders.set(robin, key(0), august), { status: 503 });
+    return tidy(input);
+  };
+  await s.reminders.settleChanges();
+  assert.equal(marks(s), 1);
+  await s.reminders.settleChanges();
+  assert.deepEqual([marks(s), first(s).opensOn], [0, august.opensOn]);
+
+  // It starts while an older move of the same letter is waiting for the ledger.
+  const t = setup();
+  await t.reminders.setDm(robin, true);
+  await t.add(robin, 0, 1);
+  const real = t.ledger.record;
+  t.ledger.record = async (input) => {
+    lose(t, real);
+    await assert.rejects(t.reminders.set(robin, key(0), august), { status: 503 });
+    return real(input);
+  };
+  await t.reminders.set(robin, key(0), { ...when, opensOn: "2027-07-15" });
+  assert.equal(marks(t), 1);
+  await t.reminders.settleChanges();
+  assert.deepEqual([marks(t), first(t).opensOn], [0, august.opensOn]);
+});
+
 test("a letter that lost its place doesn't wait again, even from the daily job", async () => {
   const s = await moving({ fails: true, lost: true });
   await assert.rejects(s.reminders.set(robin, key(0), august), { status: 503 });
