@@ -310,12 +310,12 @@ test("a letter whose date can't be read loses its waiting reminder, and gets it 
   await s.reminders.setDm(robin, true);
   await s.reminders.set(robin, KEY, when);
   // Someone else's, or a date that changed since the app looked: left alone.
-  s.reminders.removeWaiting(sam, KEY, when);
-  s.reminders.removeWaiting(robin, KEY, { ...when, opensOn: "2027-06-29" });
+  await s.reminders.removeWaiting(sam, KEY, when);
+  await s.reminders.removeWaiting(robin, KEY, { ...when, opensOn: "2027-06-29" });
   assert.equal(s.reminders.list(robin).length, 1);
-  assert.throws(() => s.reminders.removeWaiting(robin, KEY, { opensOn: null, timeZone: null }), /isn't valid/);
-  s.reminders.removeWaiting(robin, KEY, when);
-  s.reminders.removeWaiting(robin, KEY, when);
+  await assert.rejects(s.reminders.removeWaiting(robin, KEY, { opensOn: null, timeZone: null }), /isn't valid/);
+  await s.reminders.removeWaiting(robin, KEY, when);
+  await s.reminders.removeWaiting(robin, KEY, when);
   assert.deepEqual(s.reminders.list(robin), []);
   s.time.now = NINE;
   await s.reminders.tick();
@@ -337,13 +337,13 @@ test("a reminder that was turned off, sent, due or a test stays when its letter'
   await s.reminders.set(robin, sent, when);
   await s.reminders.addTest(robin, test, when.timeZone);
   const waiting = s.reminders.list(robin).find((r) => r.letter === test);
-  s.reminders.removeWaiting(robin, test, waiting);
+  await s.reminders.removeWaiting(robin, test, waiting);
   assert.ok(s.reminders.tests(robin).length);
   s.time.now = NINE;
   await s.reminders.tick();
   const before = s.reminders.list(robin);
   // The app looked just before it was sent.
-  for (const key of [off, sent, test]) s.reminders.removeWaiting(robin, key, when);
+  for (const key of [off, sent, test]) await s.reminders.removeWaiting(robin, key, when);
   assert.deepEqual(s.reminders.list(robin), before);
   const nudges = s.nudges().length;
   assert.equal(nudges, 2);

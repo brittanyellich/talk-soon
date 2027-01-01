@@ -14,7 +14,9 @@ import { isDate, isTimeZone } from "./shared/dates.js";
 const DAY = 24 * 60 * 60_000;
 export const KEEP_FOR = 31 * DAY;
 const KEY_AFTER_LAST = 30 * DAY;
-const KEY_AT_LEAST = 61 * DAY;
+// Longer than the office keeps its note that an account was deleted, which needs
+// the old key to be found: see FORGET_DELETED in choices.js.
+const KEY_AT_LEAST = 63 * DAY;
 export const SWITCHES = ["sending", "dms", "agents"];
 // What FORCE_OFF holds off. It can only turn things off. A value we don't know
 // turns off all of them.

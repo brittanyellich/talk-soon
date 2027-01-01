@@ -91,6 +91,7 @@ export const answering = (handler, headers) => async (request, hosts) => {
       {
         error: error.code ?? "Error",
         message: error.status ? error.message : "Something went wrong.",
+        ...(error.code === "LetterChanged" && { version: error.version }),
       },
       { ...headers, ...(error.retryAfter && { "retry-after": String(error.retryAfter) }) },
     );
@@ -177,16 +178,16 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       reminders: reminders.list(did),
       room: reminders.room(did),
     }),
-    "PUT /api/reminder": async (did, { letter, opensOn, timeZone }) => {
-      await reminders.set(did, letter, { opensOn, timeZone });
+    "PUT /api/reminder": async (did, { letter, opensOn, timeZone, version = null }) => {
+      await reminders.set(did, letter, { opensOn, timeZone }, version);
       return {};
     },
-    "PUT /api/reminder/on": async (did, { letter, on, opensOn, timeZone }) => {
-      await reminders.turn(did, letter, { on, opensOn, timeZone });
+    "PUT /api/reminder/on": async (did, { letter, on, opensOn, timeZone, version = null }) => {
+      await reminders.turn(did, letter, { on, opensOn, timeZone }, version);
       return {};
     },
-    "DELETE /api/reminder/waiting": (did, { letter, opensOn, timeZone }) => {
-      reminders.removeWaiting(did, letter, { opensOn, timeZone });
+    "DELETE /api/reminder/waiting": async (did, { letter, opensOn, timeZone }) => {
+      await reminders.removeWaiting(did, letter, { opensOn, timeZone });
       return {};
     },
     "DELETE /api/reminder": async (did, { letter }) => {

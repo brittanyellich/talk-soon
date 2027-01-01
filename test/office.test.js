@@ -72,6 +72,9 @@ function setup(t) {
 }
 const TRY_LATER = { status: 503, code: "TryLater" };
 
+// Without the note that an account was deleted, which has only a hash.
+const CHOICES = "choices WHERE NOT (kind = 'reread' AND item = '')";
+
 test("when all goes well, both agree and nothing is left to confirm", async (t) => {
   const s = setup(t);
   await s.ready();
@@ -89,7 +92,7 @@ test("when all goes well, both agree and nothing is left to confirm", async (t) 
   await s.reminders.forget(robin);
   assert.equal(s.ledger.report().unconfirmed, 0);
   assert.deepEqual(s.office("SELECT * FROM to_confirm"), []);
-  for (const table of ["people", "choices", "reminders", "deliveries"]) assert.deepEqual(s.office(`SELECT * FROM ${table}`), [], table);
+  for (const table of ["people", CHOICES, "reminders", "deliveries"]) assert.deepEqual(s.office(`SELECT * FROM ${table}`), [], table);
 });
 
 test("half a change: the person is told, nothing is sent, and the daily job settles it", async (t) => {
@@ -493,7 +496,7 @@ test("an older change that hears back late can't undo a newer one", async (t) =>
   assert.equal(s.reminders.settings(robin).delivery, true);
   await late(() => s.reminders.forget(robin));
   assert.equal(s.reminders.settings(robin).chosen, false);
-  assert.deepEqual(s.office("SELECT * FROM choices"), []);
+  assert.deepEqual(s.office(`SELECT * FROM ${CHOICES}`), []);
 });
 
 test("the daily job leaves alone what already agrees, and what was deleted or turned off since", async (t) => {
@@ -1005,7 +1008,7 @@ test("deleted between the two halves of turning a reminder on: nothing is left",
         const empty = (again) => {
           assert.deepEqual(s.reminders.list(robin), [], where + again);
           if (what === "account")
-            for (const table of ["choices", "reminders", "people"]) assert.deepEqual(s.office(`SELECT * FROM ${table}`), [], where + again);
+            for (const table of [CHOICES, "reminders", "people"]) assert.deepEqual(s.office(`SELECT * FROM ${table}`), [], where + again);
         };
         empty("");
         s.now += 100 * DAY;

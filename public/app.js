@@ -1,6 +1,6 @@
 import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
 import { PRESETS, addDays, addMonths, localDate, nudgeAt } from "/shared/dates.js";
-import { byOpeningDay, canShow, createLetters, isImported, isOpened, pastLetters, isReady as isReadyAt } from "/shared/letters.js";
+import { askForReminder, byOpeningDay, canShow, createLetters, isImported, isOpened, pastLetters, isReady as isReadyAt } from "/shared/letters.js";
 import { createSession } from "/session.js";
 
 const $ = (id) => document.getElementById(id);
@@ -245,7 +245,7 @@ const envelope = (letter, tag = "a") => {
 // in another app or a failed request. A letter that isn't here keeps its
 // reminder: it may have been left behind by a host move. One whose date we can't
 // read doesn't, because the date we'd use may be wrong.
-async function matchReminders({ api }, list) {
+async function matchReminders({ api, letters }, list) {
   const { reminders, reachable, room } = await api("GET", "/api/reminders");
   let left = room;
   const byKey = new Map(reminders.map((r) => [r.letter, r]));
@@ -263,12 +263,12 @@ async function matchReminders({ api }, list) {
     if (r?.opensOn === letter.opensOn && r.timeZone === letter.timeZone) continue;
     if (!r && left-- <= 0) continue;
     try {
-      await api("PUT", "/api/reminder", {
-        letter: letter.key,
-        opensOn: letter.opensOn,
-        timeZone: letter.timeZone,
+      await askForReminder(letter, {
+        ask: (when) => api("PUT", "/api/reminder", { letter: letter.key, ...when }),
+        read: () => letters.envelope(letter.key),
       });
     } catch (error) {
+      if (error.code === "LetterChanged") continue; // Just now. The next visit fixes it.
       if (error.code !== "TooManyReminders") throw error;
       left = 0; // Another tab took the last one.
     }
@@ -689,10 +689,9 @@ async function writePage(person, choice) {
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
       if (!canRemind) note += " We can't send reminders yet, so come back then to open it.";
       try {
-        await api("PUT", "/api/reminder", {
-          letter: letter.key,
-          opensOn: letter.opensOn,
-          timeZone: letter.timeZone,
+        await askForReminder(letter, {
+          ask: (when) => api("PUT", "/api/reminder", { letter: letter.key, ...when }),
+          read: () => letters.envelope(letter.key),
         });
       } catch (error) {
         if (error.code === "TooManyReminders") note += ` ${error.message} We'll add one for this letter on a later visit, once there's room.`;
@@ -740,8 +739,13 @@ async function letterPage(person, key, chosen) {
       onchange: async () => {
         error.textContent = "";
         try {
-          await api("PUT", "/api/reminder/on", {
-            letter: key, on: box.checked, opensOn: letter.opensOn, timeZone: letter.timeZone });
+          const newest = await askForReminder(letter, {
+            ask: (when) => api("PUT", "/api/reminder/on", { letter: key, on: box.checked, ...when }),
+            read: () => letters.envelope(key),
+          });
+          if (!newest) throw new Error("This letter isn't in your account any more, or its date can't be read.");
+          // It was moved somewhere else, so this page shows the wrong day.
+          if (newest.opensOn !== letter.opensOn || newest.timeZone !== letter.timeZone) await render();
         } catch (problem) {
           box.checked = !box.checked;
           error.textContent = problem.message;
@@ -801,7 +805,10 @@ async function letterPage(person, key, chosen) {
         const next = await letters.changeDate(key, { opensOn: date.value(), timeZone: zone, now: now() });
         let note = `Date changed. It opens ${showDate(next.opensOn)}.`;
         try {
-          await api("PUT", "/api/reminder", { letter: key, opensOn: next.opensOn, timeZone: next.timeZone });
+          await askForReminder(next, {
+            ask: (when) => api("PUT", "/api/reminder", { letter: key, ...when }),
+            read: () => letters.envelope(key),
+          });
         } catch {
           if (canRemind) note += " We couldn't update the reminder yet. We'll try again next time you visit.";
         }

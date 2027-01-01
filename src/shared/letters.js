@@ -87,6 +87,33 @@ export const pastLetters = (list) =>
 
 export class LetterError extends Error {}
 
+// Asks our server for a letter's reminder. It can't see the letter, so if it
+// knows of another change it refuses, and gives that change's number. Then we
+// read the letter again, and only ask with that number if it's still there. The
+// number comes first, so a change after we've read it is refused too.
+//
+// `ask` makes the request and `read` reads the letter. Gives the letter as it was
+// saved there, or null if it's gone or has no date we can read.
+export async function askForReminder(letter, { ask, read }) {
+  const say = ({ opensOn, timeZone }, version) => ask({ opensOn, timeZone, ...(version && { version }) });
+  try {
+    await say(letter);
+    return letter;
+  } catch (error) {
+    if (error.code !== "LetterChanged") throw error;
+    let newest;
+    try {
+      newest = await read();
+    } catch (problem) {
+      if (problem.code === "RecordNotFound") return null;
+      throw problem;
+    }
+    if (!newest.opensOn) return null;
+    await say(newest, error.version);
+    return newest;
+  }
+}
+
 // Everything the app does with a person's letters. `call(method, name, input)`
 // makes one request to their account host, signed in as them.
 export function createLetters({ did, call, mayCreateSpace = true }) {
