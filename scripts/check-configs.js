@@ -27,7 +27,6 @@ const SETTINGS = {
   compatibility_flags: ["global_fetch_strictly_public"],
   workers_dev: false,
   preview_urls: false,
-  assets: { directory: "dist/public", binding: "ASSETS", run_worker_first: true, html_handling: "none" },
   durable_objects: {
     bindings: [
       { name: "OFFICE", class_name: "Office" },

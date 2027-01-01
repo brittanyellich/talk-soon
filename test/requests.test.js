@@ -77,7 +77,6 @@ test("looking someone up never follows a redirect, for every kind of request we 
 const FINE = {
   "office.js": ['    db, did, origin, clientKey, sessionKey: need(env, "DM_SESSION_KEY"), identity, now, fetch,'],
   "worker.js": [
-    "          const res = await env.ASSETS.fetch(`https://assets.invalid/${file}`);",
     "  fetch(request) {",
     "  fetch(request, env) {",
     "      app: createSiteHealth({ host, health: () => officeOf(env).health(), office: (request) => officeOf(env).fetch(request) }),",

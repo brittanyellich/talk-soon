@@ -50,7 +50,6 @@ test("any other difference fails", () => {
     [(c) => { c.workers_dev = true; }, /"workers_dev"/],
     [(c) => { delete c.preview_urls; }, /"preview_urls"/],
     [(c) => { c.compatibility_flags.pop(); }, /"compatibility_flags"/],
-    [(c) => { c.assets.run_worker_first = false; }, /"assets"/],
     [(c) => { c.durable_objects.code_update_strategy.mode = "gradual"; }, /"durable_objects"/],
     [(c) => { delete c.exports.Ledger; }, /"exports"/],
     [(c) => { delete c.triggers; }, /"triggers"/],
@@ -74,7 +73,7 @@ test("any other difference fails", () => {
 test("settings that aren't on the list fail", () => {
   for (const [key, value] of [
     ["routes", ["talksoon.at/*"]], ["route", "talksoon.at/*"], ["env", { other: {} }],
-    ["build", { command: "true" }], ["account_id", "abc"], ["keep_vars", true],
+    ["build", { command: "true" }], ["account_id", "abc"], ["keep_vars", true], ["assets", { directory: "public" }],
   ])
     refuses((c) => { c[key] = value; }, new RegExp(`"${key}" isn't an allowed setting`));
   for (const key of ["EXTRA", "SITE", "OPEN_TO_EVERYONE", "LOGIN_TEAM", "ADMIN_LOGIN"])
@@ -139,7 +138,7 @@ test("the command fails closed", () => {
   assert.equal(run("--deploy"), 2);
   assert.equal(run("--deploy=live"), 2);
   assert.equal(run("live"), 2);
-  assert.equal(run("--deploy", "live"), 1); // The IDs aren't filled in.
+  assert.equal(run("--deploy", "live"), 0);
   assert.equal(run("--deploy", "other"), 1);
   assert.equal(run("--deploy", "toString"), 1);
 });

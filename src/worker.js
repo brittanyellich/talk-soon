@@ -1,6 +1,7 @@
 // What's only on Cloudflare: two Durable Objects, each with its own database,
 // and the Worker in front of them. The rest is in office.js and ledger.js.
 import { DurableObject } from "cloudflare:workers";
+import files from "site:files";
 import { cloudflareDatabase } from "./cloudflare-database.js";
 import { createFront } from "./front.js";
 import { createIdentity } from "./identity.js";
@@ -28,9 +29,8 @@ export class Office extends DurableObject {
         alarms: { get: () => ctx.storage.getAlarm(), set: (at) => ctx.storage.setAlarm(at) },
         limits: createLimits({ counters: env }),
         read: async (file) => {
-          const res = await env.ASSETS.fetch(`https://assets.invalid/${file}`);
-          if (res.status !== 200) throw new Error("Missing file");
-          return res.arrayBuffer();
+          if (!Object.hasOwn(files, file)) throw new Error("Missing file");
+          return Uint8Array.fromBase64(files[file]);
         },
       });
     });

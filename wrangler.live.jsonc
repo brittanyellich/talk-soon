@@ -8,7 +8,6 @@
   "workers_dev": false,
   "preview_urls": false,
   // No "routes": the address is connected in the dashboard, so a deploy can't change it.
-  "assets": { "directory": "dist/public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
   "durable_objects": {
     "bindings": [
       { "name": "OFFICE", "class_name": "Office" },
@@ -41,8 +40,8 @@
   "vars": {
     "ORIGIN": "https://talksoon.at",
     "SERVICE_DID": "did:web:talksoon.at",
-    "ADMIN_DIDS": "<admin DIDs>",
-    "DM_ACCOUNT_DID": "<sending account DID>"
+    "ADMIN_DIDS": "did:plc:4hodhjl2kposuchzvpiviwps",
+    "DM_ACCOUNT_DID": "did:plc:w56gkkfnyl5qjlh2udohemza"
   },
   // Only the names. The values are never in a file.
   "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"] }

@@ -37,7 +37,6 @@ const config :Workerd.Config = (
     (name = "main", worker = .site),
     (name = "services", worker = .services),
     (name = "outside", external = (address = "127.0.0.1:4491", http = ())),
-    (name = "assets", disk = (path = ${text(resolve(folder, "dist/public"))})),
     (name = "databases", disk = (path = ${text(join(tests, "databases"))}, writable = true)),
   ],
 );
@@ -53,7 +52,6 @@ const site :Workerd.Worker = (
   bindings = [
     (name = "OFFICE", durableObjectNamespace = "Office"),
     (name = "LEDGER", durableObjectNamespace = "Ledger"),
-    (name = "ASSETS", service = "assets"),
     ${service("EMAIL", "Email")},
     ${["SIGN_IN_STARTS", "SIGN_IN_FINISHES"].map((name) => service(name, "Few")).join(", ")},
     ${["ACCOUNT_REQUESTS", "ALL_REQUESTS"].map((name) => service(name, "Many")).join(", ")},
