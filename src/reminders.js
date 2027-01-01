@@ -25,6 +25,10 @@ const DISAGREED = 60 * MINUTE;
 // A sender can say that its service can't send anything for a while, and how long
 // to wait. Whatever it says, we try again within a day.
 const LONGEST_WAIT = 24 * 60 * MINUTE;
+// If this many different people are refused in a row, it's probably about our own
+// account. All DMs then wait for this long.
+const SEVERAL = 3;
+const SEVERAL_WAIT = 60 * MINUTE;
 const RECHECK = 48 * 60 * MINUTE;
 const CONFIRM_FOR = 24 * 60 * MINUTE;
 export const TEST_DELAY = 5 * MINUTE;
@@ -392,6 +396,32 @@ export function createReminders({
     note(`${channel}: waiting until ${new Date(until).toISOString()} (${code ?? "Failed"})`);
     return true;
   };
+  // For a DM that was refused in a way that may be about the person or about our
+  // own account. If several people in a row get one, all DMs wait, and those
+  // reminders get their tries back. Gives when they can go again, or null.
+  //
+  // They go after everyone else's then. Once anyone's DM goes out, it wasn't
+  // about our account, so they can't make everyone wait again.
+  const refusedDm = (row) =>
+    together(() => {
+      q(`UPDATE deliveries SET refused = refused + 1
+         WHERE did = ? AND letter = ? AND channel = 'dm' AND attempt IS ? AND excused < 2`).run(row.did, row.letter, row.attempt);
+      if (q("SELECT count(DISTINCT did) AS n FROM deliveries WHERE channel = 'dm' AND refused > 0").get().n < SEVERAL) return null;
+      hold("dm", { refused: true, wait: SEVERAL_WAIT, code: "SeveralRefused" });
+      const { until } = q("SELECT until FROM waits WHERE channel = 'dm'").get();
+      // One may have used its last try, or the ledger may not have heard yet.
+      q(`UPDATE deliveries SET tries = tries - refused, refused = 0, excused = 1,
+           next_try = CASE WHEN status IN ('pending', 'failed') THEN ? ELSE next_try END,
+           due = CASE status WHEN 'failed' THEN ? ELSE due END,
+           retry_at = CASE WHEN status = 'reporting' AND outcome IN ('pending', 'failed') THEN ? ELSE retry_at END,
+           outcome = CASE WHEN status = 'reporting' AND outcome = 'failed' THEN 'pending' ELSE outcome END,
+           status = CASE status WHEN 'failed' THEN 'pending' ELSE status END
+         WHERE channel = 'dm' AND refused > 0`).run(until, now(), until);
+      return until;
+    });
+  const dmWentOut = () =>
+    q(`UPDATE deliveries SET refused = 0, excused = CASE excused WHEN 1 THEN 2 ELSE excused END
+       WHERE channel = 'dm' AND (refused > 0 OR excused = 1)`).run();
   const isWaiting = (channel) => !!q("SELECT 1 FROM waits WHERE channel = ? AND until > ?").get(channel, now());
   const paused = () => JSON.stringify([...CHANNELS, "pretend"].filter((channel) => !switches.mark(channel)));
   const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
@@ -524,6 +554,7 @@ export function createReminders({
       // If saving the result fails, the row stays on "sending" and settle()
       // looks for the message.
       if (sent) {
+        if (row.channel === "dm") dmWentOut();
         await report(row, "sent");
         note(`${row.channel}: sent one`);
         continue;
@@ -545,6 +576,11 @@ export function createReminders({
         // Still due, so it goes as soon as the channel's wait is over.
         uncount(row);
         await end(row, "pending", reason, now());
+        continue;
+      }
+      const again = row.channel === "dm" && problem.maybeUs && !problem.final ? refusedDm(row) : null;
+      if (again !== null) {
+        await end(row, "pending", reason, again);
         continue;
       }
       if (problem.final || wait === undefined) await end(row, "failed", reason);
