@@ -10,7 +10,10 @@ export function createFakeSenders({ file, people, now, print = () => {} }) {
     if (!stillAllowed()) throw Object.assign(new Error("Stopped"), { stopped: true });
     outbox.push({ channel, key, to, text, at: now() });
     save();
-    print(`[pretend ${channel === "dm" ? "Bluesky DM" : "email"} to ${to}] ${text}`);
+    // It's sent by now, so a problem printing it mustn't look like a failure.
+    try {
+      print(`[pretend ${channel === "dm" ? "Bluesky DM" : "email"} to ${to}] ${text}`);
+    } catch {}
   };
   const find = async (key) => outbox.some((m) => m.key === key);
   return {

@@ -5,7 +5,7 @@ import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 const MINUTE = 60_000;
 const RETRY_AFTER = [1, 10, 60, 360].map((n) => n * MINUTE);
 // When there's no clear answer, look for the message right away, then after
-// each of these. If it never turns up, it stays "unsure" and isn't sent again:
+// each of these, counted from when the last look was due. If it never turns up, it stays "unsure" and isn't sent again:
 // not finding a message doesn't prove that it wasn't sent.
 const CHECK_AGAIN = [10, 60].map((n) => n * MINUTE);
 // The most to do in one run. The rest is due straight away, in the next one.
@@ -179,7 +179,7 @@ export function createReminders({
         q(`UPDATE deliveries SET checks = checks + 1, next_try = ?
            WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
              AND status IN ('sending', 'stopping')`).run(
-          now() + wait, row.did, row.letter, row.channel, row.attempt);
+          row.next_try + wait, row.did, row.letter, row.channel, row.attempt);
       note(`${row.channel}: looked for one with no clear answer`);
     }
   }
@@ -226,15 +226,17 @@ export function createReminders({
       } catch (error) {
         problem = error ?? {};
       }
-      // Only a failed send gets here with a problem. If saving the result
-      // fails, the row stays on "sending" and settle() asks the service.
+      // If saving the result fails, the row stays on "sending" and settle()
+      // looks for the message.
       if (!problem) {
         finish(row, "sent");
         note(`${row.channel}: sent one`);
         continue;
       }
-      // It may have gone out. Leave it for settle() to check.
-      if (problem.unclear) continue;
+      // A sender says so if it was clearly refused (for now, or for good), or if
+      // it stopped before handing anything over. After any other error it may
+      // have gone out, so leave it for settle() to check.
+      if (!problem.refused && !problem.final && !problem.stopped) continue;
       if (problem.stopped) {
         finish(row, "off");
         continue;

@@ -141,12 +141,68 @@ test("no reply after sending: check, and never send twice", async () => {
   }
 });
 
+test("an error that doesn't say it was refused never leads to a second send", async () => {
+  // The service takes the message, and then something ordinary goes wrong.
+  for (const problem of [new Error("oops"), new TypeError("x is undefined"), { code: "Busy" }, undefined, null, "text"]) {
+    for (const found of [true, false]) {
+      let taken = 0;
+      const s = setup({ senders: { outbox: () => [], dm: {
+        canSend: async () => true, find: async () => found,
+        send: async () => { taken++; throw problem; },
+      } } });
+      await s.reminders.setDm(robin, true);
+      s.reminders.set(robin, KEY, when);
+      s.time.now = NINE;
+      for (let i = 0; i < 6; i++) { await s.reminders.tick(); s.time.now += 3600_000; }
+      assert.equal(taken, 1);
+      assert.deepEqual(s.status(), [found ? "sent" : "unsure"]);
+    }
+  }
+});
+
+test("a pretend message that can't be printed still counts as sent", async () => {
+  const time = { now: NINE };
+  const senders = createFakeSenders({ people: PEOPLE, now: () => time.now, print: () => { throw new Error("no screen"); } });
+  const s = setup({ senders });
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, KEY, when);
+  s.time.now = NINE;
+  for (let i = 0; i < 4; i++) { await s.reminders.tick(); s.time.now += 3600_000; }
+  assert.equal(s.nudges().length, 1);
+  assert.deepEqual(s.status(), ["sent"]);
+});
+
+test("looks are due 10 and 70 minutes after the first, even if one is late", async () => {
+  for (const [late, due] of [[0, 70], [30, 70], [60, 70], [500, 70]]) {
+    let looked = 0;
+    const s = setup({ senders: { outbox: () => [], dm: {
+      canSend: async () => true, find: async () => { looked++; return false; },
+      send: async () => { throw new Error(); },
+    } } });
+    await s.reminders.setDm(robin, true);
+    s.reminders.set(robin, KEY, when);
+    s.time.now = NINE;
+    await s.reminders.tick();
+    assert.equal(s.reminders.nextDue(), NINE + 10 * 60_000);
+    s.time.now = NINE + (10 + late) * 60_000;
+    await s.reminders.tick();
+    // One look in each run, and the next one keeps its own time.
+    assert.equal(looked, 2);
+    assert.equal(s.reminders.nextDue(), NINE + due * 60_000);
+    s.time.now = Math.max(s.time.now, NINE + due * 60_000);
+    await s.reminders.tick();
+    assert.equal(looked, 3);
+    assert.deepEqual(s.status(), ["unsure"]);
+    assert.equal(s.reminders.nextDue(), null);
+  }
+});
+
 test("a clear failure is retried, then gives up", async () => {
   let sends = 0;
   const senders = {
     outbox: () => [],
     dm: { canSend: async () => true, find: async () => false,
-      send: async () => { sends++; throw Object.assign(new Error(), { code: "Busy" }); } },
+      send: async () => { sends++; throw Object.assign(new Error(), { code: "Busy", refused: true }); } },
   };
   const s = setup({ senders });
   await s.reminders.setDm(robin, true);
@@ -292,7 +348,7 @@ test("turning delivery off stops everything queued; turning it on doesn't catch 
   s.reminders.set(robin, future, { ...when, opensOn: "2028-06-30" });
   s.reminders.set(robin, retrying, { ...when, opensOn: "2027-06-01" });
   const { send } = s.senders.dm;
-  s.senders.dm.send = async () => { throw Object.assign(new Error(), { code: "Busy" }); };
+  s.senders.dm.send = async () => { throw Object.assign(new Error(), { code: "Busy", refused: true }); };
   s.time.now = Date.parse("2027-06-01T16:00:00Z");
   await s.reminders.tick(); // The DM is now queued to try again.
   s.senders.dm.send = send;
@@ -436,7 +492,7 @@ const held = () => {
   const promise = new Promise((yes, no) => ([resolve, reject] = [yes, no]));
   return { promise, resolve, reject };
 };
-const busy = () => Object.assign(new Error(), { code: "Busy" });
+const busy = () => Object.assign(new Error(), { code: "Busy", refused: true });
 
 test("a log that breaks doesn't cause a second message", async () => {
   const time = { now: NINE - 1000 };
