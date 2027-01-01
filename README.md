@@ -2,7 +2,7 @@
 
 Write a letter to your future self, seal it, and get a nudge when it's time to open it.
 
-**Use it at [talksoon.at](https://talksoon.at).** You sign in with Bluesky or another atproto account. Your account host (whoever keeps your account) needs to support private Spaces. People have signed in with real accounts on more than one kind of host. If yours can't sign in, the site tells you.
+**Use it at [talksoon.at](https://talksoon.at).** You sign in with Bluesky or another atproto account. Your account host (whoever keeps your account) needs to support private Spaces. Sign-in has worked with real accounts on more than one kind of host. If it isn't open to your account yet, or your host doesn't work with it, the site tells you.
 
 Your letters go straight from your browser to your own account. Our server never receives the words. It keeps things like your account ID, your reminder choices, your email address if you add one, and the dates of letters waiting for a reminder. Your account host could technically read your letters, since that's where they're saved.
 
