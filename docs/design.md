@@ -332,6 +332,8 @@ If any of it isn't granted, the sign-in is ended and the person is told why.
 
 **Several tabs** always show the same person. Work that one person started never carries on as another.
 
+**A letter that isn't sealed yet** is kept in `localStorage`, with its date choice, the writer's account ID, a random ID for the letter and when it last changed. There's one for the whole browser, and never the email address or reminder choices. It's deleted when they seal the letter, clear the box, sign out or delete their account, when someone else signs in, and on the first visit after a week without changes. If their sign-in ends by itself, it stays for when they're back, but that tab saves nothing more. Only typing or picking a date saves it, and only the same letter can replace it, so a second tab can't lose a letter. The letter's ID also stops a tab left open from saving a letter that was sealed in another. The line under the box checks what's really there before it says "Saved". The rules are in `src/shared/draft.js`. "Add a past letter" doesn't do this.
+
 **If deleting every letter is interrupted,** they're told the next time they use the app in that browser.
 
 ## When things change

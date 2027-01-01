@@ -256,6 +256,8 @@ export async function createSession({ el, render, changed, keepWriting }) {
         did,
         name: person?.name,
         check,
+        // False once they've signed out in any tab, even before this one hears.
+        mayKeep: () => !!person && me === person && !person.ended && remembered()?.id === person.id,
         api: call(async (method, path, input) => {
           try {
             const value = await send(method, path, input);

@@ -110,6 +110,7 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
         did,
         name: person?.name,
         check,
+        mayKeep: () => !!person && me === person,
         // Our own server.
         api: call((method, path, input) => request(path, method, input, did)),
         // Straight to the person's account host. Our own server isn't involved.

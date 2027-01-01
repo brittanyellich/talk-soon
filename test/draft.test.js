@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { FILES } from "../src/handler.js";
+import { createDrafts, isAboutDraft, newDraft } from "../src/shared/draft.js";
+
+const [robin, sam] = ["did:plc:robin", "did:plc:sam"];
+const DAY = 24 * 60 * 60_000;
+function browser() {
+  const kept = new Map();
+  const b = {
+    now: Date.parse("2027-01-02T20:00:00Z"), kept, full: false, blocked: false,
+    storage: {
+      getItem: (key) => kept.get(key) ?? null,
+      setItem(key, value) {
+        if (b.full) throw new Error("Full");
+        kept.set(key, value);
+      },
+      removeItem: (key) => kept.delete(key),
+    },
+    tab: () => createDrafts({ now: () => b.now, storage: () => {
+      if (b.blocked) throw new Error("Blocked");
+      return b.storage;
+    } }),
+    saved: () => JSON.parse(kept.get("talksoon.draft") ?? "null"),
+  };
+  return b;
+}
+const write = (text, more) => ({ ...newDraft(), text, ...more });
+
+test("a letter comes back with its date after a reload", () => {
+  const b = browser();
+  const draft = write("Dear me", { choice: "custom", custom: "2028-03-04" });
+  b.tab().save(robin, draft);
+  const again = b.tab();
+  assert.deepEqual(again.find(robin), draft);
+  assert.ok(again.isSaved(robin, draft));
+  // Only what we say we keep.
+  assert.deepEqual(Object.keys(b.saved()).sort(), ["at", "choice", "custom", "did", "id", "text"]);
+});
+
+test("someone else signing in never sees it, and it's gone", () => {
+  const b = browser();
+  b.tab().save(robin, write("Dear me"));
+  const tab = b.tab();
+  assert.equal(tab.has(sam), false);
+  assert.equal(tab.find(sam), null);
+  assert.equal(b.kept.size, 0);
+  assert.equal(tab.find(robin), null);
+});
+
+test("it's deleted after 7 days without changes, or if it can't be trusted", () => {
+  const b = browser();
+  const draft = write("Dear me");
+  b.tab().save(robin, draft);
+  b.now += 7 * DAY;
+  b.tab().tidy();
+  assert.ok(b.saved());
+  b.now += 1;
+  const tab = b.tab();
+  tab.tidy();
+  assert.equal(b.kept.size, 0);
+  // A change starts the week again, even in a tab that stayed open.
+  tab.save(robin, draft);
+  b.now += 6 * DAY;
+  tab.save(robin, { ...draft, text: "Dear me, again" });
+  b.now += 6 * DAY;
+  assert.equal(b.tab().find(robin).text, "Dear me, again");
+  b.now += 2 * DAY;
+  tab.save(robin, draft);
+  assert.ok(tab.isSaved(robin, draft));
+
+  const good = b.saved();
+  for (const bad of ["not JSON", "null", "[]", ...[{ at: b.now + 1 }, { at: "soon" }, { at: null }, { text: 5 }, { text: " " }, { id: null }, { did: null }, { choice: null }, { custom: null }].map((wrong) => JSON.stringify({ ...good, ...wrong }))]) {
+    b.kept.set("talksoon.draft", bad);
+    b.tab().tidy();
+    assert.equal(b.kept.size, 0, bad);
+  }
+});
+
+test("two tabs with different letters don't touch each other's", () => {
+  const b = browser();
+  const [one, two] = [b.tab(), b.tab()];
+  const [first, second] = [write("First letter"), write("Second letter")];
+  one.save(robin, first);
+  two.save(robin, second);
+  assert.ok(one.isSaved(robin, first));
+  assert.equal(two.isSaved(robin, second), false, "and the second one says so");
+  two.removeLetter(second.id); // Sealed or cleared.
+  assert.ok(one.isSaved(robin, first));
+  // Once the first is sealed, there's room for another.
+  const third = write("Third letter");
+  one.removeLetter(first.id);
+  two.save(robin, third);
+  assert.ok(two.isSaved(robin, third));
+});
+
+test("sealing a letter deletes it even if another tab saved it last, and that tab can't bring it back", () => {
+  const b = browser();
+  const [one, two] = [b.tab(), b.tab()];
+  const draft = write("Dear me");
+  one.save(robin, draft);
+  const other = two.find(robin);
+  other.text += ", and more";
+  two.save(robin, other);
+  assert.equal(one.isSaved(robin, draft), false);
+  one.removeLetter(draft.id);
+  assert.equal(b.kept.size, 0);
+  assert.equal(two.isSaved(robin, other), false);
+  for (const tab of [one, two]) {
+    tab.save(robin, { ...other, text: "Typing more" });
+    assert.equal(b.kept.size, 0);
+  }
+  // Nor over a letter started since.
+  const next = write("Next letter");
+  one.save(robin, next);
+  two.save(robin, other);
+  assert.ok(one.isSaved(robin, next));
+});
+
+test("a letter sealed before it could be saved isn't saved by typing more", () => {
+  const b = browser();
+  const tab = b.tab();
+  const draft = write("Dear me");
+  b.full = true;
+  tab.save(robin, draft);
+  tab.removeLetter(draft.id);
+  b.full = false;
+  tab.save(robin, draft);
+  assert.equal(b.kept.size, 0);
+});
+
+test("full or blocked storage never stops the page, or says it's saved", () => {
+  const b = browser();
+  const tab = b.tab();
+  const draft = write("Dear me");
+  tab.save(robin, draft);
+  b.full = true;
+  const longer = { ...draft, text: "Dear me, and more" };
+  tab.save(robin, longer);
+  assert.equal(tab.isSaved(robin, longer), false);
+  b.full = false;
+  tab.save(robin, longer);
+  assert.ok(tab.isSaved(robin, longer));
+  b.blocked = true;
+  const fresh = b.tab();
+  fresh.tidy();
+  fresh.save(robin, draft);
+  fresh.removeLetter(draft.id);
+  fresh.remove();
+  assert.equal(fresh.find(robin), null);
+  assert.equal(fresh.has(robin), false);
+  assert.equal(fresh.isSaved(robin, draft), false);
+});
+
+test("any part that isn't saved counts", () => {
+  const b = browser();
+  const tab = b.tab();
+  const draft = write("Dear me", { choice: "custom", custom: "2028-03-04" });
+  tab.save(robin, draft);
+  for (const change of [{ text: "Dear" }, { choice: "5y" }, { custom: "2029-01-01" }, { id: "other" }])
+    assert.equal(tab.isSaved(robin, { ...draft, ...change }), false, JSON.stringify(change));
+  assert.equal(tab.isSaved(sam, draft), false);
+  assert.deepEqual(["talksoon.draft", null, "talksoon.theme"].map((key) => isAboutDraft({ key })), [true, true, false]);
+});
+
+test("the page deletes it at the right moment", () => {
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const inOrder = (code, ...parts) => parts.reduce((at, next) => {
+    const found = code.indexOf(next, at);
+    assert.ok(found >= 0, `${next} is missing or too early`);
+    return found + next.length;
+  }, 0);
+  // Before anything is sent, so a failed request can't leave it behind.
+  inOrder(part("async function leave(", "\n}"), "drafts.remove();", "session.signOut();", "drafts.remove();", "await");
+  // Only once the letter is in their account, and before asking for a reminder.
+  const write = part("async function writePage(", "\n}\n");
+  inOrder(write, "await letters.seal(", "drafts.removeLetter(draft.id);", "person.draft = newDraft();", "await");
+  const until = write.slice(write.indexOf("onsubmit"), write.indexOf("await letters.seal("));
+  assert.doesNotMatch(until, /drafts\./, "a letter that couldn't be sealed stays");
+  inOrder(part("function deletePage(", "\n}\n"), 'await api("DELETE", "/api/me");', "drafts.remove();", "await");
+  // On every page, before finding out who's signed in.
+  inOrder(app, "drafts.tidy();", "session = await createSession(");
+  assert.equal(app.match(/drafts\.save\(/g).length, app.match(/mayKeep\(\)\) drafts\.save\(/g).length, "never saved for someone who's signed out");
+});
+
+test("our server has every file the page asks for", () => {
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  for (const [, path] of app.matchAll(/ from "(\/shared\/[^"]+)"/g)) assert.ok(FILES.has(path), path);
+});
