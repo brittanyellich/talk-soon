@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { saveChoices } from "../src/shared/choices.js";
+import { saveChoices, sealWithout } from "../src/shared/choices.js";
 
 // A made-up server with one person's settings. `broken` has the requests that fail.
 function setup({ dm = false, email = null, chosen = true, can = { dm: true, email: true }, broken = [], paused = {} } = {}) {
@@ -8,7 +8,8 @@ function setup({ dm = false, email = null, chosen = true, can = { dm: true, emai
   const api = async (method, path, input) => {
     const name = `${method} ${path}${input?.on === undefined ? "" : input.on ? " on" : " off"}`;
     s.asked.push(name);
-    if (broken.includes(name)) throw new Error("Made-up problem.");
+    if (broken.includes(name)) throw Object.assign(new Error("Made-up problem."), { status: 503 });
+    if (input?.email === "typo") throw Object.assign(new Error("That doesn't look like an email address."), { status: 400 });
     if (paused[name]) throw Object.assign(new Error(paused[name]), { code: "Paused" });
     if (path === "/api/dm") Object.assign(s.server, { dm: input.on, chosen: true });
     if (path === "/api/email") Object.assign(s.server, { email: input?.email ?? null, chosen: true });
@@ -99,15 +100,27 @@ test("a choice this site can't send is kept", async () => {
 
 test("while reminders are paused, it says so once, and what they can do", async () => {
   const text = "Reminders are paused right now.";
-  const ifPaused = "You can seal this letter without one.";
+  const instead = sealWithout;
   const s = setup({ paused: { "PUT /api/dm on": text, "PUT /api/email": text } });
-  assert.equal((await s.save({ dm: true, email: ADDRESS }, { ifPaused })).problem, `${text} ${ifPaused}`);
+  assert.equal((await s.save({ dm: true, email: ADDRESS }, { instead })).problem, `${text} Untick Bluesky DM and Email to seal this letter without a reminder.`);
   assert.equal((await s.save({ dm: true, email: false })).problem, `${text} Try again later.`);
+  assert.equal((await s.save({ dm: true, email: false }, { instead })).problem, `${text} Untick Bluesky DM to seal this letter without a reminder.`);
+  assert.equal((await s.save({ dm: false, email: ADDRESS }, { instead })).problem, `${text} Untick Email to seal this letter without a reminder.`);
   // With no reminder, nothing is in the way.
-  assert.equal((await s.save({ dm: false, email: false }, { ifPaused })).problem, null);
+  assert.equal((await s.save({ dm: false, email: false }, { instead })).problem, null);
   // Other problems are still named, and what was saved is too.
   const dms = setup({ paused: { "PUT /api/dm on": "Bluesky DMs are paused right now." } });
-  assert.equal((await dms.save({ dm: true, email: ADDRESS }, { ifPaused })).problem, `Your email address is saved. Bluesky DMs are paused right now. ${ifPaused}`);
+  assert.equal((await dms.save({ dm: true, email: ADDRESS }, { instead })).problem, `Your email address is saved. Bluesky DMs are paused right now. Untick Bluesky DM to seal this letter without a DM.`);
   const both = setup({ broken: ["PUT /api/email"], paused: { "PUT /api/dm on": text } });
   assert.equal((await both.save({ dm: true, email: ADDRESS })).problem, `We couldn't save your email address. Made-up problem. ${text} Try again later.`);
+});
+
+test("if DMs can't be turned on for any other reason, it says how to seal the letter anyway", async () => {
+  const s = setup({ broken: ["PUT /api/dm on"] });
+  assert.equal((await s.save({ dm: true, email: false }, { instead: sealWithout })).problem,
+    "We couldn't turn DMs on. Made-up problem. Untick Bluesky DM to seal this letter without a reminder.");
+  assert.equal((await s.save({ dm: true, email: false })).problem, "We couldn't turn DMs on. Made-up problem.");
+  // A typo is for them to fix.
+  assert.equal((await setup().save({ dm: false, email: "typo" }, { instead: sealWithout })).problem,
+    "We couldn't save your email address. That doesn't look like an email address.");
 });

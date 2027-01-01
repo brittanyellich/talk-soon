@@ -84,7 +84,7 @@ Two switches stop sending for everyone: one for everything, one only for DMs. A 
 - If the office and the ledger ever disagree, it's paused until an admin turns it on again.
 - `FORCE_OFF` is a setting that pauses everything from outside the app. The office saves it as an ordinary pause as soon as it starts, even if the ledger can't be asked, so sending stays off after it's removed. Before removing it, wait until Admin says the pause is saved.
 
-While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
+While it's paused, reminders wait and don't use up a try. New email addresses can't be added, and DMs can't be turned on. The page says so beside the choice, and "Bluesky DM" doesn't start ticked for a first letter. If someone asks for a reminder anyway, the letter isn't sealed, and the page says what to untick.
 
 ### Before it's open to everyone
 

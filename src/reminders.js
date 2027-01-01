@@ -803,6 +803,9 @@ export function createReminders({
     canSend,
     pretends: !!pretend, // Test letters are only pretend here.
     settings,
+    // Why each way is paused for everyone, or null. The page shows it before they
+    // choose.
+    paused: () => Object.fromEntries(CHANNELS.map((channel) => [channel, whenPaused(channel)?.message ?? null])),
     reachable,
     during,
 
@@ -916,6 +919,7 @@ export function createReminders({
       }
       return during(did, async (request) => {
         const version = await choices.version();
+        if (on && whenPaused("dm")) throw whenPaused("dm");
         let canSend = true;
         if (on)
           try {

@@ -126,7 +126,12 @@ test("both are new: it opens, with sending off until someone turns it on", async
   const s = setup(t);
   const both = s.newLedger("ledger.db");
   const { reminders } = s.office("office.db", both, false);
-  await reminders.setDm(robin, true);
+  await assert.rejects(reminders.setDm(robin, true), { code: "Paused" });
+  // Chosen while it's on, then paused again.
+  for (const on of [true, false]) {
+    for (const name of ["sending", "dms"]) assert.equal((await reminders.setSwitch(name, on)).on, on);
+    if (on) await reminders.setDm(robin, true);
+  }
   await reminders.set(robin, KEYS[0], when);
   s.now = NINE;
   await reminders.tick();

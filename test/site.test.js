@@ -178,7 +178,10 @@ test("choosing reminders while they're paused says that they are", async (t) => 
   };
   const paused = (message) => [503, { error: "Paused", message }];
   await ok(call("PUT", "/api/dm", { on: false }));
+  const shown = async () => (await call("GET", "/api/settings")).body.paused;
+  assert.deepEqual(await shown(), { dm: null, email: null });
   await turn(call, "dms", false);
+  assert.deepEqual(await shown(), { dm: "Bluesky DMs are paused right now.", email: null });
   assert.deepEqual(await choose("/api/dm", { on: true }), paused("Bluesky DMs are paused right now."));
   await turn(call, "sending", false);
   assert.deepEqual(await choose("/api/dm", { on: true }), paused("Reminders are paused right now."));

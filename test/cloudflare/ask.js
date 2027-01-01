@@ -1,4 +1,6 @@
 // Asks the running tests how they went, and prints it.
+import "./by-hand.js";
+
 const res = await fetch("http://127.0.0.1:4490/");
 if (!res.ok) throw new Error(`The tests answered ${res.status}: ${(await res.text()).slice(0, 1500)}`);
 const results = await res.json();

@@ -1,5 +1,5 @@
 import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
-import { saveChoices } from "/shared/choices.js";
+import { saveChoices, sealWithout } from "/shared/choices.js";
 import { PRESETS, addDays, addMonths, localDate, nudgeAt } from "/shared/dates.js";
 import { askForReminder, byOpeningDay, canShow, createLetters, isImported, isOpened, pastLetters, isReady as isReadyAt } from "/shared/letters.js";
 import { createSession } from "/session.js";
@@ -610,10 +610,14 @@ function reminderChoices({ api }, settings) {
     box.hidden = !email.checked;
     neither.textContent = dm.checked || email.checked ? "" : "No reminders, then. Your letters will still be waiting here.";
   };
+  // Said before they choose, because we can't turn on what's paused.
+  const pausedNote = (way, on) => settings.paused?.[way] &&
+    el("p", { class: "soft" }, `${settings.paused[way]} ${on ? "Yours will wait until they're back." : "You can turn this on later."}`);
+  const allPaused = can.email && !!settings.paused?.email;
   // What's shown comes from the server's last answer.
   let now = settings;
   const fill = () => {
-    dm.checked = can.dm && (now.chosen ? now.dm : !!now.suggestDm);
+    dm.checked = can.dm && (now.chosen ? now.dm : !!now.suggestDm && !settings.paused?.dm);
     email.checked = can.email && !!now.email;
     address.value = now.email ?? "";
     hint.textContent = now.emailConfirmed ? "Confirmed" : "We'll send a link to confirm it. No reminders go there until you do.";
@@ -624,15 +628,17 @@ function reminderChoices({ api }, settings) {
   fill();
   return {
     node: el("fieldset", { class: "ways" }, el("legend", {}, "How should we tell you?"),
-      can.dm && el("label", { class: "check" }, dm, "Bluesky DM"),
+      allPaused && pausedNote("email", settings.dm || settings.email),
+      can.dm && el("div", {}, el("label", { class: "check" }, dm, "Bluesky DM"),
+        !allPaused && settings.paused?.dm && el("div", { class: "under" }, pausedNote("dm", settings.dm))),
       can.email && el("div", {}, el("label", { class: "check" }, email, "Email"), box),
       neither),
     // `resend` sends an unconfirmed address a new link.
-    async save({ resend = false, ifPaused } = {}) {
+    async save({ resend = false, instead } = {}) {
       const on = { dm: dm.checked, email: email.checked };
       const to = address.value.trim();
       if (on.email && !to) throw new Error("Add an email address, or turn email off.");
-      const saved = await saveChoices({ api, can, now, resend, ifPaused, want: { dm: on.dm, email: on.email && to } });
+      const saved = await saveChoices({ api, can, now, resend, instead, want: { dm: on.dm, email: on.email && to } });
       now = saved.settings;
       // Their ticks stay as they are, so they can try again.
       if (saved.problem) throw new Error(saved.problem);
@@ -682,7 +688,7 @@ async function writePage(person, choice) {
     el("h1", {}, "Dear future me"),
     el("form", { noValidate: true, onsubmit: act(error, async () => {
       if (!text.value.trim()) throw new Error("Write something first.");
-      const saved = await how.save({ ifPaused: "You can seal this letter without one and turn it on later in Settings." });
+      const saved = await how.save({ instead: sealWithout });
       const letter = await letters.seal({
         text: text.value,
         opensOn: date.value(),

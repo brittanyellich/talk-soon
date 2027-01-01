@@ -140,6 +140,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
   const routes = {
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
+      paused: reminders.paused(),
       ...(isAdmin(did) && { admin: true }),
       ...(guide.online && { agentPage: true }),
     }),
