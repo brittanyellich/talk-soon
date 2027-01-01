@@ -1,4 +1,5 @@
 import { createAgentGuide } from "./agent-guide.js";
+import { onlyThisComputer } from "./cloudflare-login.js";
 import { answer } from "./mcp.js";
 
 // Everything our server answers, as functions that take a web Request and give
@@ -19,6 +20,8 @@ const FILES = new Map([
     `public/${n}`,
   ]),
   ["/", "public/index.html"],
+  // The same page. app.js shows Admin there, and its numbers need more than this.
+  ["/admin", "public/index.html"],
   ["/style.css", "public/style.css"],
   ["/start.js", "public/start.js"],
   ["/home.css", "public/home.css"],
@@ -108,8 +111,9 @@ export function createHost({ host, signIn, origin }) {
   }, cors);
 }
 
-// `read` gives what's in one of our own files.
-export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error }) {
+// `read` gives what's in one of our own files. `allows` says whether a request
+// came through the login in front of us.
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer }) {
   const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // The logo from the app's page, linking home from another page.
   const brand = async () =>
@@ -199,6 +203,10 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       reminders.addTest(did, letter, timeZone);
       return {};
     },
+    "DELETE /api/admin/test": (did, { letter }) => {
+      reminders.remove(did, letter);
+      return {};
+    },
   };
   // No sign-in. For the first, the confirmation link is the proof.
   const open = {
@@ -236,6 +244,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     // Real sign-in only works at one address: cookies and sign-in are tied to it.
     if (signIn.origin && request.headers.get("host") !== new URL(signIn.origin).host)
       throw Object.assign(new Error("Wrong address"), { status: 403 });
+    const nowhere = () => reply(404, { error: "NotFound", message: "Not found." });
+    if (!(await allows(request))) return nowhere();
     const path = new URL(request.url).pathname;
     const route = `${request.method} ${path}`;
     if (path === "/mcp" && guide.online) return mcp(request);
@@ -264,7 +274,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       ...(guide.online && { "/agents": async () => [TYPES[".html"], guide.page(await brand())] }),
     }[path];
     if (!written && (request.method !== "GET" || !files.has(path)))
-      return reply(404, { error: "NotFound", message: "Not found." });
+      return nowhere();
     const file = files.get(path);
     const [type, content] = written
       ? await written()

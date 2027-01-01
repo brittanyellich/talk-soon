@@ -5,6 +5,10 @@ import { createSession } from "/session.js";
 
 const $ = (id) => document.getElementById(id);
 const main = $("main");
+// Admin has an address of its own, because the login in front of it can't cover
+// one with a "#". From there, the menu leads back to the rest of the app.
+const onAdmin = location.pathname === "/admin";
+if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 // el("p", { class: "soft" }, "text", child). Text is always text, never HTML.
@@ -79,7 +83,7 @@ function newPerson() {
 // Letters and Settings are only in the menu while someone is signed in.
 // Admin's link is added later, once we know they can use it.
 function showMenu(signedIn) {
-  for (const link of $("nav").querySelectorAll('[href="#/letters"], [href="#/settings"], #sign-out')) link.hidden = !signedIn;
+  for (const link of $("nav").querySelectorAll('[href$="#/letters"], [href$="#/settings"], #sign-out')) link.hidden = !signedIn;
   $("sign-in").hidden = signedIn;
   $("admin-link").hidden = true;
 }
@@ -954,7 +958,7 @@ async function adminPage({ api, letters, render }) {
       await letters.remove(t.letter).catch((problem) => {
         if (problem.code !== "RecordNotFound") throw problem;
       });
-      await api("DELETE", "/api/reminder", { letter: t.letter });
+      await api("DELETE", "/api/admin/test", { letter: t.letter });
       await render();
     }) }, "Delete test letter"))));
   showTests(tests);
@@ -1060,7 +1064,7 @@ $("nav").addEventListener("focusout", ({ relatedTarget }) => {
 const markPage = (page) => {
   const under = { add: "letters", ernest: "about", delete: "settings" }[page] ?? page;
   for (const link of $("nav").querySelectorAll("a"))
-    if (link.hash === `#/${under}`) link.setAttribute("aria-current", "page");
+    if (onAdmin ? link === $("admin-link") : link.hash === `#/${under}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
 };
 
@@ -1076,7 +1080,7 @@ async function render() {
   if (MOVED[location.hash]) history.replaceState(null, "", MOVED[location.hash]);
   // Straight to their letters, after signing in or when they visit again. The
   // logo is how to see the home page.
-  if (person.did && ["", "#/sign-in"].includes(location.hash)) history.replaceState(null, "", "#/letters");
+  if (!onAdmin && person.did && ["", "#/sign-in"].includes(location.hash)) history.replaceState(null, "", "#/letters");
   const stopped = person.did && await stoppedDeleting(person.did);
   if (mine !== turn) return;
   if (stopped) {
@@ -1086,7 +1090,7 @@ async function render() {
   say(person.nextNote);
   $("notice").classList.toggle("receipt", person.nextNote.startsWith("Sealed."));
   person.nextNote = "";
-  const [, page = "", value] = location.hash.split("/");
+  const [, page = "", value] = onAdmin ? ["", "admin"] : location.hash.split("/");
   // Signed out, anything private asks them to sign in on the way.
   const home = !page;
   const signInFirst = !person.did && page && !["about", "ernest", "confirm"].includes(page);
@@ -1108,14 +1112,15 @@ async function render() {
       letter: () => letterPage(person, value, chosen?.key === value ? chosen : null),
       settings: settingsPage,
       delete: deletePage,
-      ...(person.isAdmin && { admin: adminPage }),
+      ...(onAdmin && { admin: adminPage }),
       confirm: () => confirmPage(person, value),
     }[page] ?? lettersPage)(person);
   } catch (error) {
     nodes = [
       el("h1", {}, "That didn't work"),
       el("p", { class: "error", role: "alert" }, error.message),
-      el("button", { type: "button", onclick: render }, "Try again"),
+      // Loading Admin again asks for its login again, if that has ended.
+      el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again"),
     ];
   }
   if (mine !== turn) return;
