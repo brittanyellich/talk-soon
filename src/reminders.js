@@ -25,6 +25,12 @@ const DISAGREED = 60 * MINUTE;
 // A sender can say that its service can't send anything for a while, and how long
 // to wait. Whatever it says, we try again within a day.
 const LONGEST_WAIT = 24 * 60 * MINUTE;
+// If this many different people are refused in a row, it's probably about our own
+// account. All DMs then wait for this long.
+const SEVERAL = 3;
+const SEVERAL_WAIT = 60 * MINUTE;
+// One that had already used its last try can come back for this long.
+const COME_BACK = 24 * 60 * MINUTE;
 const RECHECK = 48 * 60 * MINUTE;
 const CONFIRM_FOR = 24 * 60 * MINUTE;
 export const TEST_DELAY = 5 * MINUTE;
@@ -137,6 +143,12 @@ export function createReminders({
   const wanted = (did) => CHANNELS.some((channel) => addressOf({ did, channel }));
   // Whether one of those works here.
   const reachable = (did) => CHANNELS.some((channel) => senders[channel] && addressOf({ did, channel }));
+  // A DM that failed can still come back for a day (see canComeBack). Once it's
+  // turned off, or the letter is read or deleted, it can't, even if that changes
+  // again. Its refusals still count: they may be about our own account.
+  const neverAgain = (where, ...values) =>
+    q(`UPDATE deliveries SET over = 1, next_try = CASE status WHEN 'failed' THEN 0 ELSE next_try END
+       WHERE ${where} AND (status IN ('sending', 'stopping', 'failed') OR (status = 'reporting' AND outcome = 'failed'))`).run(...values);
   // Run after any change to someone's choices. Stops what they turned off, for
   // good: turning it back on later doesn't revive a nudge from before. If
   // nothing is left on, it also forgets the letters still waiting. The app adds
@@ -144,6 +156,7 @@ export function createReminders({
   const tidy = (did) => {
     for (const channel of CHANNELS) {
       if (addressOf({ did, channel })) continue;
+      neverAgain("did = ? AND channel = ?", did, channel);
       q("UPDATE deliveries SET status = 'off' WHERE did = ? AND channel = ? AND status = 'pending'")
         .run(did, channel);
       // Already on its way out. It may arrive, but it won't be tried again.
@@ -203,6 +216,7 @@ export function createReminders({
   // Ends whatever is on its way out for one letter. It may still arrive, but it
   // won't be tried again.
   const stopLetter = (did, letter) => {
+    neverAgain("did = ? AND letter = ?", did, letter);
     q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
     q("UPDATE deliveries SET outcome = 'off' WHERE did = ? AND letter = ? AND status = 'reporting' AND outcome = 'pending'").run(did, letter);
   };
@@ -225,7 +239,9 @@ export function createReminders({
           .get(row.did, row.letter, row.channel);
         if (saved?.status === "stopping" || saved?.outcome === "off" || !addressOf(row)) [status, next] = ["off", 0];
       }
-      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?, outcome = NULL, retry_at = NULL,
+      // When it failed, for a day. See canComeBack.
+      if (status === "failed") next = now();
+      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = CASE WHEN over = 1 THEN 0 ELSE ? END, outcome = NULL, retry_at = NULL,
            due = CASE ? WHEN 'pending' THEN due END
          WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
            AND status IN ('sending', 'stopping', 'reporting') RETURNING 1`).get(
@@ -286,9 +302,11 @@ export function createReminders({
   };
   // Letters that count as waiting: their day hasn't come, or it has and the
   // reminder hasn't gone out, or they're moving to a new day. The last two can
-  // start waiting again, so they keep their place.
+  // start waiting again, so they keep their place. So does a DM that failed but
+  // can still get its tries back: see canComeBack.
   const WAITING = `test = 0 AND (done = 0 OR moving IS NOT NULL OR EXISTS (SELECT 1 FROM deliveries d
-    WHERE d.did = reminders.did AND d.letter = reminders.letter AND d.status IN ('pending', 'sending', 'stopping', 'reporting')))`;
+    WHERE d.did = reminders.did AND d.letter = reminders.letter AND (d.status IN ('pending', 'sending', 'stopping', 'reporting')
+      OR (d.status = 'failed' AND d.refused > 0 AND d.next_try > 0))))`;
   const room = (did) =>
     Math.max(0, MOST_WAITING - q(`SELECT count(*) AS n FROM reminders WHERE did = ? AND ${WAITING}`).get(did).n);
   // One that's already waiting, or whose moment has passed, doesn't need room.
@@ -392,6 +410,52 @@ export function createReminders({
     note(`${channel}: waiting until ${new Date(until).toISOString()} (${code ?? "Failed"})`);
     return true;
   };
+  // Whether a DM that had failed may still be tried again, now that the refusals
+  // look like they were about our account. Not if the letter was read, deleted,
+  // turned off or moved since, or if the email went out or may have.
+  const canComeBack = (row) =>
+    !row.over && row.next_try > now() - COME_BACK && !!addressOf(row) &&
+    !!q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND done = 1").get(row.did, row.letter) &&
+    !["off", "deleted"].includes(choices.get(row.did, row.letter, "reminder")?.value) &&
+    !q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel <> 'dm'
+        AND (status IN ('sent', 'unsure', 'sending', 'stopping') OR outcome IN ('sent', 'unsure'))`).get(row.did, row.letter);
+  // For a DM that was refused in a way that may be about the person or about our
+  // own account. If several people in a row get one, all DMs wait, and those
+  // reminders get their tries back. Gives when they can go again, or null.
+  //
+  // What was due before then goes first. Once anyone's DM goes out, it wasn't
+  // about our account, so these reminders can't make everyone wait again.
+  const refusedDm = (row) =>
+    together(() => {
+      q(`UPDATE deliveries SET refused = refused + 1, refused_turn = turn
+         WHERE did = ? AND letter = ? AND channel = 'dm' AND attempt IS ? AND excused < 2`).run(row.did, row.letter, row.attempt);
+      const all = q("SELECT * FROM deliveries WHERE channel = 'dm' AND refused > 0 ORDER BY refused_turn").all();
+      if (new Set(all.map(({ did }) => did)).size < SEVERAL) return null;
+      hold("dm", { refused: true, wait: SEVERAL_WAIT, code: "SeveralRefused" });
+      const { until } = q("SELECT until FROM waits WHERE channel = 'dm'").get();
+      // In the order they were refused, so the same people aren't always first.
+      // None of them goes before the wait is over.
+      for (const [i, one] of all.entries()) {
+        const turn = until - (all.length - 1 - i);
+        let { status, outcome, next_try, retry_at, due } = one;
+        if (status === "reporting" && ["pending", "failed"].includes(outcome)) {
+          // The ledger hasn't heard yet. What happens next is saved for after.
+          if (outcome === "failed" && canComeBack(one)) outcome = "pending";
+          retry_at = turn;
+        } else if (status === "pending") next_try = turn;
+        else if (status === "failed" && canComeBack(one)) [status, next_try, due] = ["pending", turn, now()];
+        q(`UPDATE deliveries SET tries = tries - refused, refused = 0, excused = 1,
+             status = ?, outcome = ?, next_try = ?, retry_at = ?, due = ?
+           WHERE did = ? AND letter = ? AND channel = 'dm'`).run(status, outcome, next_try, retry_at, due, one.did, one.letter);
+      }
+      return until;
+    });
+  // This person can be reached, so their other refusals weren't about them.
+  // We may only find out later that it went out. Anyone refused since then still
+  // counts, because our account may have been blocked after it.
+  const dmWentOut = ({ did, turn }) =>
+    q(`UPDATE deliveries SET refused = 0, excused = CASE WHEN did = ? THEN 0 WHEN excused = 1 THEN 2 ELSE excused END
+       WHERE channel = 'dm' AND (refused > 0 OR excused > 0) AND refused_turn < ?`).run(did, turn);
   const isWaiting = (channel) => !!q("SELECT 1 FROM waits WHERE channel = ? AND until > ?").get(channel, now());
   const paused = () => JSON.stringify([...CHANNELS, "pretend"].filter((channel) => !switches.mark(channel)));
   const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
@@ -408,8 +472,10 @@ export function createReminders({
         found = await senders[row.channel]?.find(keyOf(row));
       } catch {}
       const wait = CHECK_AGAIN[row.checks];
-      if (found === true) await report(row, "sent");
-      else if (wait === undefined) await report(row, "unsure", "NoAnswer");
+      if (found === true) {
+        if (row.channel === "dm") dmWentOut(row);
+        await report(row, "sent");
+      } else if (wait === undefined) await report(row, "unsure", "NoAnswer");
       else
         q(`UPDATE deliveries SET checks = checks + 1, next_try = ?
            WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
@@ -437,6 +503,7 @@ export function createReminders({
       tidyConfirmations(db, now());
       limits.tidy();
       q("UPDATE deliveries SET due = NULL WHERE status = 'off' AND due IS NOT NULL").run();
+      q("UPDATE deliveries SET next_try = 0 WHERE status = 'failed' AND next_try BETWEEN 1 AND ?").run(now() - COME_BACK);
       for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -455,12 +522,15 @@ export function createReminders({
     });
     await switches.settle();
     for (let tried = 0; tried < SENDS;) {
+      // The one that could have gone first, so neither new ones nor ones being
+      // tried again can keep the others waiting for good.
+      //
       // One at a time, because each can change what's next: the service can't
       // send, say, someone may have paused it, or a person has had their most.
       const waiting = q(`SELECT * FROM deliveries WHERE status = 'pending'
         AND next_try <= ? AND channel NOT IN (SELECT channel FROM waits WHERE until > ?)
         AND channel NOT IN (SELECT value FROM json_each(?))
-        ORDER BY next_try LIMIT 1`).get(now(), now(), paused());
+        ORDER BY max(next_try, coalesce(due, 0)) LIMIT 1`).get(now(), now(), paused());
       if (!waiting) break;
       // None of these use up a try, or a place in this run.
       const personFree = limits.personFree(waiting.did);
@@ -478,7 +548,7 @@ export function createReminders({
       }
       tried++;
       const row = q(`UPDATE deliveries SET status = 'sending', tries = tries + 1,
-          attempt = ?, checks = 0, next_try = ?
+          attempt = ?, checks = 0, next_try = ?, turn = 1 + (SELECT max(turn) FROM deliveries)
         WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending' RETURNING *`)
         .get(randomBytes(16).toString("hex"), now(), waiting.did, waiting.letter, waiting.channel);
       if (!row) continue;
@@ -524,6 +594,7 @@ export function createReminders({
       // If saving the result fails, the row stays on "sending" and settle()
       // looks for the message.
       if (sent) {
+        if (row.channel === "dm") dmWentOut(row);
         await report(row, "sent");
         note(`${row.channel}: sent one`);
         continue;
@@ -547,6 +618,13 @@ export function createReminders({
         await end(row, "pending", reason, now());
         continue;
       }
+      const again = row.channel === "dm" && problem.maybeUs && !problem.final ? refusedDm(row) : null;
+      if (again !== null) {
+        await end(row, "pending", reason, again);
+        continue;
+      }
+      // Now it's clear that it's about them.
+      if (problem.final) q("UPDATE deliveries SET refused = 0 WHERE did = ? AND letter = ? AND channel = ?").run(row.did, row.letter, row.channel);
       if (problem.final || wait === undefined) await end(row, "failed", reason);
       else await end(row, "pending", reason, now() + wait);
       note(`${row.channel}: couldn't send one (${reason})`);
@@ -648,8 +726,10 @@ export function createReminders({
   // Straight away, before the ledger knows: whatever is on its way out isn't
   // tried again, even if the same thing is turned back on a moment later.
   const stopSending = (did, channels) => {
-    for (const channel of channels)
+    for (const channel of channels) {
+      neverAgain("did = ? AND channel = ?", did, channel);
       q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND channel = ? AND status = 'sending'").run(did, channel);
+    }
   };
   const cantEmail = () => new ReminderError(503, "We can't send emails right now. Try again later.");
   // For an email that isn't a reminder, so the ledger has nothing to claim. But
@@ -1033,7 +1113,10 @@ export function createReminders({
       const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
       if (on && !fits(did, letter, when)) throw full();
-      if (!on) q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
+      if (!on) {
+        neverAgain("did = ? AND letter = ?", did, letter);
+        q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
+      }
       const done = await change({ did, item: letter, kind: "reminder", value: on ? "on" : "off", version }, () => {
         // A letter with no reminder yet gets a finished one, so it isn't added later.
         if (on ? endOldDay(did, letter) : !old) save(did, letter, when, version);

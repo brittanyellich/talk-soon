@@ -1053,6 +1053,7 @@ const WAITING = {
   OurDailyLimit: "we've sent as many as we allow in a day",
   E_RATE_LIMIT_EXCEEDED: "Cloudflare asked us to slow down",
   E_DAILY_LIMIT_EXCEEDED: "we've reached Cloudflare's daily limit",
+  SeveralRefused: "Bluesky refused DMs to three people in a row, so something may be wrong with our account",
 };
 // The rest of Cloudflare's codes are about our account or domain.
 const whyWaiting = (reason) => WAITING[reason] ??
