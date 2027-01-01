@@ -219,10 +219,11 @@ export function createReminders({
           .get(row.did, row.letter, row.channel);
         if (saved?.status === "stopping" || saved?.outcome === "off" || !addressOf(row)) [status, next] = ["off", 0];
       }
-      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?, outcome = NULL, retry_at = NULL
+      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?, outcome = NULL, retry_at = NULL,
+           due = CASE ? WHEN 'pending' THEN due END
          WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
            AND status IN ('sending', 'stopping', 'reporting') RETURNING 1`).get(
-        status, reason, next, row.did, row.letter, row.channel, row.attempt);
+        status, reason, next, status, row.did, row.letter, row.channel, row.attempt);
       if (!saved) return;
       // The letter moved to a later day while this was on its way out. If it
       // wasn't sent, the new day starts fresh. Otherwise that was the reminder.
@@ -415,6 +416,7 @@ export function createReminders({
     together(() => {
       dropUnconfirmed();
       tidyConfirmations(db, now());
+      q("UPDATE deliveries SET due = NULL WHERE status = 'off' AND due IS NOT NULL").run();
       for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -426,8 +428,8 @@ export function createReminders({
         const channels = pretend && r.test ? ["pretend"]
           : CHANNELS.filter((channel) => senders[channel] && addressOf({ did: r.did, channel }));
         for (const channel of channels)
-          q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try, test)
-             VALUES (?, ?, ?, 'pending', 0, ?)`).run(r.did, r.letter, channel, r.test);
+          q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try, test, due)
+             VALUES (?, ?, ?, 'pending', 0, ?, ?)`).run(r.did, r.letter, channel, r.test, at);
         q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ?`).run(r.did, r.letter);
       }
     });
@@ -1004,6 +1006,14 @@ export function createReminders({
              FROM deliveries WHERE status = 'pending' AND channel NOT IN (SELECT value FROM json_each(?))
            UNION ALL SELECT min(tell_at) FROM switches
            UNION ALL SELECT min(token_ends) FROM people WHERE confirmed = 0)`).get(paused()).at,
+    // When the oldest reminder that hasn't gone out was due, whatever it's
+    // waiting for, or null. What was turned off doesn't count.
+    oldestWaiting: () =>
+      q(`SELECT min(at) AS at FROM (
+           SELECT min(send_at) AS at FROM reminders WHERE done = 0
+           UNION ALL SELECT min(due) FROM deliveries WHERE status IN ('pending', 'sending')
+             OR (status = 'reporting' AND outcome = 'pending'))`).get().at,
+    isRestoring: choices.isRestoring,
     start: async () => {
       await choices.ready();
       await settle();

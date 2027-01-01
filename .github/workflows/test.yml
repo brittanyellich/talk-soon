@@ -19,4 +19,5 @@ jobs:
       # Nothing we use needs to run a script to install.
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - run: npm run build:site
       - run: npm test

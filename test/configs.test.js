@@ -87,7 +87,7 @@ test("a deploy can't set what's only for the dashboard", () => {
 });
 
 test("a plain setting can't have the same name as a key", () => {
-  for (const key of ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS"])
+  for (const key of ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"])
     refuses((c) => { c.vars[key] = "made-up-value"; }, new RegExp(`${key} is a key`));
   // And the value that was there by mistake isn't repeated.
   assert.ok(!problems((c) => { c.vars.LEDGER_KEY = "made-up-value"; }).join().includes("made-up-value"));

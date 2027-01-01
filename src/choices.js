@@ -68,7 +68,7 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     if (restoring || restore !== office().restore) throw closed();
     await opened();
   }
-  const closed = () => tryLater("Talk Soon is closed while we fix something. Your letters are safe in your account.");
+  const closed = () => Object.assign(tryLater("Talk Soon is closed while we fix something. Your letters are safe in your account."), { closed: true });
 
   const next = () => versionOf(db.get("UPDATE office SET count = count + 1 RETURNING restore, count"));
   const get = (did, item, kind) => db.get("SELECT * FROM choices WHERE did = ? AND item = ? AND kind = ?", did, item ?? "", kind);
@@ -147,6 +147,13 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     change,
     later,
     confirm,
+    // Whether a restore is unfinished. Throws if the ledger doesn't answer, or
+    // isn't ours.
+    async isRestoring() {
+      await ready();
+      const { restore, restoring } = await ask("state");
+      return restoring || restore !== office().restore;
+    },
     // For a new change. Taken before waiting for anything else, so the order
     // people asked in is the order that counts.
     async version() {

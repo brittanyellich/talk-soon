@@ -104,6 +104,15 @@ In both cases the site stays closed: nobody can sign in or change anything, and 
 
 This doesn't cover putting back an older copy of the same office.
 
+### Running online
+
+On Cloudflare there are three parts. The Worker meets every request first, counts it, and answers `/health`. The office has the main database, and answers everything else. The ledger has the second database, and the office can only meet it and ask it things.
+
+- **Waking up:** the office has one alarm, set for the next thing to do. It's set again after every request and every run, so a switch, a new date or connecting the DM account counts straight away. A daily job puts it back if it was ever lost.
+- **After a problem** it rests for a minute, or ten if the ledger won't let it in. The rest is saved, so neither a restart nor a visitor can cut it short.
+- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Three can be missing: the email list (no email goes out), the day Admin is open (it's closed) and `FORCE_OFF`.
+- **`/health`** says "OK" or "running late", and never why. A reminder that's more than 30 minutes late counts, even if sending was paused on purpose.
+
 ### Turning delivery off
 
 One switch stops every DM and email and keeps the person's choices. Everything queued is stopped, and the switch is checked again right before each send. A message already handed to Bluesky or an email provider can't be called back, but if that send fails it isn't tried again, even if delivery is back on by then. Turning it on again adds reminders for future letters only.

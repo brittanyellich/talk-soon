@@ -24,7 +24,7 @@ const database = { type: "durable-object", storage: "sqlite" };
 const SETTINGS = {
   name: "talk-soon",
   main: "dist/worker.js",
-  compatibility_flags: ["nodejs_compat", "global_fetch_strictly_public"],
+  compatibility_flags: ["global_fetch_strictly_public"],
   workers_dev: false,
   preview_urls: false,
   assets: { directory: "dist/public", binding: "ASSETS", run_worker_first: true, html_handling: "none" },
@@ -51,7 +51,7 @@ const SETTINGS = {
     logs: { enabled: true, invocation_logs: false, persist: true },
     traces: { enabled: false },
   },
-  secrets: { required: ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS"] },
+  secrets: { required: ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"] },
 };
 
 const FIXED = {

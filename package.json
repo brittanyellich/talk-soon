@@ -12,6 +12,7 @@
     "emails": "node src/email-preview.js",
     "reset": "node src/main.js --reset",
     "build": "esbuild public/real-session.js --bundle --format=esm --target=es2022 --outfile=dist/session.js --log-level=warning",
+    "build:site": "node scripts/build-site.js",
     "real": "npm run build && node src/real.js"
   },
   "dependencies": {
