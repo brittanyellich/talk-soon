@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runTool } from "../src/agent-tools.js";
+import { createFakeHost } from "../src/fake-host.js";
+import { openLocalLedger } from "../src/local-ledger.js";
+import { openDatabase } from "../src/node-database.js";
+import { PEOPLE } from "../src/people.js";
+import { createPretendSignIn } from "../src/pretend.js";
+import { createReminders } from "../src/reminders.js";
+import { createFakeSenders } from "../src/senders.js";
+import { startApp } from "../src/server.js";
+import { askForReminder, createLetters } from "../src/shared/letters.js";
+import { ENVELOPE, LETTER } from "../src/shared/names.js";
+
+// Our server can't see letters, so a tab that's been open for hours could ask for
+// something that isn't true any more: a reminder for a letter that was deleted,
+// or an old date.
+const robin = PEOPLE[0].did;
+const zone = "America/Los_Angeles";
+const [june, july, august] = ["2027-06-30", "2027-07-31", "2027-08-31"];
+const HOUR = 60 * 60_000;
+
+async function start(t) {
+  const s = { now: Date.parse("2026-12-31T20:00:00Z"), lost: false };
+  const now = () => s.now;
+  const host = createFakeHost({ people: PEOPLE });
+  const { ledger } = openLocalLedger({ now });
+  // `hold` is waited for before the ledger hears about a change.
+  const slow = new Proxy(ledger, { get: (_, name, all) => name === "ask" ? async (...input) => ledger.ask.call(all, ...input) : async (...input) => {
+    if (name === "record") await s.hold?.(...input);
+    return ledger[name](...input);
+  } });
+  s.reminders = createReminders({ startOn: true, db: openDatabase(), now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
+  const server = await startApp({ reminders: s.reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0, hostUrl: "http://localhost:1" });
+  t.after(() => { server.close(); s.reminders.close(); });
+  // The same as the app's own: an error has the answer's code and number.
+  s.api = async (method, path, input) => {
+    const res = await fetch(`http://localhost:${server.address().port}${path}`, {
+      method, headers: { authorization: `Pretend ${robin}`, "content-type": "application/json" }, body: input && JSON.stringify(input) });
+    const value = await res.json();
+    if (!res.ok) throw Object.assign(new Error(value.message), { code: value.error, version: value.version, status: res.status });
+    return value;
+  };
+  s.call = async (name, input) => host.call(robin, name, input);
+  s.letters = createLetters({ did: robin, call: async (_, name, input) => {
+    if (s.lost && name.endsWith("getRecord")) throw Object.assign(new Error("Not here"), { code: "RecordNotFound" });
+    return host.call(robin, name, input);
+  } });
+  // What a tab does with the letter it has on the page.
+  const ask = (path, more) => (letter, read = () => s.letters.envelope(letter.key)) =>
+    askForReminder(letter, { ask: (when) => s.api("PUT", path, { letter: letter.key, ...more, ...when }), read });
+  s.set = ask("/api/reminder");
+  s.turnOn = ask("/api/reminder/on", { on: true });
+  // A tab still running the code from before this.
+  s.old = (path, { key, opensOn, timeZone }, more) => s.api("PUT", path, { letter: key, opensOn, timeZone, ...more });
+  s.write = async () => {
+    const letter = await s.letters.seal({ text: "Made-up words", opensOn: june, timeZone: zone, now: s.now });
+    await s.set(letter);
+    return letter;
+  };
+  s.move = async (letter, opensOn) => {
+    const moved = await s.letters.changeDate(letter.key, { opensOn, timeZone: zone, now: s.now });
+    await s.set(moved);
+    return moved;
+  };
+  s.remove = async (letter) => {
+    await s.letters.remove(letter.key);
+    await s.api("DELETE", "/api/reminder", { letter: letter.key });
+  };
+  s.have = async () => (await s.api("GET", "/api/reminders")).reminders.map(({ opensOn, done }) => (done ? "off" : opensOn));
+  await s.api("PUT", "/api/dm", { on: true });
+  return s;
+}
+const refused = { status: 409, code: "LetterChanged", message: /Reload the page/ };
+
+test("moving a letter, and turning its reminder off and on, still work", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  assert.deepEqual(await s.have(), [june]);
+  const moved = await s.move(letter, july);
+  assert.deepEqual(await s.have(), [july]);
+  await s.old("/api/reminder/on", moved, { on: false });
+  assert.deepEqual(await s.have(), ["off"]);
+  assert.equal((await s.turnOn(moved)).opensOn, july);
+  assert.deepEqual(await s.have(), [july]);
+  await s.move(letter, august);
+  assert.deepEqual(await s.have(), [august]);
+});
+
+test("a tab open for hours can't bring back a deleted letter's reminder", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  await s.remove(letter);
+  s.now += 9 * HOUR;
+  for (const ask of [s.set, s.turnOn]) {
+    assert.equal(await ask(letter), null, "it's told the letter is gone");
+    assert.deepEqual(await s.have(), []);
+  }
+  // Turning it off doesn't leave anything behind either.
+  await s.old("/api/reminder/on", letter, { on: false });
+  assert.deepEqual(await s.have(), []);
+});
+
+test("a tab open for hours can't put an old date back", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  await s.move(letter, july);
+  s.now += 9 * HOUR;
+  for (const ask of [s.set, s.turnOn]) {
+    assert.equal((await ask(letter)).opensOn, july);
+    assert.deepEqual(await s.have(), [july]);
+  }
+});
+
+test("a tab with the old code is refused, and changes nothing", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  const moved = await s.move(letter, july);
+  for (const [path, more] of [["/api/reminder", {}], ["/api/reminder/on", { on: true }]]) {
+    await assert.rejects(s.old(path, letter, more), refused);
+    assert.deepEqual(await s.have(), [july]);
+  }
+  // Nothing to change is fine, and so is a letter we've never heard of.
+  await s.old("/api/reminder", moved);
+  await s.remove(letter);
+  for (const [path, more] of [["/api/reminder", {}], ["/api/reminder/on", { on: true }]])
+    await assert.rejects(s.old(path, letter, more), refused);
+  assert.deepEqual(await s.have(), []);
+  await s.old("/api/reminder", await s.letters.seal({ text: "Another", opensOn: june, timeZone: zone, now: s.now }));
+  assert.deepEqual(await s.have(), [june]);
+});
+
+test("a change between reading the letter and asking again wins", async (t) => {
+  const s = await start(t);
+  for (const ask of [s.set, s.turnOn]) {
+    const letter = await s.write();
+    await s.move(letter, july);
+    await assert.rejects(ask(letter, async () => {
+      const read = await s.letters.envelope(letter.key);
+      await s.remove(letter);
+      return read;
+    }), refused);
+    assert.deepEqual(await s.have(), []);
+
+    // Deleted, then back, then deleted again: the first deletion's number is old.
+    const back = async () => {
+      await s.remove(letter).catch(() => s.api("DELETE", "/api/reminder", { letter: letter.key }));
+      return { ...letter, opensOn: august };
+    };
+    await assert.rejects(ask(letter, back), refused);
+    assert.deepEqual(await s.have(), []);
+  }
+  const letter = await s.write();
+  await s.move(letter, july);
+  await assert.rejects(s.set(letter, async () => {
+    const read = await s.letters.envelope(letter.key);
+    await s.move(letter, august);
+    return read;
+  }), refused);
+  assert.deepEqual(await s.have(), [august]);
+});
+
+test("a deletion that's still being saved counts too", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  const moved = await s.letters.changeDate(letter.key, { opensOn: july, timeZone: zone, now: s.now });
+  let go, asked;
+  const held = new Promise((resolve) => (go = resolve));
+  const started = new Promise((resolve) => (asked = resolve));
+  s.hold = ({ value }) => value === "deleted" ? (asked(), held) : undefined;
+  // It has the newest number and a letter it read in time.
+  let removing;
+  await assert.rejects(s.set(moved, async () => {
+    const read = await s.letters.envelope(letter.key);
+    removing = s.remove(letter);
+    await started;
+    return read;
+  }), refused);
+  go();
+  await removing;
+  assert.deepEqual(await s.have(), []);
+});
+
+test("a letter that comes back after a host move gets its reminder again", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  // Left behind by the move, so the person removes its reminder.
+  s.lost = true;
+  await s.api("DELETE", "/api/reminder", { letter: letter.key });
+  assert.equal(await s.set(letter), null);
+  assert.deepEqual(await s.have(), []);
+  s.lost = false;
+  assert.equal((await s.set(letter)).opensOn, june);
+  assert.deepEqual(await s.have(), [june]);
+});
+
+test("an agent that tries again can't bring back a reminder for a letter deleted meanwhile", async (t) => {
+  const s = await start(t);
+  await s.letters.list(); // An agent can't make the Space.
+  const id = "6f1c2c52-7f5b-4c0e-9f3d-0a1b2c3d4e5f";
+  let deleted;
+  const create = (after) => runTool({
+    name: "create_letter", did: robin, reminders: s.reminders, now: s.now, appUrl: "http://localhost:1",
+    input: { id, text: "From an agent", opens_on: june, time_zone: zone },
+    call: async (_, name, input) => {
+      const answer = await s.call(name, input);
+      await after?.(name, input);
+      return answer;
+    },
+  });
+  await create();
+  const [{ key }] = await s.letters.list();
+  assert.deepEqual(await s.have(), [june]);
+  // It reads the letter, and it's deleted before it can ask for a reminder.
+  await create(async (name, { collection }) => {
+    if (deleted || !name.endsWith("getRecord") || collection !== LETTER) return;
+    deleted = true;
+    await s.letters.remove(key);
+    await s.reminders.remove(robin, key);
+  });
+  assert.ok(deleted);
+  assert.deepEqual(await s.have(), []);
+  // Later it saves the letter again, so that one really exists.
+  await create();
+  assert.deepEqual(await s.have(), [june]);
+});
+
+test("an agent that tries again doesn't undo a newer date", async (t) => {
+  const s = await start(t);
+  await s.letters.list();
+  const input = { id: "6f1c2c52-7f5b-4c0e-9f3d-0a1b2c3d4e5f", text: "From an agent", opens_on: june, time_zone: zone };
+  let reads = 0;
+  const create = (call = s.call) => runTool({ name: "create_letter", did: robin, reminders: s.reminders, now: s.now, appUrl: "http://localhost:1", input,
+    call: (_, name, about) => call(name, about) });
+  await create();
+  const [{ key }] = await s.letters.list();
+  await s.reminders.set(robin, key, { opensOn: july, timeZone: zone });
+  // The date changes again after it has read the letter for the second time.
+  const answer = await create(async (name, about) => {
+    const value = await s.call(name, about);
+    if (name.endsWith("getRecord") && about.collection === ENVELOPE && ++reads === 2)
+      await s.reminders.set(robin, key, { opensOn: august, timeZone: zone });
+    return value;
+  });
+  assert.equal(reads, 2);
+  assert.equal(answer.value?.saved, "already_saved");
+  assert.deepEqual(await s.have(), [august]);
+});
+
+test("nothing is asked again if the letter can't be read, or has no date", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  await s.move(letter, july);
+  const down = new Error("The host is down");
+  await assert.rejects(s.set(letter, async () => { throw down; }), down);
+  assert.equal(await s.set(letter, async () => ({ key: letter.key, timeZone: "UTC" })), null);
+  assert.deepEqual(await s.have(), [july]);
+});
+
+test("a made-up number is refused, whatever it looks like", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  await s.move(letter, july);
+  for (const version of ["", "0.0", "1.999", "999.0", 1, true, {}, ["1.1"], null])
+    await assert.rejects(s.old("/api/reminder", letter, { version }), refused, JSON.stringify(version));
+  assert.deepEqual(await s.have(), [july]);
+});
+
+// The app's pages can't be loaded here, so this reads them: a request to set a
+// reminder has to go through askForReminder, and deleting does the letter first.
+test("the app always asks this way, and deletes the letter before its reminder", () => {
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const asks = [...app.matchAll(/api\("PUT", "\/api\/reminder(\/on)?"/g)];
+  assert.equal(asks.length, 4);
+  // The fourth is for a letter that was just written, so nothing else knows it.
+  assert.equal([...app.matchAll(/ask: \(when\) => api\("PUT", "\/api\/reminder/g)].length, 3);
+  const remove = app.slice(app.indexOf("async function deleteLetter("));
+  assert.ok(remove.indexOf("await letters.remove(key)") < remove.indexOf('api("DELETE", "/api/reminder"'));
+  for (const file of ["pretend.js", "real-session.js"])
+    assert.match(readFileSync(new URL(`../public/${file}`, import.meta.url), "utf8"), /version: value\.version/);
+});

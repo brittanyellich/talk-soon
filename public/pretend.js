@@ -21,7 +21,7 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
       body: input && JSON.stringify(input),
     });
     const value = await res.json();
-    if (!res.ok) throw Object.assign(new Error(value.message), { code: value.error });
+    if (!res.ok) throw Object.assign(new Error(value.message), { code: value.error, version: value.version });
     return value;
   }
 

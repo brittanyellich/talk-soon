@@ -145,6 +145,8 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     ready,
     get,
     change,
+    // The versions of changes to one thing that are still on their way.
+    onTheirWay: (did, item) => [...going].filter((other) => other.did === did && other.item === item).map(({ version }) => version),
     later,
     confirm,
     // Whether a restore is unfinished. Throws if the ledger doesn't answer, or

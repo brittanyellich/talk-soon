@@ -25,7 +25,7 @@ const hasEnded = (error) => [TokenInvalidError, TokenRefreshError, TokenRevokedE
 const problem = (message, code) => Object.assign(new Error(message), { code });
 async function answer(res) {
   const value = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(problem(value.message ?? "That didn't work. Try again.", value.error), { status: res.status });
+  if (!res.ok) throw Object.assign(problem(value.message ?? "That didn't work. Try again.", value.error), { status: res.status, version: value.version });
   return value;
 }
 // One request to our own server.

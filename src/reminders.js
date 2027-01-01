@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { goneForGood } from "./bounces.js";
 import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
-import { SWITCHES } from "./ledger.js";
+import { compareVersions, SWITCHES } from "./ledger.js";
 import { MOST_WAITING, countConfirmation, countNote, countedNow, createSendLimits, tidyConfirmations } from "./limits.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
@@ -42,10 +42,11 @@ const DONE = `done = 1, opens_on = '', time_zone = '',
 const hash = (token) => createHash("sha256").update(token).digest("hex");
 
 export class ReminderError extends Error {
-  constructor(status, message, code) {
+  constructor(status, message, code, version) {
     super(message);
     this.status = status;
     if (code) this.code = code;
+    if (version) this.version = version;
   }
 }
 
@@ -312,6 +313,21 @@ export function createReminders({
   // One that's already waiting, or whose moment has passed, doesn't need room.
   const fits = (did, letter, when) => room(did) > 0 || nudgeAt(when) <= now() ||
     !!q(`SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND ${WAITING}`).get(did, letter);
+  // We can't see whether a letter still exists, or what its date is. So someone
+  // who wants to change what we have, or bring back what was deleted, first gets
+  // the number of the newest change we know of. Then they read the letter, and
+  // ask again with that number. If anything changed since, they're refused again.
+  // Without this, a tab left open for hours could bring back a deleted letter's
+  // reminder, or an old date. `seen` is the number they have, or null.
+  const checkSeen = (did, letter, seen) => {
+    if (seen === undefined) return; // One of our own.
+    const row = q("SELECT made_restore AS restore, made_count AS count FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
+    const versions = [row, choices.get(did, letter, "reminder"), choices.get(did, letter, "date")]
+      .filter(Boolean).map(({ restore, count }) => [restore, count]).concat(choices.onTheirWay(did, letter));
+    if (!versions.length) return; // Nothing here to change.
+    const newest = versions.sort(compareVersions).at(-1).join(".");
+    if (seen !== newest) throw new ReminderError(409, "This letter was changed somewhere else. Reload the page and try again.", "LetterChanged", newest);
+  };
   const full = () => new ReminderError(409, `You already have ${MOST_WAITING} letters waiting with reminders, and that's the most we can keep.`, "TooManyReminders");
   // Whether a letter's reminder already went out, or may have.
   const wentOut = (did, letter) =>
@@ -1079,7 +1095,9 @@ export function createReminders({
             WHERE did = ? AND letter = ? ORDER BY channel`).all(did, r.letter),
         })),
 
-    async set(did, letter, { opensOn, timeZone }) {
+    //
+    // For `seen`, here and in `turn`, see checkSeen.
+    async set(did, letter, { opensOn, timeZone }, seen) {
       checkLetter(letter);
       if (!isDate(opensOn) || !isTimeZone(timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
@@ -1088,6 +1106,7 @@ export function createReminders({
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.done || old?.test || !wanted(did)) return;
       if (old && old.opens_on === opensOn && old.time_zone === timeZone) return;
+      checkSeen(did, letter, seen);
       if (!old && !fits(did, letter, when)) throw full();
       const before = choices.get(did, letter, "reminder");
       // Brand new, so nobody has changed anything about it.
@@ -1103,7 +1122,7 @@ export function createReminders({
 
     // Turns one letter's nudge off or back on. It can't be turned on once it's
     // due, but off always counts: it may still be waiting to go out.
-    async turn(did, letter, { on, ...when }) {
+    async turn(did, letter, { on, ...when }, seen) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
       checkLetter(letter);
       if (!isDate(when.opensOn) || !isTimeZone(when.timeZone))
@@ -1112,6 +1131,9 @@ export function createReminders({
       const [version, dateVersion] = await choices.versions();
       const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
+      if (on) checkSeen(did, letter, seen);
+      // It's already gone, so there's nothing to turn off.
+      if (!on && !old && choices.get(did, letter, "reminder")?.value === "deleted") return;
       if (on && !fits(did, letter, when)) throw full();
       if (!on) {
         neverAgain("did = ? AND letter = ?", did, letter);

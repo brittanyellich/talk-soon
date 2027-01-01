@@ -320,8 +320,13 @@ If any of it isn't granted, the sign-in is ended and the person is told why.
 | Letter opened on the day before 9 AM | The nudge is cancelled. |
 | Letter deleted in the app | Both records and the reminder are removed. |
 | Changed in another app | The server can't see it. The next visit compares envelopes with reminders and fixes dates and missing reminders. |
+| A tab left open, after the letter was deleted or moved somewhere else | It can't bring back the reminder or the old date. See below. |
 | Letter missing at the account host | The reminder is kept and the app says the letter is missing. It might have been deleted, or a host move might have left it behind, so the person decides. |
 | Moved hosts | May leave Spaces behind. "Download my letters" gives a copy. |
+
+**Changing a reminder we already have.** The server can't see letters, so it can't tell whether a request is out of date. Every change has a number. To change a letter's date, turn its reminder on, or bring back one that was deleted, a request has to send the number of the newest change. Without it, or with an older one, the answer is 409 `LetterChanged` with the newest number, and nothing changes. The app then reads the letter from the person's account. If it's still there, the app asks again with that number and the date it just read. The number comes before the reading, so anything that changes in between is refused too. Turning off and deleting never need a number. Agents' tools do the same. A tab still running older code is refused, and told to reload.
+
+This doesn't close the last moment: a letter that's deleted just after it was read, while its reminder's deletion hasn't reached us yet. The deletion then arrives later and wins. If it never arrives, the letters page says the letter isn't in the account.
 
 ## Which hosts support private Spaces (checked 2026-12-31)
 
