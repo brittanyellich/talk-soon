@@ -138,6 +138,8 @@ function expectKeys(names, required) {
   if (missing.length) throw stop(`talk-soon doesn't have ${missing.join(", ")}. This command is only for later deploys, when everything is there.`);
   // A deploy would keep it, and Admin would stay open on that day.
   if (names.includes("ADMIN_OPEN_ON")) throw stop("ADMIN_OPEN_ON is saved as a secret, so this deploy wouldn't close Admin. Delete it in Cloudflare, then run this again. It always has to be added as plain text.");
+  // It would also stay hidden in Cloudflare, so nobody could see who can sign in.
+  if (names.includes("OPEN_TO_EVERYONE")) throw stop("OPEN_TO_EVERYONE is saved as a secret, so nobody can see who can sign in. Delete it in Cloudflare, then run this again. It always has to be added as plain text.");
   return `All ${required.length} keys and lists are there: OK`;
 }
 // A deploy keeps secrets, and removes plain settings that were only made in the
@@ -198,7 +200,8 @@ Ready to upload to talk-soon:
 ${again ? `  Keys and lists:      they stay as they are
 
 ${pauseNote(names)}
-Admin closes, because a deploy removes ADMIN_OPEN_ON.` : `  Who can sign in:     ${did}
+Admin closes, because a deploy removes ADMIN_OPEN_ON.
+A deploy removes OPEN_TO_EVERYONE too. Until you add it again, only people on the invite list can sign in, and everyone else's reminders wait.` : `  Who can sign in:     ${did}
   Email addresses:     ${emails.length}`}
 `);
     if ((await ask("Does this all match? Type yes to upload, or no to stop: ")).toLowerCase() !== "yes") throw stop("You chose to stop.");

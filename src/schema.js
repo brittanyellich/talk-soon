@@ -117,6 +117,9 @@ export const STEPS = [
    ALTER TABLE deliveries ADD COLUMN refused_turn INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE deliveries ADD COLUMN over INTEGER NOT NULL DEFAULT 0;
    CREATE INDEX deliveries_turn ON deliveries (turn);`,
+  `-- Who has signed in and hasn't deleted their account, for when no new people can
+   -- join. Only a keyed hash of each account.
+   CREATE TABLE joined (person TEXT PRIMARY KEY) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

@@ -42,6 +42,21 @@ test("no reminder is more than 30 minutes late", () => {
   late({ oldestWaiting: now - 30 * MINUTE - 1 }, "A reminder is more than 30 minutes late.");
 });
 
+test("while sending is paused, late reminders are fine for a day", () => {
+  const DAY = 24 * HOUR;
+  const text = "OK, but sending is paused";
+  const reason = "A reminder is more than 30 minutes late.";
+  const paused = (changes) => assert.deepEqual(checkHealth({ ...fine, ...changes }), { status: 200, text, reasons: [] });
+  paused({ paused: now });
+  paused({ paused: now - DAY, oldestWaiting: now - DAY });
+  paused({ paused: now - 9 * DAY });
+  late({ paused: now - DAY - 1, oldestWaiting: now - HOUR }, reason);
+  for (const value of [null, undefined, NaN, 0]) late({ paused: value, oldestWaiting: now - HOUR }, reason);
+  // Anything else still counts.
+  late({ paused: now, alarm: null }, "No alarm is set.");
+  late({ paused: now, oldestWaiting: undefined }, "We couldn't check for late reminders.");
+});
+
 test("no restore is unfinished", () => late({ restoring: true }, "A restore is unfinished."));
 
 test("Admin sees every reason at once", () => {

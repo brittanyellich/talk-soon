@@ -63,8 +63,9 @@ export class ReminderError extends Error {
 // replaced. `emailsPerDay` is the email service's limit, and `dmsPerDay`
 // is the most DMs this site sends in a day.
 // For `forceOff` and `startOn`, see switches.js.
-// `canReach(channel, to)` says whether this site may send to a DID or an address
-// at all. Online, it has to be given.
+// `canReach(channel, to, did)` says whether this site may send to a DID or an address
+// at all. `did` is whose message it is. Online, it has to be given.
+// `deleted(did)` runs in the same step as deleting an account.
 export function createReminders({
   db,
   now,
@@ -79,6 +80,7 @@ export function createReminders({
   forceOff,
   startOn,
   canReach,
+  deleted = () => {},
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -95,9 +97,9 @@ export function createReminders({
     canReach = () => true;
   }
   // If it can't be checked, the answer is no.
-  const reaches = (channel, to) => {
+  const reaches = (channel, to, did) => {
     try {
-      return channel === "pretend" || canReach(channel, to) === true;
+      return channel === "pretend" || canReach(channel, to, did) === true;
     } catch {
       return false;
     }
@@ -378,7 +380,7 @@ export function createReminders({
     // What the ledger said: nothing yet, "no answer", "yes", or why not.
     const asked = { answer: null, before: null };
     const stillAllowed = () =>
-      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to && reaches(row.channel, to) &&
+      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to && reaches(row.channel, to, row.did) &&
       !!q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel = ?
            AND attempt = ? AND status = 'sending'`).get(row.did, row.letter, row.channel, row.attempt);
     const stop = () => Object.assign(new Error("Stopped"), { stopped: true });
@@ -593,7 +595,7 @@ export function createReminders({
         continue;
       }
       // It waits, so a mistake in the list can't lose a reminder.
-      if (!reaches(row.channel, to)) {
+      if (!reaches(row.channel, to, row.did)) {
         uncount(row);
         finish(row, "pending", "NotOnTheList", now() + PAUSED);
         continue;
@@ -616,6 +618,7 @@ export function createReminders({
         await senders[row.channel].send({
           key: keyOf(row),
           to,
+          did: row.did,
           askLedger,
           // The last thing before it's handed over.
           stillAllowed: () => stillAllowed() && (limits.handingOver(row), true),
@@ -719,6 +722,8 @@ export function createReminders({
       q(`DELETE FROM deliveries WHERE did = ? AND NOT EXISTS
          (SELECT 1 FROM reminders r WHERE r.did = deliveries.did AND r.letter = deliveries.letter)`).run(did);
       q("DELETE FROM agents WHERE did = ? AND (made_restore, made_count) < (?, ?)").run(did, ...version);
+      const cameBack = q("SELECT 1 FROM choices WHERE did = ? AND kind <> 'reread' UNION SELECT 1 FROM reminders WHERE did = ? UNION SELECT 1 FROM agents WHERE did = ?").get(did, did, did);
+      if (!cameBack) deleted(did);
       const kept = (kind) => !!choices.get(did, undefined, kind);
       if (!["delivery", "dm", "address"].some(kept)) return q("DELETE FROM people WHERE did = ?").run(did);
       if (!kept("delivery")) q("UPDATE people SET delivery = 1 WHERE did = ?").run(did);
@@ -775,7 +780,7 @@ export function createReminders({
   // `counted` is its row in the limits.
   const sendNow = async ({ allowed, counted, ...message }) => {
     const mark = switches.mark("email");
-    if (isWaiting("email") || !mark || !reaches("email", message.to)) throw cantEmail();
+    if (isWaiting("email") || !mark || !reaches("email", message.to, message.did)) throw cantEmail();
     let sending = false;
     try {
       await email.send({
@@ -784,7 +789,7 @@ export function createReminders({
           sending = (await switches.check()).sending.on === true;
           if (!sending) throw cantEmail();
         },
-        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to) && allowed() &&
+        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to, message.did) && allowed() &&
           (countedNow(db, counted, now()), true),
       });
     } catch (problem) {
@@ -944,7 +949,7 @@ export function createReminders({
       const value = typeof address === "string" ? address.trim() : "";
       if (value.length > 254 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(value))
         throw new ReminderError(400, "That doesn't look like an email address.");
-      if (!reaches("email", value)) throw new ReminderError(409, "Talk Soon is still being tested, so it can't email that address yet.");
+      if (!reaches("email", value, did)) throw new ReminderError(409, "Talk Soon isn't open to everyone right now, so it can't email that address.");
       const p = person(did);
       if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);
@@ -1002,6 +1007,7 @@ export function createReminders({
             await sendNow({
               key: `changed/${hash(token)}`,
               to: before,
+              did,
               counted: counted.note,
               // `deleted` is for a deletion from before this, saved here since.
               allowed: () => !ended("deleted"),
@@ -1015,6 +1021,7 @@ export function createReminders({
           await sendNow({
             key: `confirm/${hash(token)}`,
             to: value,
+            did,
             counted: counted.confirmation,
             allowed: () => !ended("email") && person(did).token === hash(token), // Only the newest link.
             email: designs.confirm,
@@ -1225,6 +1232,9 @@ export function createReminders({
       if (!SWITCHES.includes(name) || typeof on !== "boolean") throw new ReminderError(400, "Choose a switch, and on or off.");
       return switches.set(name, on, choices.ready);
     },
+    // Messages we've started to send and don't know the end of yet. Ones that are
+    // only waiting for their turn, or to be tried again, aren't counted.
+    unfinished: () => q("SELECT count(*) AS n FROM deliveries WHERE status IN ('sending', 'stopping', 'reporting')").get().n,
     switches: switches.all,
     switchNumber: switches.number,
     // Whether the switches let this go out now. The ledger still has to agree.

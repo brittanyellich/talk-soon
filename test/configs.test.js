@@ -80,13 +80,13 @@ test("settings that aren't on the list fail", () => {
     ["queues", { consumers: [{ queue: "made-up" }] }],
   ])
     refuses((c) => { c[key] = value; }, new RegExp(`"${key}" isn't an allowed setting`));
-  for (const key of ["EXTRA", "SITE", "OPEN_TO_EVERYONE", "LOGIN_TEAM", "ADMIN_LOGIN"])
+  for (const key of ["EXTRA", "SITE", "LOGIN_TEAM", "ADMIN_LOGIN"])
     refuses((c) => { c.vars[key] = "x"; }, new RegExp(`${key} isn't an allowed plain setting`));
 });
 
 test("a deploy can't set what's only for the dashboard", () => {
-  for (const key of ["FORCE_OFF", "ADMIN_OPEN_ON"])
-    for (const value of ["", "2027-02-01"]) refuses((c) => { c.vars[key] = value; }, new RegExp(`${key} is only set in the dashboard`));
+  for (const key of ["FORCE_OFF", "ADMIN_OPEN_ON", "OPEN_TO_EVERYONE"])
+    for (const value of ["", "2027-02-01", "yes"]) refuses((c) => { c.vars[key] = value; }, new RegExp(`${key} is only set in the dashboard`));
 });
 
 test("a plain setting can't have the same name as a key", () => {

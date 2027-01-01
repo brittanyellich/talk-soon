@@ -1084,6 +1084,15 @@ function dmAccountPart({ api, account }) {
   ];
 }
 
+// Who can use the site now. See src/opening.js.
+const OPENING = {
+  yes: "Talk Soon is open to everyone.",
+  "no new people": "No new people can join. Anyone who has already signed in still can.",
+  missing: "Talk Soon isn't open yet. Only people on the invite list can sign in.",
+  unknown: "We don't recognise the opening setting, so only people on the invite list can sign in.",
+};
+const unfinishedSends = (n) => n === 1 ? "1 send is unfinished." : `${n || "No"} sends are unfinished.`;
+
 async function adminPage({ api, letters, render, say }) {
   const mine = turn;
   const answer = connecting;
@@ -1092,7 +1101,7 @@ async function adminPage({ api, letters, render, say }) {
     const problem = await api("POST", "/api/admin/dm-account/finish", answer).then(() => null, (failed) => failed);
     say(problem ? problem.message : "The Bluesky account is connected.");
   }
-  const { totals, tests, pretend, switches, waits, dmAccount } = await api("GET", "/api/admin");
+  const { totals, tests, pretend, switches, waits, dmAccount, opening, unfinished } = await api("GET", "/api/admin");
   const error = errorLine();
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
@@ -1109,16 +1118,21 @@ async function adminPage({ api, letters, render, say }) {
       await render();
     }) }, "Delete test letter"))));
   showTests(tests);
+  const sends = el("p", {}, unfinishedSends(unfinished));
   const watch = setInterval(async () => {
     if (mine !== turn) return clearInterval(watch);
     // Leave the list alone while a keyboard user is in it.
     if (list.contains(document.activeElement)) return;
     const next = await api("GET", "/api/admin").catch(() => null);
-    if (next && mine === turn) showTests(next.tests);
+    if (!next || mine !== turn) return;
+    showTests(next.tests);
+    sends.textContent = unfinishedSends(next.unfinished);
   }, 5000);
   return [
     el("h1", {}, "Admin"),
+    opening && el("p", {}, OPENING[opening]),
     ...switchList({ api, switches }),
+    sends,
     waits.length > 0 && el("ul", {}, waits.map(({ channel, until, reason }) =>
       el("li", {}, `${CHANNEL[channel]}s are waiting until ${moment(until)}: ${whyWaiting(reason)}.`))),
     ...(dmAccount ? dmAccountPart({ api, account: dmAccount }) : []),

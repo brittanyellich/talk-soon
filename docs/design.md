@@ -66,6 +66,7 @@ It stores:
 | dm_account | Talk Soon's own Bluesky sign-in, encrypted |
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
+| joined | a keyed hash of each account that has signed in and hasn't been deleted |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -86,9 +87,29 @@ Two switches stop sending for everyone: one for everything, one only for DMs. A 
 
 While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
 
-### Before it's open to everyone
+### Who can use it
 
-Until then, messages can only reach a few people. DMs only go to people who can sign in, and every kind of email only goes to addresses on a list kept in Cloudflare. If the list is missing, blank or has a mistake in it, no email goes out.
+`OPEN_TO_EVERYONE` is a setting in Cloudflare's dashboard. It's read each time it's needed, so a change counts for everyone without a new sign-in.
+
+| Setting | Who can sign in and get messages |
+|---|---|
+| `yes` | Everyone |
+| `no new people` | Anyone who has joined, and people on the invite list |
+| Missing, or anything else | Only people on the invite list |
+
+It has to match exactly, so a typing mistake never opens it. Everyone else's reminders wait, and go out if the setting is put right. It only says who can be reached. It can't turn sending on. Unsubscribing works whatever it says. Admin shows which of these counts now. A deploy removes the setting, so it has to be added again after each one.
+
+**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing. Deleting the account removes it in the same step, along with every session. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
+
+The list was filled once, from everyone we already kept something for. If that fails, nothing is saved and the site stays closed until it works.
+
+While the ledger's key is being replaced, hashes made with either key count. Each one is made again with the new key the next time that person's page gets a new session. Anyone who hasn't come back by the time the old key goes has to sign in again while the site is open to everyone. The same goes for everyone if the main database is lost, because the list goes with it.
+
+**When someone is refused,** the answer doesn't say who is on the invite list or has joined. While only the invite list counts, they're refused before they go to their account host, with the same answer as for a handle that doesn't exist. Under `no new people` that would let anyone find out who uses Talk Soon by trying handles. So everyone goes to their host first, and we only say no once we know it's really them.
+
+### The invite list
+
+Without `OPEN_TO_EVERYONE`, messages can only reach a few people. DMs only go to people on the invite list, and every kind of email only goes to addresses on a list kept in Cloudflare. If the list is missing, blank or has a mistake in it, no email goes out.
 
 It's checked when someone adds an address, before the ledger is asked, and again right before a message is handed over. A reminder for anyone else waits and doesn't use up a try, so a mistake in the list can't lose it. The list only says who can be reached. It can't turn sending on.
 
@@ -111,9 +132,9 @@ On Cloudflare there are three parts. The Worker meets every request first, count
 
 - **Waking up:** the office has one alarm, set for the next thing to do. It's set again after every request and every run, so a switch, a new date or connecting the DM account counts straight away. A daily job puts it back if it was ever lost.
 - **After a problem** it rests for a minute, or ten if the ledger won't let it in. The rest is saved, so neither a restart nor a visitor can cut it short. It only holds back the alarm. The daily job still runs at its own time, and sends what's due if the ledger lets it in.
-- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Three can be missing: the email list (no email goes out), the day Admin is open (it's closed) and `FORCE_OFF`.
+- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Four can be missing: the email list (no email goes to it), the day Admin is open (it's closed), `FORCE_OFF`, and `OPEN_TO_EVERYONE` (only the invite list counts).
 - **Only https:** every answer tells the browser to use only https for this address for the next day (`strict-transport-security`). It doesn't cover other names under ours. It can be made longer once it has worked for a while.
-- **`/health`** says "OK" or "running late", and never why. A reminder that's more than 30 minutes late counts, even if sending was paused on purpose.
+- **`/health`** says "OK", "OK, but sending is paused" or "running late", and never why. A reminder that's more than 30 minutes late counts. While sending is paused for everyone it says so, and late reminders don't count for the first 24 hours. After that they do, so a forgotten pause gets noticed. `HEAD` gets the same answer with no words.
 
 ### Turning delivery off
 
@@ -129,7 +150,7 @@ This deletes everything the server holds about the person, apart from what the l
 
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It also says who can use the site now, and how many sends are unfinished: ones we've started and don't know the end of yet. Ones that are only waiting aren't counted. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 
@@ -288,7 +309,7 @@ rpc:at.talksoon.signIn?aud=did:web:talksoon.at%23talksoon
 If any of it isn't granted, the sign-in is ended and the person is told why.
 
 **Signing in**
-1. Our server looks up the handle and checks the person is invited. This happens before they're sent anywhere. Someone who isn't invited gets the same answer as a handle that doesn't exist or whose host doesn't reply.
+1. Our server looks up the handle. If only the invite list counts, it also checks they're on it, before they're sent anywhere. See [Who can use it](#who-can-use-it).
 2. The browser goes to their account host and comes back. The browser holds the sign-in, and our server never sees it. A page to return to is only followed if it's one of ours.
 3. The browser asks the host for a token made out to our server, and swaps it for a cookie that lasts 12 hours. When that runs out, the browser does this again by itself.
 

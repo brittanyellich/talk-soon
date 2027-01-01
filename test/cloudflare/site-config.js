@@ -23,7 +23,6 @@ const settings = {
   ...JSON.parse(readFileSync(keysFile, "utf8")),
   ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, INVITED_DIDS: ROBIN, DM_ACCOUNT_DID: US,
   ALLOWED_EMAILS: "robin@example.com", EMAILS_PER_DAY: "200",
-  OPEN_TO_EVERYONE: "yes", // Left over by mistake. It changes nothing.
   ADMIN_OPEN_ON: new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }),
   ...(forceOff !== undefined && { FORCE_OFF: forceOff }),
 };

@@ -268,7 +268,7 @@ test("--again uploads the code and leaves the keys and lists alone", async (t) =
   assert.equal(input, undefined);
   assert.equal(settings.CLOUDFLARE_API_TOKEN, TOKEN);
   const text = s.shown.join("\n");
-  for (const part of [COMMIT, fingerprint(s.root), "they stay as they are", "Admin closes, because a deploy removes ADMIN_OPEN_ON"]) assert.ok(text.includes(part), part);
+  for (const part of [COMMIT, fingerprint(s.root), "they stay as they are", "Admin closes, because a deploy removes ADMIN_OPEN_ON", "A deploy removes OPEN_TO_EVERYONE too"]) assert.ok(text.includes(part), part);
   assert.ok(!/Who can sign in|Email addresses|email addresses/.test(text));
   assert.ok(!text.includes(TOKEN));
   assert.match(s.shown.at(-1), new RegExp(`Version ID: ${VERSION}$`));
@@ -447,6 +447,11 @@ test("what's uploaded is what was checked, even if something changes during the 
     ]) makesKeys.push((await refuses(t, { again, says }, isChanged)).keys);
     assert.ok(makesKeys.every((keys) => keys === undefined), "no keys were made");
   }
+});
+
+test("--again stops if who can sign in is hidden", async (t) => {
+  const { after } = await refuses(t, { again: true, says: { list: good(listOf([...KEYS, "OPEN_TO_EVERYONE"])) } }, /^OPEN_TO_EVERYONE is saved as a secret.*Delete it in Cloudflare/);
+  assert.deepEqual(after, ALL.slice(0, 5));
 });
 
 test("--again stops if a deploy wouldn't close Admin", async (t) => {

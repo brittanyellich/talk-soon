@@ -92,7 +92,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
   // Their account host's word for who they are, good for one use within a minute.
   const proof = async (person) =>
     (await toHost(person, "GET", "com.atproto.server.getServiceAuth", { aud: config.service, lxm: SIGN_IN_METHOD })).token;
-  const openSession = async (person) => ask("POST", "/api/session", { token: await proof(person) });
+  const openSession = async (person, again) => ask("POST", "/api/session", { token: await proof(person), again });
 
   function be(person) {
     me = person;
@@ -249,7 +249,13 @@ export async function createSession({ el, render, changed, keepWriting }) {
             // Our own session is shorter than their sign-in. Open another, once.
             if (error.status !== 401 || !did || deleted) throw error;
             check();
-            await openSession(person);
+            try {
+              await openSession(person, true);
+            } catch (refused) {
+              // The account was deleted somewhere else, so this page can't go on.
+              if (refused.code === "SignInEnded") end(person);
+              throw refused;
+            }
             check();
             return send(method, path, input);
           }

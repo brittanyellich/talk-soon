@@ -118,9 +118,10 @@ export function createHost({ host, signIn, origin }) {
 // `read` gives what's in one of our own files. `allows` says whether we answer a
 // request at all. `adminOpen` says whether Admin is open now: online it's closed
 // on most days, and if this isn't given, it's always closed.
+// `opening` gives who can use the site, for Admin: see opening.js.
 // `dmAccount` is our own account, if this site sends DMs. `limits` counts
 // requests by account.
-export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, dmAccount, limits }) {
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, opening, dmAccount, limits }) {
   const documents = { ...signIn.documents, ...dmAccount?.documents };
   const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // The logo from the app's page, linking home from another page.
@@ -216,7 +217,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     "GET /api/admin": async (did) => ({
       totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
       switches: Object.fromEntries(Object.entries(await reminders.switches()).filter(([name]) => hasSwitch(name))),
-      waits: reminders.waits(),
+      waits: reminders.waits(), unfinished: reminders.unfinished(),
+      ...(opening && { opening: opening() }),
       ...(dmAccount && { dmAccount: { did: dmAccount.did, ...dmAccount.status() } }),
     }),
     ...(dmAccount && {

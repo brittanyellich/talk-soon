@@ -278,3 +278,20 @@ test("a sign-in that fails says who's still signed in, if anyone", async (t) => 
   await shows(session, "sam");
   assert.equal(session.note, "That sign-in didn't finish. You're signed in as sam.");
 });
+
+test("a page whose account was deleted somewhere else is signed out, and doesn't sign in again by itself", async (t) => {
+  for (const [error, ends] of [["SignInEnded", true], ["SignInAgain", false]]) {
+    const b = browser(t);
+    b.signIn("robin");
+    const session = await b.open();
+    const asked = [];
+    globalThis.fetch = async (path, { body }) => {
+      if (path === "/api/session") asked.push(JSON.parse(body).again);
+      return Response.json({ error: path === "/api/session" ? error : "SignInAgain", message: "Sign in again." }, { status: 401 });
+    };
+    await assert.rejects(session.connect().api("GET", "/api/settings"), ends ? /not signed in as the same person/ : /Sign in again/);
+    assert.deepEqual(asked, [true]);
+    assert.equal(session.connect().did, ends ? null : "robin");
+    assert.deepEqual(b.notes, ends ? ["Your sign-in has ended. Sign in again."] : []);
+  }
+});

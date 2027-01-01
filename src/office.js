@@ -9,9 +9,10 @@ import { createEmailSender } from "./email-sender.js";
 import { SENDING_DOMAIN } from "./emails.js";
 import { createApp } from "./handler.js";
 import { checkHealth } from "./health.js";
+import { createOpening } from "./opening.js";
 import { createRealSignIn } from "./real-sign-in.js";
-import { createRecipients } from "./recipients.js";
 import { createReminders } from "./reminders.js";
+import { prepareSchema } from "./schema.js";
 import { createSessions } from "./sessions.js";
 
 // The online site, apart from what's only on Cloudflare: that's in worker.js.
@@ -48,11 +49,12 @@ async function readClientKey(text) {
 }
 
 // `env` has the settings and keys. Without one it needs, the site doesn't open,
-// and a closed site sends nothing. Three can be missing:
+// and a closed site sends nothing. Four can be missing:
 //   ALLOWED_EMAILS   then no email goes out
 //   ADMIN_OPEN_ON    then Admin is closed
 //   FORCE_OFF        then nothing is forced off
-// The last two are read each time, not only when it opens.
+//   OPEN_TO_EVERYONE then only the invite list counts: see opening.js
+// The last three are read each time, not only when it opens.
 //
 // `alarms` has `get()` and `set(time)`. There's only ever one alarm, and while
 // it's running `get()` gives null. `mail` is Cloudflare's way to send email.
@@ -67,7 +69,15 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   const keyedWith = (key) => (label, value) => createHmac("sha256", key).update(JSON.stringify(["limits", label, value])).digest("base64url");
   const clientKey = await readClientKey(need(env, "DM_CLIENT_KEY"));
 
-  const canReach = createRecipients({ people: invited, emails: env.ALLOWED_EMAILS });
+  const keys = {
+    keyed: keyedWith(key),
+    // While the ledger's key is being replaced, what the old one made still counts.
+    keyedBefore: env.LEDGER_KEY_OLD ? keyedWith(env.LEDGER_KEY_OLD) : undefined,
+  };
+  prepareSchema(db);
+  const opening = createOpening({ db, now, people: invited, emails: env.ALLOWED_EMAILS, setting: () => env.OPEN_TO_EVERYONE, ...keys });
+  const { canReach } = opening;
+  const sessions = createSessions({ db, now, service, identity });
   let reminders;
   const dmAccount = await createDmAccount({
     db, did, origin, clientKey, sessionKey: need(env, "DM_SESSION_KEY"), identity, now, fetch,
@@ -77,20 +87,22 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     db, now, ledger, appUrl: origin, log, canReach, sendingDomain: SENDING_DOMAIN,
     forceOff: () => env.FORCE_OFF,
     emailsPerDay: needNumber(env, "EMAILS_PER_DAY"),
-    keyed: keyedWith(key),
-    // While the ledger's key is being replaced, what the old one made still counts.
-    keyedBefore: env.LEDGER_KEY_OLD ? keyedWith(env.LEDGER_KEY_OLD) : undefined,
+    ...keys,
+    deleted: (did) => {
+      opening.leave(did);
+      sessions.closeAll(did);
+    },
     senders: {
       dm: createDmSender({ did, prepare: dmAccount.prepare, now }),
-      email: createEmailSender({ binding: mail, allowed: (to) => canReach("email", to) }),
+      email: createEmailSender({ binding: mail, allowed: (to, did) => canReach("email", to, did) }),
     },
   });
-  const sessions = createSessions({ db, now, service, identity });
   const app = createApp({
     reminders, admins, dmAccount, limits, read, log,
     allows: onlyPlain,
     adminOpen: () => isAdminDay(env.ADMIN_OPEN_ON, now()),
-    signIn: createRealSignIn({ origin, service, identity, sessions, invited }),
+    signIn: createRealSignIn({ origin, service, identity, sessions, opening }),
+    opening: opening.state,
     clock: { now },
   });
   const hosts = [new URL(origin).host];
@@ -100,6 +112,14 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   const keep = (name, at) =>
     db.run("INSERT INTO times (name, at) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET at = excluded.at", name, at);
 
+  // When sending was paused for everyone, or null if it's on. Looked at after
+  // every request and every run, so a new pause is saved straight away.
+  const pausedAt = () => {
+    if (reminders.isOn("email")) db.run("DELETE FROM times WHERE name = 'paused'");
+    else if (!timeOf("paused")) keep("paused", now());
+    return timeOf("paused") || null;
+  };
+
   let running = 0;
   // The daily job is due a day after it last finished, and at once on a new site.
   // If it fails, it waits ten minutes before trying again.
@@ -108,6 +128,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   // sooner is left alone, unless it should have rung by now: then it's set again,
   // in case it was lost. After a problem, it's never sooner than the rest we need.
   async function setAlarm() {
+    pausedAt();
     const next = () => Math.max(Math.min(reminders.nextDue() ?? Infinity, nextDaily()), timeOf("rest"), now());
     const set = await alarms.get();
     const at = next(); // After waiting, so it knows about anything newer.
@@ -194,7 +215,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
       return checkHealth({
         now: now(), office: 0, ledger: took, restoring,
         alarm: (await alarms.get()) ?? (running ? timeOf("alarm") : null),
-        tidied: timeOf("tidied") || null, oldestWaiting: reminders.oldestWaiting(),
+        tidied: timeOf("tidied") || null, oldestWaiting: reminders.oldestWaiting(), paused: pausedAt(),
       });
     },
   };
