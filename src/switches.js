@@ -30,6 +30,8 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
   // Makes sure the ledger has the newest pause. False if it may not.
   async function tell(name) {
     for (let i = 0; i < 3; i++) {
+      // It's newer than any pause, and settles this itself.
+      if (isTurningOn(name)) return false;
       const { is_on, number, tell_at } = get(name);
       if (is_on || tell_at === null) return true;
       save(name, false, number, now() + MINUTE); // When to try again, if this fails.
@@ -66,17 +68,22 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
   }
 
   // Once it's done, nothing newer has happened and the ledger agreed.
-  async function turnOn(name) {
+  // Its number is taken first, before waiting for anything, so a pause that
+  // comes later always has a higher one. `ready` is what to wait for.
+  async function turnOn(name, ready = async () => {}) {
     const number = (get(name)?.number ?? 0) + 1;
     pause(name, number);
     turningOn.set(name, number);
     let answer;
     try {
-      answer = await ask("setSwitch", name, true, number);
-    } catch {
-      // It may have been turned on there. The newer pause below settles it.
+      await ready();
+      if (get(name).number !== number) return; // So this does nothing.
+      answer = await ask("setSwitch", name, true, number).catch(() => {
+        // It may have been turned on there. The newer pause below settles it.
+      });
+    } finally {
+      if (turningOn.get(name) === number) turningOn.delete(name);
     }
-    if (turningOn.get(name) === number) turningOn.delete(name);
     if (get(name).number !== number) return; // There's a newer change.
     if (answer?.on === true && answer.number === number) save(name, true, number, null);
     else pause(name, Math.max(number, answer?.number ?? 0) + 1);
@@ -101,8 +108,8 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
 
     // Gives whether it's on now, and if the ledger has that too. A pause works
     // even if the ledger can't be asked. Turning on has to hear back from it.
-    async set(name, on) {
-      if (on) await turnOn(name);
+    async set(name, on, ready) {
+      if (on) await turnOn(name, ready);
       else pause(name);
       const saved = await tell(name);
       return { on: isOn(name), saved };
@@ -111,7 +118,7 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
     // Tells the ledger about any pause it may not have.
     async settle() {
       for (const { name } of db.all("SELECT name FROM switches WHERE tell_at <= ?", now()))
-        if (!isTurningOn(name)) await tell(name);
+        await tell(name);
     },
 
     // For Admin. `saved` is false if the ledger may not have it yet.

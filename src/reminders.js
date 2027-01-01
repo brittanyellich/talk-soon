@@ -586,7 +586,7 @@ export function createReminders({
       await email.send({
         ...message,
         async askLedger() {
-          sending = (await choices.ask("switches")).sending.on === true;
+          sending = (await switches.check()).sending.on === true;
           if (!sending) throw cantEmail();
         },
         stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && allowed(),
@@ -950,8 +950,7 @@ export function createReminders({
     // ledger says. A message the service already has can't be called back.
     async setSwitch(name, on) {
       if (!SWITCHES.includes(name) || typeof on !== "boolean") throw new ReminderError(400, "Choose a switch, and on or off.");
-      if (on) await choices.ready();
-      return switches.set(name, on);
+      return switches.set(name, on, choices.ready);
     },
     switches: switches.all,
     // Whether the switches let this go out now. The ledger still has to agree.

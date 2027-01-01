@@ -223,6 +223,71 @@ test("a pause while turning on is waiting wins, whichever answer comes first", a
   assert.deepEqual(await s.reminders.setSwitch("sending", true), ON);
 });
 
+test("whichever was asked for last wins, even while the site is still starting", async (t) => {
+  for (const name of ["sending", "dms"]) for (const cold of [false, true]) for (const last of [false, true]) {
+    const s = await setup(t);
+    await s.reminders.setSwitch(name, last);
+    if (cold) s.restart();
+    // Hold up each answer in turn, so they can come back in any order.
+    for (const slow of ["state", "switches", "setSwitch", null]) {
+      const gate = Promise.withResolvers();
+      if (slow) s.meanwhile(slow, () => gate.promise);
+      const first = s.reminders.setSwitch(name, !last);
+      const second = s.reminders.setSwitch(name, last);
+      for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+      gate.resolve();
+      await Promise.all([first, second]);
+      delete s.during[slow];
+      assert.deepEqual([await s.on(name), s.ledgerSays(name)], [last, last], `${name} ${cold} ${last} ${slow}`);
+      if (cold) s.restart();
+      assert.equal(await s.on(name), last);
+    }
+  }
+});
+
+test("an older on does nothing at all if a pause came while the site was starting", async (t) => {
+  for (const name of ["sending", "dms"]) for (const broken of [false, true]) {
+    const s = await setup(t);
+    await s.reminders.setSwitch(name, false);
+    s.restart();
+    s.packets = [];
+    // The site is slow to start, or can't.
+    const gate = Promise.withResolvers();
+    s.during.state = () => gate.promise;
+    const on = s.reminders.setSwitch(name, true).catch((error) => error);
+    assert.deepEqual(await s.reminders.setSwitch(name, false), OFF);
+    if (broken) gate.reject(new Error("made-up"));
+    else gate.resolve();
+    const answer = await on;
+    if (broken) assert.equal(answer.status, 503);
+    else assert.deepEqual(answer, OFF);
+    assert.ok(s.packets.every(([, , [, value]]) => value === false), "the ledger never hears it");
+    assert.deepEqual([await s.on(name).catch(() => false), s.ledgerSays(name)], [false, false]);
+  }
+});
+
+test("turning on twice at once works, even if it runs in between", async (t) => {
+  const s = await setup(t);
+  await s.reminders.setSwitch("sending", false);
+  const gate = Promise.withResolvers();
+  let second;
+  s.meanwhile("setSwitch", async () => {
+    s.meanwhile("setSwitch", () => gate.promise);
+    second = s.reminders.setSwitch("sending", true);
+  });
+  await s.reminders.setSwitch("sending", true);
+  await s.reminders.tick();
+  gate.resolve();
+  assert.deepEqual([await second, s.ledgerSays()], [ON, true]);
+});
+
+test("if the site is closed, turning on says so and leaves it paused", async (t) => {
+  const s = await setup(t);
+  s.ledger.ask = () => ({ closed: true });
+  await assert.rejects(s.restart().setSwitch("sending", true), { status: 503, message: /closed while we fix something/ });
+  assert.equal(s.reminders.isOn("email"), false);
+});
+
 test("turning on while a pause is being saved wins, if it's newer", async (t) => {
   const s = await setup(t);
   s.meanwhile("setSwitch", async () => assert.deepEqual(await s.reminders.setSwitch("sending", true), ON));
@@ -286,7 +351,14 @@ test("if the two disagree, it's paused until an admin turns it on again", async 
   held.force = undefined;
   await held.reminders.switches();
   assert.equal(held.reminders.isOn("email"), false);
-  // It also notices when the ledger refuses a reminder.
+  // It also notices when it's about to send another kind of email.
+  const email = await setup(t);
+  email.ledger.setSwitch("sending", false);
+  await assert.rejects(email.reminders.setEmail(robin, "robin@example.com"), BUSY);
+  email.ledger.setSwitch("sending", true);
+  await assert.rejects(email.reminders.setEmail(robin, "robin@example.com"), BUSY);
+  assert.equal(email.went("email"), 0);
+  // And when the ledger refuses a reminder.
   const s = await setup(t);
   await s.reminders.set(robin, KEY, when);
   s.ledger.setSwitch("sending", false);
