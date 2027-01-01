@@ -105,13 +105,19 @@ const CONFIRMATIONS = [
   { column: "person", most: 3, within: HOUR },
   { column: "person", most: 5, within: DAY },
   { column: "address", most: 3, within: DAY },
-  { most: 100, within: DAY },
 ];
+// For the whole site. Never more than half of what the email service sends in a
+// day, so there's always room for reminders.
+const EVERYONE = 100;
 
-// Counts one confirmation email, or refuses it. Call it inside the same
-// `db.together` that saves the address, so they're both saved or neither is.
-// `hash(label, value)` can't be async, because `together` can't wait.
-export function countConfirmation(db, { did, email, now, hash }) {
+// Counts one confirmation email, or refuses it. Call it inside `db.together`,
+// before the ledger hears about the new address: after that, a refusal would
+// lose the old one. `hash(label, value)` can't be async, because `together`
+// can't wait. `emailsPerDay` is the email service's limit. If that's missing or
+// makes no sense, the limit for the whole site is still 100.
+export function countConfirmation(db, { did, email, now, hash, emailsPerDay, dms = false }) {
+  const half = Number.isSafeInteger(emailsPerDay) && emailsPerDay > 0 ? Math.max(1, Math.floor(emailsPerDay / 2)) : EVERYONE;
+  const limits = [...CONFIRMATIONS, { most: Math.min(EVERYONE, half), within: DAY }];
   const row = {
     person: hash("confirmation-email/person", did),
     address: hash("confirmation-email/address", email.trim().toLowerCase()),
@@ -119,7 +125,7 @@ export function countConfirmation(db, { did, email, now, hash }) {
   if (!Object.values(row).every((value) => typeof value === "string" && value)) throw new Error("No hash");
   // The oldest one that still fills each limit. There's room again when it's
   // too old to count.
-  const free = CONFIRMATIONS.map(({ column, most, within }) => {
+  const free = limits.map(({ column, most, within }) => {
     const filling = db.get(
       `SELECT sent FROM confirmation_emails WHERE sent > ? ${column ? `AND ${column} = ?` : ""}
        ORDER BY sent DESC LIMIT 1 OFFSET ${most - 1}`,
@@ -130,6 +136,8 @@ export function countConfirmation(db, { did, email, now, hash }) {
   if (wait > 0) {
     const minutes = Math.ceil(wait / MINUTE);
     const when = minutes === 1 ? "a minute" : minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "an hour" : `${Math.ceil(minutes / 60)} hours`;
+    if (free.at(-1) > now)
+      throw tooMany(`We've sent all the confirmation emails we can for now. Try again in ${when}.${dms ? " Bluesky DMs still work." : ""}`, Math.ceil(wait / 1000));
     // Doesn't say which limit: it could be about someone else's tries.
     throw tooMany(`Too many confirmation emails. Try again in ${when}.`, Math.ceil(wait / 1000));
   }

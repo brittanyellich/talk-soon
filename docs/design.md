@@ -138,7 +138,22 @@ What we do with each answer from Cloudflare:
 - A site that isn't the live one has to say which address it may email. The sender refuses every other one.
 - With email on, the app won't start unless its own address is https, or this computer.
 
-Before real emails go out, each one needs an unsubscribe link that works without signing in. Like confirming, opening it should only show a button. For now the link goes to Settings.
+### Unsubscribing
+
+Every reminder email has a link that works without signing in, and the same link for the mail app's own unsubscribe button. Opening it only shows a button, because mail scanners open links. Using it deletes the address, like removing it in Settings. Nothing else changes.
+
+- **The link holds 32 random bytes** and nothing about the person. It's made for the first reminder to an address and stays the same, so old emails work too. It's deleted whenever the address is, so it can't remove a newer one.
+- **We only say it worked** once the address is gone from our database and the ledger has agreed. Otherwise the page says to try again. That includes when the site is closed after a restore, even if we don't know the link.
+- **A link that isn't in use** always gets the same answer, whether or not it ever worked.
+- **The page** has no script and loads nothing else. It doesn't read cookies, or say whose link it is.
+- **Mail apps send the request from their own servers,** so this is the one address that doesn't check which site a request comes from.
+- **The link must never be logged,** so request logs stay off.
+
+### Limits on confirmation emails
+
+They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and 100 a day for the whole site. The site never uses more than half of the email service's daily limit, if we've set what that is. A try counts even if the email doesn't go out.
+
+We keep the time, and keyed hashes of the account and the address, for a day. Deleting an account doesn't remove them, or deleting and coming back would reset the limits.
 
 ## Agents
 
@@ -231,6 +246,6 @@ Nobody has signed in or created a Space to test this. After sign-in, `MethodNotI
 - [x] Buy talksoon.at (2026-12-31)
 - [ ] Set up its DNS
 
-Still needed: publishing the record types, reviewing sign-in and the service token, the DM account, an email provider, limits on confirmation emails, an unsubscribe link in each email, and deciding how long backups keep deleted data, then saying so in the app.
+Still needed: publishing the record types, reviewing sign-in and the service token, the DM account, an email provider, and deciding how long backups keep deleted data, then saying so in the app.
 
 A shutdown plan, because letters can wait years: tell everyone with a waiting letter first, through the reminders they chose and in the app, with time to download their letters. The letters stay in their own accounts either way. People who chose no reminders would only see it in the app, so the app says this when both are off.

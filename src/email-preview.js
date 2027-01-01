@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { addressChanged, confirmEmail, letterReady } from "./emails.js";
 
 const APP = "http://localhost:4310";
-const unsubscribeUrl = `${APP}/#/unsubscribe/made-up`;
+const unsubscribeUrl = `${APP}/unsubscribe?t=made-up`;
 const openUrl = `${APP}/#/letter/3kmadeupkey22`;
 const EMAILS = {
   "Your letter is ready": letterReady({ openUrl, unsubscribeUrl, writtenOn: "2021-03-04" }),
