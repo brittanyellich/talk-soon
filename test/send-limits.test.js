@@ -352,3 +352,15 @@ test("a note is counted if the old address was only confirmed while the change w
   assert.equal(s.outbox().filter((m) => m.key.startsWith("changed/")).length, 1);
   assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person = ''").n, 1);
 });
+
+test("no note is counted if the same address is confirmed while a new link is on its way", async () => {
+  const s = setup();
+  await s.reminders.setEmail(robin, "a@example.com");
+  const token = s.outbox().at(-1).text.split("/#/confirm/")[1];
+  const again = s.reminders.setEmail(robin, "a@example.com");
+  s.reminders.confirmEmail(token);
+  await again;
+  assert.equal(s.outbox().filter((m) => m.key.startsWith("changed/")).length, 0);
+  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person <> ''").n, 2);
+  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person = ''").n, 0);
+});
