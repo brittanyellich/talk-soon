@@ -8,11 +8,14 @@ welcome.addEventListener("click", (event) => {
 
 // Set by our server if this site can't send every kind of reminder.
 const { reminders } = document.documentElement.dataset;
-if (reminders != null)
+if (reminders != null) {
   document.getElementById("how-we-remind").textContent = reminders
     ? "When it’s ready, we’ll send you a reminder, if you’d like one. Reminders never include what you wrote."
     : "We can’t send reminders yet, so come back on the day to open your letter.";
-document.getElementById("turn-off-delivery").hidden = reminders === "";
+  document.getElementById("when-it-comes").textContent = reminders
+    ? "When the day comes, we’ll send you a reminder. Want it to be a surprise? Turn reminders off in Settings, and your letter will wait here until you wander back."
+    : "We can’t send reminders yet, so your letter will wait here until you wander back.";
+}
 
 const answer = document.getElementById("who-can-read");
 const showAnswer = () => {

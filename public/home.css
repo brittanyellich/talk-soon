@@ -46,14 +46,16 @@
 .stamps li:nth-child(4) { --x: 100%; --tilt: 5deg; }
 
 .questions { display: grid; grid-template-columns: 40% 60%; padding: 3.125rem 0 4rem; border-block: 1px solid var(--line); }
-.questions details { padding: 1rem 0; border-bottom: 1px solid var(--line); }
-.questions details:first-child { padding-top: .375rem; }
-.questions summary { display: flex; justify-content: space-between; gap: 1rem; font: bold 1.375rem var(--serif); }
+.questions details { border-bottom: 1px solid var(--line); }
+.questions details:first-child summary { padding-top: .375rem; }
+/* All of the row can be pressed, so it's big enough for a finger. */
+.questions summary { display: flex; justify-content: space-between; gap: 1rem; min-height: 2.75rem; padding: 1rem 0; font: bold 1.375rem var(--serif); }
 .questions summary::-webkit-details-marker { display: none; }
 .questions summary:hover { color: var(--accent); }
+.questions summary:focus-visible { outline-offset: -3px; }
 .questions summary::after { content: "+" / ""; color: var(--accent); }
 .questions details[open] summary::after { content: "−" / ""; }
-.questions details p { margin: .75rem 0 0; }
+.questions details p { margin: 0; padding: 0 2.25rem 1.375rem 0; }
 :root:not(.in-app) footer { margin-top: 0; }
 
 #welcome { width: min(34.375rem, 93%); max-width: none; padding: 2.625rem; border-radius: .625rem; }

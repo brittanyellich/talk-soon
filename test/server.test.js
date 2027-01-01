@@ -203,7 +203,7 @@ test("the home page can be read without running the app", async (t) => {
   const { base } = await start(t);
   const html = await (await fetch(base)).text();
   const home = html.slice(html.indexOf('<main id="home"'), html.indexOf('<main id="main"'));
-  for (const words of ["Write to your future self", "How soon is soon?", "Who can read my letters?", "Talk Soon never receives them"])
+  for (const words of ["Write to your future self", "How soon is soon?", "Who can read my letters?", "we never see the words"])
     assert.ok(home.includes(words), words);
   assert.ok(html.includes("Dear friend,"));
   // Every stamp and "pick your own date" leads to a choice the write page has.
