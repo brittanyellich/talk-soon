@@ -616,11 +616,13 @@ function reminderChoices({ api }, settings) {
   const allPaused = can.email && !!settings.paused?.email;
   // What's shown comes from the server's last answer.
   let now = settings;
+  let unsent = null; // An address whose link may not have been sent. Saving again sends one.
+  const showHint = () => (hint.textContent = now.emailConfirmed ? "Confirmed" : "We'll send a link to confirm it. No reminders go there until you do.");
   const fill = () => {
     dm.checked = can.dm && (now.chosen ? now.dm : !!now.suggestDm && !settings.paused?.dm);
     email.checked = can.email && !!now.email;
     address.value = now.email ?? "";
-    hint.textContent = now.emailConfirmed ? "Confirmed" : "We'll send a link to confirm it. No reminders go there until you do.";
+    showHint();
     update();
   };
   dm.addEventListener("change", update);
@@ -637,8 +639,10 @@ function reminderChoices({ api }, settings) {
     async save({ resend = false, instead } = {}) {
       const on = { dm: dm.checked, email: email.checked };
       const to = address.value.trim();
-      const saved = await saveChoices({ api, can, now, resend, instead, want: { dm: on.dm, email: on.email && to } });
+      const saved = await saveChoices({ api, can, now, resend: resend || (!!unsent && to === unsent), instead, want: { dm: on.dm, email: on.email && to } });
       now = saved.settings;
+      unsent = saved.unsent;
+      showHint();
       // Their ticks stay as they are, so they can try again.
       if (saved.problem) throw new Error(saved.problem);
       fill();
@@ -853,11 +857,11 @@ function setTheme(theme) {
 const whatWeKeep = ({ agentPage, reminders }) => [
   ...(reminders ? [
     ["Your account ID and reminder choices", "Until you delete your Talk Soon account. If something goes wrong on our side, your account ID stays until the deletion is finished."],
-    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
-    ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent."],
+    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if we learn that it doesn't work, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
+    ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent. If you change a letter's date or turn its reminder back on, we keep a separate copy of the date and time zone for about a month after that, or longer if something goes wrong."],
     ["When a DM failed", "A day, in case the problem was ours and we can try again."],
     ["The random ID of a letter you deleted, or whose date we can't read", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],
-    ["A separate, scrambled record of your choices", "About two months, or longer if something goes wrong. It's how we respect your choices even if we have to restore our data."],
+    ["A separate record of your choices", "About two months, or longer if something goes wrong. It has scrambled codes instead of your account ID and letter IDs. It's how we respect your choices even if we have to restore our data."],
     ["Scrambled records of the messages we sent", "A day, even if you delete your account, so we don't send too many. They say when each one went out, not what it said."],
   ] : [
     ["Your account ID, and your email address", "We can't send reminders yet, so we don't keep your email address or the dates of your letters. If you turn delivery off, we keep that with your account ID."],
@@ -869,13 +873,31 @@ const whatWeKeep = ({ agentPage, reminders }) => [
 ];
 
 async function settingsPage(person) {
+  const signOutError = errorLine();
+  const top = [
+    el("h1", {}, "Settings"),
+    el("div", { class: "row who", id: "account", tabindex: "-1" },
+      el("p", { class: "soft" }, `Signed in as ${person.name}`),
+      el("button", { class: "quiet", type: "button", onclick: act(signOutError, () => signOut(person)) }, "Sign out")),
+    signOutError,
+  ];
+  try {
+    return [...top, ...await allSettings(person)];
+  } catch (error) {
+    // This is the only place to sign out, so it's here whatever else is wrong.
+    return [...top,
+      el("p", { class: "error", role: "alert" }, `We couldn't get your settings. ${error.message}`),
+      el("div", { class: "actions" }, el("button", { type: "button", onclick: person.render }, "Try again"))];
+  }
+}
+
+async function allSettings(person) {
   const { agentPage, api, letters, go, render, say } = person;
   const settings = await api("GET", "/api/settings");
   const how = reminderChoices(person, settings);
   const error = errorLine();
   const switchError = errorLine();
   const dataError = errorLine();
-  const signOutError = errorLine();
   const { delivery } = settings;
   const flip = async () => {
     if (delivery && !(await ask({
@@ -907,11 +929,6 @@ async function settingsPage(person) {
   const row = (id, title, text, button) => el("div", { class: "row" },
     el("div", {}, el("h3", { id, tabindex: "-1" }, title), el("p", { class: "soft" }, text)), button);
   return [
-    el("h1", {}, "Settings"),
-    el("div", { class: "row who", id: "account", tabindex: "-1" },
-      el("p", { class: "soft" }, `Signed in as ${person.name}`),
-      el("button", { class: "quiet", type: "button", onclick: act(signOutError, () => signOut(person)) }, "Sign out")),
-    signOutError,
     el("h2", { id: "reminders", tabindex: "-1" }, "Reminders"),
     el("p", {}, !canRemind ? "We can't send reminders yet, so come back on the day to open your letter."
       : delivery ? "We'll tell you on the day a letter opens. Reminders never include what you wrote."
@@ -929,7 +946,7 @@ async function settingsPage(person) {
             ? "Saved. Check your email to confirm your address."
             : "Saved";
         } catch (problem) {
-          status.textContent = "Not saved yet";
+          status.textContent = ""; // The error says what was saved and what wasn't.
           throw problem;
         }
         await session.refresh();

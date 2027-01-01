@@ -3,7 +3,8 @@ import test from "node:test";
 import { saveChoices, sealWithout } from "../src/shared/choices.js";
 
 // A made-up server with one person's settings. `broken` has the requests that fail.
-function setup({ dm = false, email = null, chosen = true, can = { dm: true, email: true }, broken = [], paused = {} } = {}) {
+function setup({ dm = false, email = null, chosen = true, can = { dm: true, email: true }, broken = [], paused = {}, after = [] } = {}) {
+  // `after` has the requests that do their work, and then fail.
   const s = { server: { chosen, delivery: true, dm, email, emailConfirmed: !!email }, asked: [] };
   const api = async (method, path, input) => {
     const name = `${method} ${path}${input?.on === undefined ? "" : input.on ? " on" : " off"}`;
@@ -12,7 +13,8 @@ function setup({ dm = false, email = null, chosen = true, can = { dm: true, emai
     if (input?.email === "typo") throw Object.assign(new Error("That doesn't look like an email address."), { status: 400 });
     if (paused[name]) throw Object.assign(new Error(paused[name]), { code: "Paused" });
     if (path === "/api/dm") Object.assign(s.server, { dm: input.on, chosen: true });
-    if (path === "/api/email") Object.assign(s.server, { email: input?.email ?? null, chosen: true });
+    if (path === "/api/email") Object.assign(s.server, { email: input?.email ?? null, emailConfirmed: false, chosen: true });
+    if (after.includes(name)) throw Object.assign(new Error("We're not sure it was sent."), { status: 503 });
     return { ...s.server };
   };
   const page = { ...s.server };
@@ -147,4 +149,35 @@ test("leaving the address blank still turns DMs off, and keeps the address there
     assert.deepEqual([s.server.dm, s.server.email], [false, email]);
     assert.deepEqual(s.asked.filter((name) => name.endsWith("/api/email")), []);
   }
+});
+
+test("an address that's saved without its link being sent isn't called unsaved", async () => {
+  const other = "sam@example.com";
+  for (const email of [null, ADDRESS, other]) {
+    const s = setup({ email, after: ["PUT /api/email"] });
+    s.server.emailConfirmed = email === ADDRESS;
+    const { problem, settings, unsent } = await s.save({ dm: false, email: other }, { resend: true, instead: sealWithout });
+    assert.equal(problem, "Your email address is saved, but it isn't confirmed yet. We're not sure it was sent. Untick Email to seal this letter without a reminder.");
+    assert.deepEqual([settings.email, settings.emailConfirmed, unsent], [other, false, other]);
+  }
+  // It was confirmed in another tab meanwhile, so nothing is left to do.
+  const done = setup({ email: other, broken: ["PUT /api/email"] });
+  assert.deepEqual([(await done.save({ dm: false, email: other }, { resend: true })).problem], [null]);
+});
+
+test("if we can't tell whether an address was saved, it says so", async () => {
+  const s = setup({ email: ADDRESS, after: ["PUT /api/email"], broken: ["GET /api/settings"] });
+  const { problem, unsent } = await s.save({ dm: false, email: "sam@example.com" });
+  assert.deepEqual([problem, unsent], ["We're not sure we saved your email address. We're not sure it was sent.", null]);
+});
+
+test("someone who can't change their address is told to put it back, not to turn email off", async () => {
+  const text = "Reminders are paused right now.";
+  const s = setup({ email: ADDRESS, paused: { "PUT /api/dm on": text, "PUT /api/email": text } });
+  const save = (want) => s.save(want, { instead: sealWithout });
+  assert.equal((await save({ dm: false, email: "sam@example.com" })).problem, `${text} To seal this letter, change your email address back to ${ADDRESS}.`);
+  assert.equal((await save({ dm: true, email: "sam@example.com" })).problem, `${text} To seal this letter, untick Bluesky DM and change your email address back to ${ADDRESS}.`);
+  // Then it seals, and they still have it for their other letters.
+  assert.equal((await save({ dm: false, email: ADDRESS })).problem, null);
+  assert.equal(s.server.email, ADDRESS);
 });

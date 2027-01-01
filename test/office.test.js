@@ -454,6 +454,34 @@ test("a deleted letter's key is forgotten once the ledger has forgotten it", asy
   assert.equal(here(), 0);
 });
 
+test("a deleted letter's changed date is forgotten with it, and no other letter's is", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  const [kept, unreadable, newer, back] = ["3kabcdefghij3", "3kabcdefghij4", "3kabcdefghij5", "3kabcdefghij6"];
+  const moved = { ...when, opensOn: "2027-06-29" };
+  for (const letter of [KEY, kept, unreadable, newer, back]) {
+    await s.reminders.set(robin, letter, when);
+    await s.reminders.set(robin, letter, moved);
+  }
+  const here = (letter) => s.office("SELECT kind FROM choices WHERE item = ? ORDER BY kind", letter).map(({ kind }) => kind);
+  for (const letter of [KEY, newer, back]) await s.reminders.remove(robin, letter);
+  await s.reminders.removeWaiting(robin, unreadable, moved);
+  assert.deepEqual([KEY, kept, unreadable].map(here), [["date", "reminder"], ["date"], ["date", "reread"]]);
+
+  // Until then, a tab that still has the letter can't bring it back.
+  s.now += 61 * DAY;
+  await s.reminders.settleChanges();
+  await assert.rejects(s.reminders.set(robin, KEY, when, null), { code: "LetterChanged" });
+  assert.deepEqual(here(KEY), ["date", "reminder"]);
+
+  // Two that shouldn't happen: a date newer than the deletion, and a reminder that's back.
+  s.office("UPDATE choices SET saved = ? WHERE item = ? AND kind = 'date' RETURNING 1", s.now, newer);
+  s.office("INSERT INTO reminders (did, letter, opens_on, time_zone, nudge_at) SELECT did, ?, opens_on, time_zone, nudge_at FROM reminders WHERE letter = ? RETURNING 1", back, kept);
+  s.now += 2 * DAY;
+  await s.reminders.settleChanges();
+  assert.deepEqual([KEY, kept, unreadable, newer, back].map(here), [[], ["date"], ["date"], ["date"], ["date"]]);
+});
+
 test("a confirmation email needs sending to be on", async (t) => {
   const s = setup(t);
   await s.reminders.setSwitch("sending", false);
