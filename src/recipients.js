@@ -1,0 +1,18 @@
+// Who messages can go to, for a site that isn't open to everyone yet. Nothing
+// else can be reached, whatever people save in their settings.
+//
+// `people` is the set of DIDs that can sign in, for DMs. `emails` is a setting: a
+// comma-separated list of addresses. If it's missing, blank or has anything that
+// isn't an address, no email goes out. This never says what's in it.
+const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
+const plain = (address) => address.trim().toLowerCase();
+
+export function createRecipients({ people, emails }) {
+  const list = typeof emails === "string" ? emails.split(",").map(plain) : [];
+  const addresses = new Set(list.every((address) => ADDRESS.test(address)) ? list : []);
+  return (channel, to) => {
+    if (typeof to !== "string") return false;
+    if (channel === "email") return addresses.has(plain(to));
+    return channel === "dm" && people.has(to);
+  };
+}
