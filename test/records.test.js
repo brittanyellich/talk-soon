@@ -12,8 +12,9 @@ const did = PEOPLE[0].did;
 const SPACE = `at:space/${did}/at.talksoon.space/self`;
 const find = (id) => lexicons.find((l) => l.id === id).defs.main;
 
-// Saved letters depend on this. Adding an optional field is fine. Changing or
-// removing anything here would break letters people already have.
+// Saved letters depend on this. Changing or removing
+// anything here would break letters people already have. A new optional field is
+// safe, but add it here too, so it's never added by accident.
 const day = { type: "string", minLength: 10, maxLength: 10 };
 const time = { type: "string", format: "datetime" };
 const FORMAT = {

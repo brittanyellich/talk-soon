@@ -21,3 +21,19 @@ jobs:
       - run: npm run build
       - run: npm run build:site
       - run: npm test
+  # The same checks a deploy does first, with no secrets. It shows the fingerprint
+  # of what GitHub builds, so it can be compared with a build made elsewhere.
+  fingerprint:
+    name: Build fingerprint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: node scripts/deploy.js --check

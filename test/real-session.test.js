@@ -31,13 +31,13 @@ function browser(t) {
   const channels = [];
   const slow = {}; // How long each person's sign-in takes to come back.
   const wrong = {}; // "over" if their host has ended it, "busy" if it isn't answering.
-  const b = { slow, wrong, arriving: null, scope: PARTLY, refused: null, asked: [], writing: false, kept: 0, notes: [] };
+  const b = { slow, wrong, arriving: null, scope: PARTLY, refused: null, asked: [], ended: [], writing: false, kept: 0, notes: [] };
   const oauth = (did) => ({
     did,
     fetchHandler: async () => Response.json({ letters: did }),
-    getTokenSet: async () => ({}),
+    getTokenSet: async () => ({ refresh_token: `refresh-${did}` }),
     getTokenInfo: async () => ({ scope: b.scope }),
-    server: { revoke: async () => {} },
+    server: { revoke: async (token) => { b.ended.push(token); } },
     signOut: async () => {},
   });
   Object.assign(globalThis, {
@@ -285,7 +285,7 @@ test("a sign-in that fails says who's still signed in, if anyone", async (t) => 
   assert.equal(session.note, "That sign-in didn't finish. You're signed in as sam.");
 });
 
-const NO_SPACES = /doesn't support private Spaces yet.*not signed in, and nothing was saved or sent/;
+const NO_SPACES = /not signed in. Nothing was saved or sent.*may not support private Spaces yet/;
 
 test("coming back from a host without Spaces says so, and doesn't sign them in", async (t) => {
   const b = browser(t);
@@ -293,12 +293,13 @@ test("coming back from a host without Spaces says so, and doesn't sign them in",
   // What a host gives when it leaves out every permission it doesn't know.
   for (const scope of [ALL.filter((s) => !s.startsWith("space:")).join(" "), "atproto"]) {
     b.scope = scope;
-    b.asked.length = 0;
+    b.asked.length = b.ended.length = 0;
     const session = await b.open();
     await shows(session, null);
     assert.match(session.note, NO_SPACES);
     assert.deepEqual(b.asked, ["/api/sign-in"]); // Our server never hears who it was.
     assert.equal(b.remembered(), undefined);
+    assert.deepEqual(b.ended, ["refresh-robin"], "the sign-in is ended at the host too");
   }
   b.refused = Object.assign(new Error("No"), { params: new URLSearchParams({ error: "invalid_scope" }) });
   assert.match((await b.open()).note, NO_SPACES);
@@ -313,6 +314,7 @@ test("coming back after any other trouble doesn't blame Spaces", async (t) => {
   }
   b.refused = null;
   assert.match((await b.open()).note, /needs all of those permissions/);
+  assert.deepEqual(b.ended, ["refresh-robin"]);
 });
 
 test("only a host that refuses our permissions is said to have no Spaces", async (t) => {
