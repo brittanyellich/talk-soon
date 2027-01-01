@@ -458,6 +458,22 @@ test("FORCE_OFF leaves a pause behind even if a running office only notices it w
   }
 });
 
+test("FORCE_OFF also stops a switch that's being turned on, even if it's removed before the answer comes", async (t) => {
+  for (const name of ["sending", "dms"]) {
+    const s = await setup(t);
+    await s.reminders.setSwitch(name, false);
+    s.meanwhile("setSwitch", async () => {
+      Object.assign(s, { force: name, down: true });
+      assert.equal((await s.reminders.switches())[name].on, false);
+      Object.assign(s, { force: undefined, down: false });
+    });
+    assert.equal((await s.reminders.setSwitch(name, true)).on, false);
+    await s.restart().ready();
+    assert.deepEqual([await s.on(name), s.ledgerSays(name)], [false, false]);
+    assert.deepEqual(await s.reminders.setSwitch(name, true), ON);
+  }
+});
+
 test("Admin never goes by an answer from before the newest change", async (t) => {
   for (const nth of [1, 2, 3])
     for (const on of [true, false]) {

@@ -23,22 +23,23 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
   const isForced = (name) => forcedOff(forceOff()).includes(name);
   const neededFor = (channel) => ["sending", ...(channel === "dm" ? ["dms"] : [])];
 
+  // Turning on, and still waiting for the ledger's answer.
+  const turningOn = new Map();
+  const isTurningOn = (name) => turningOn.has(name) && turningOn.get(name) === get(name).number;
+
   // FORCE_OFF is saved as an ordinary pause, so taking it away again doesn't turn
   // anything on. This is done as soon as the office exists, before it asks the
   // ledger anything, because the ledger may not answer while it's set. It's also
-  // done every time we look at a switch.
+  // done every time we look at a switch. One that's being turned on gets a newer
+  // pause too, so the answer it's waiting for does nothing.
   const keepForced = () => {
-    for (const name of SWITCHES) if (isForced(name) && get(name)?.is_on === 1) pause(name);
+    for (const name of SWITCHES) if (isForced(name) && (get(name)?.is_on === 1 || isTurningOn(name))) pause(name);
   };
   keepForced();
   const isOn = (name) => {
     keepForced();
     return get(name)?.is_on === 1;
   };
-
-  // Turning on, and still waiting for the ledger's answer.
-  const turningOn = new Map();
-  const isTurningOn = (name) => turningOn.has(name) && turningOn.get(name) === get(name).number;
 
   // Makes sure the ledger has the newest pause. False if it may not.
   async function tell(name) {
