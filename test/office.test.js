@@ -653,6 +653,7 @@ test("a new date while a reminder is on its way out: it waits for the new day", 
 test("a late date change doesn't bring back what was turned off or taken away", async (t) => {
   const changes = {
     "its reminder turned off": (r) => r.turn(robin, KEY, { on: false, ...later }),
+    "its reminder turned off, with no answer about the last try": (r) => r.turn(robin, KEY, { on: false, ...later }),
     "DMs turned off, then on": async (r) => { await r.setDm(robin, false); await r.setDm(robin, true); },
   };
   for (const [name, off] of Object.entries(changes)) {
@@ -661,8 +662,11 @@ test("a late date change doesn't bring back what was turned off or taken away", 
     s.now = NINE - MINUTE;
     await during(s, "record", () => s.reminders.set(robin, KEY, later), async () => {
       s.now = NINE;
+      const unanswered = name.includes("no answer");
+      if (unanswered) { s.lose.claim = "answer"; s.lose.finish = "question"; }
       await s.reminders.tick();
-      assert.deepEqual(s.status(), ["pending"]);
+      assert.deepEqual(s.status(), [unanswered ? "reporting" : "pending"]);
+      delete s.lose.record;
       await off(s.reminders);
     });
     assert.equal(s.reminders.list(robin)[0].done, true, name);
@@ -781,6 +785,151 @@ test("the new day comes while an old attempt has no clear answer: it waits, and 
   assert.deepEqual([s.status(), s.reminders.list(robin)[0].done], [["stopping"], false]);
   for (let i = 0; i < 4; i++) { s.now += DAY; await s.reminders.tick(); }
   assert.deepEqual([s.sent(), s.status(), s.reminders.list(robin)[0].done], [0, ["unsure"], true]);
+});
+
+test("turned off while it's due and still waiting: it counts, here and in the ledger", async (t) => {
+  for (const wait of ["paused", "no answer", "refused"]) {
+    const s = setup(t);
+    await s.ready();
+    s.now = NINE;
+    const { send } = s.senders.dm;
+    if (wait === "paused") s.ledger.setSwitch("sending", false);
+    if (wait === "no answer") { s.lose.claim = "answer"; s.lose.finish = "question"; }
+    if (wait === "refused") s.senders.dm.send = async (message) => { await message.askLedger(); throw Object.assign(new Error("Busy"), { refused: true }); };
+    await s.reminders.tick();
+    assert.deepEqual(s.status(), [wait === "no answer" ? "reporting" : "pending"]);
+    s.fine();
+    s.senders.dm.send = send;
+    // From a page left open since before it was due.
+    await s.reminders.turn(robin, KEY, { on: false, ...when });
+    assert.equal(s.ledger.look({ did: robin, item: KEY, kind: "reminder" }).value, "off");
+    // Straight away, without asking the ledger about it again.
+    assert.deepEqual(s.office("SELECT status, outcome FROM deliveries").map((d) => d.outcome ?? d.status), ["off"], wait);
+    s.ledger.setSwitch("sending", true);
+    await s.day();
+    assert.deepEqual([s.sent(), s.status(), s.reminders.nextDue()], [0, ["off"], null], wait);
+    assert.equal(s.ledger.report().unconfirmed, 0);
+  }
+  // On can't be turned on once it's due, and off doesn't make a reminder of nothing.
+  const due = setup(t);
+  await due.ready();
+  due.now = NINE;
+  await due.reminders.turn(robin, KEY, { on: true, ...when });
+  assert.equal(due.ledger.look({ did: robin, item: KEY, kind: "reminder" }), null);
+  const s = setup(t);
+  await s.reminders.setDm(robin, true);
+  s.now = NINE;
+  for (const on of [true, false]) await s.reminders.turn(robin, KEY, { on, ...when });
+  assert.deepEqual([s.reminders.list(robin), s.ledger.look({ did: robin, item: KEY, kind: "reminder" })], [[], null]);
+});
+
+test("turned off while the ledger is being asked: that attempt stops", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  s.now = NINE;
+  await during(s, "claim", () => s.reminders.tick(), () => s.reminders.turn(robin, KEY, { on: false, ...when }));
+  await s.day();
+  assert.deepEqual([s.sent(), s.status()], [0, ["off"]]);
+});
+
+test("turned off while the ledger is being asked, and the ledger never hears: that attempt still stops", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  s.now = NINE;
+  await during(s, "claim", () => s.reminders.tick(), async () => {
+    s.lose.record = "question";
+    await assert.rejects(s.reminders.turn(robin, KEY, { on: false, ...when }), TRY_LATER);
+  });
+  assert.equal(s.sent(), 0);
+});
+
+test("turned off before it was ever added: it stays off, and doesn't come back if it's taken away", async (t) => {
+  const s = setup(t);
+  await s.reminders.setDm(robin, true);
+  await s.reminders.turn(robin, KEY, { on: false, ...when });
+  await s.reminders.set(robin, KEY, when);
+  s.now = NINE;
+  await s.day();
+  assert.equal(s.sent(), 0);
+  const gone = setup(t);
+  await gone.ready();
+  await during(gone, "record", () => gone.reminders.turn(robin, KEY, { on: false, ...when }), () => gone.reminders.removeWaiting(robin, KEY, when));
+  assert.deepEqual(gone.reminders.list(robin), []);
+});
+
+test("a new day after one way failed for good: both ways start fresh", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  await s.email(robin, "robin@example.com");
+  const { send } = s.senders.dm;
+  s.now = NINE - MINUTE;
+  await during(s, "record", () => s.reminders.set(robin, KEY, later), async () => {
+    s.now = NINE;
+    s.senders.dm.send = async () => { throw Object.assign(new Error("No"), { final: true, code: "Blocked" }); };
+    await s.reminders.tick();
+    assert.deepEqual(s.status(), ["failed", "pending"]);
+  });
+  s.senders.dm.send = send;
+  for (let i = 0; i < 4; i++) await s.day();
+  assert.deepEqual([s.sent(), s.status()], [2, ["sent", "sent"]]);
+  // The same if the ledger only hears that it failed after the day moved.
+  const slow = setup(t);
+  await slow.ready();
+  const { dm } = slow.senders;
+  const real = dm.send;
+  dm.send = async (message) => { await message.askLedger(); throw Object.assign(new Error("No"), { final: true, code: "Blocked" }); };
+  slow.now = NINE;
+  slow.lose.finish = "question";
+  await slow.reminders.tick();
+  assert.deepEqual(slow.status(), ["reporting"]);
+  dm.send = real;
+  await slow.reminders.turn(robin, KEY, { on: true, ...later });
+  slow.fine();
+  for (let i = 0; i < 4; i++) await slow.day();
+  assert.deepEqual([slow.sent(), slow.status()], [1, ["sent"]]);
+});
+
+test("DM and email both on: one that's waiting doesn't hold up or repeat the other", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  await s.email(robin, "robin@example.com");
+  const { send } = s.senders.dm;
+  s.senders.dm.send = async (message) => { await message.askLedger(); throw Object.assign(new Error("Busy"), { refused: true }); };
+  s.now = NINE;
+  await s.reminders.tick();
+  assert.deepEqual([s.sent(), s.status()], [1, ["pending", "sent"]]);
+  s.senders.dm.send = send;
+  await s.day();
+  assert.deepEqual([s.sent(), s.status()], [2, ["sent", "sent"]]);
+});
+
+test("DM and email both on, and the day moved: both wait for the old DM, then go once or not at all", async (t) => {
+  for (const went of [false, true]) {
+    const s = setup(t);
+    await s.ready();
+    await s.email(robin, "robin@example.com");
+    const { dm, email } = s.senders;
+    const sends = { dm: dm.send, email: email.send };
+    s.now = NINE;
+    // The DM's result doesn't get through. The email is refused for now.
+    email.send = async (message) => { await message.askLedger(); throw Object.assign(new Error("Busy"), { refused: true }); };
+    if (!went) dm.send = async (message) => { await message.askLedger(); throw Object.assign(new Error("Busy"), { refused: true }); };
+    const { finish } = s.ledger;
+    s.ledger.finish = (input) => { if (input.channel === "dm") throw new Error("Lost"); return finish(input); };
+    await s.reminders.tick();
+    Object.assign(dm, { send: sends.dm });
+    Object.assign(email, { send: sends.email });
+    assert.deepEqual([s.sent(), s.status()], [went ? 1 : 0, ["reporting", "pending"]]);
+    await s.reminders.turn(robin, KEY, { on: true, ...later });
+    s.now = NINE + 2 * DAY;
+    await s.reminders.tick();
+    // If the DM went out, that was the reminder. We can't know yet.
+    assert.equal(s.sent(), went ? 1 : 0);
+    assert.ok(s.reminders.nextDue() === null ? went : s.reminders.nextDue() > s.now);
+    s.ledger.finish = finish;
+    await s.day();
+    assert.deepEqual([s.sent(), s.status()], went ? [1, ["sent", "off"]] : [2, ["sent", "sent"]]);
+  }
 });
 
 test("a choice made while the daily job turns off what has no version is kept", async (t) => {

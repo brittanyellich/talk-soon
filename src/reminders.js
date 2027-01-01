@@ -155,10 +155,15 @@ export function createReminders({
   const tidyDeliveries = (did, letter) =>
     q(`DELETE FROM deliveries WHERE did = ? AND letter = ? AND status NOT IN ('sending', 'stopping', 'reporting')
        AND NOT EXISTS (SELECT 1 FROM reminders r WHERE r.did = deliveries.did AND r.letter = deliveries.letter)`).run(did, letter);
-  const takeAway = (did, letter) => {
-    q("DELETE FROM reminders WHERE did = ? AND letter = ?").run(did, letter);
+  // Ends whatever is on its way out for one letter. It may still arrive, but it
+  // won't be tried again.
+  const stopLetter = (did, letter) => {
     q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
     q("UPDATE deliveries SET outcome = 'off' WHERE did = ? AND letter = ? AND status = 'reporting' AND outcome = 'pending'").run(did, letter);
+  };
+  const takeAway = (did, letter) => {
+    q("DELETE FROM reminders WHERE did = ? AND letter = ?").run(did, letter);
+    stopLetter(did, letter);
     tidyDeliveries(did, letter);
   };
   // Saves how one attempt went. Does nothing if that attempt is already over,
@@ -183,7 +188,7 @@ export function createReminders({
       // The letter moved to a later day while this was on its way out. If it
       // wasn't sent, the new day starts fresh. Otherwise that was the reminder.
       if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND done = 0").get(row.did, row.letter)) {
-        if (status === "off") q("DELETE FROM deliveries WHERE did = ? AND letter = ? AND channel = ?").run(row.did, row.letter, row.channel);
+        if (status === "off" || status === "failed") q("DELETE FROM deliveries WHERE did = ? AND letter = ? AND channel = ?").run(row.did, row.letter, row.channel);
         else if (status !== "pending") q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ?`).run(row.did, row.letter);
       }
       tidyDeliveries(row.did, row.letter);
@@ -238,11 +243,10 @@ export function createReminders({
   const endOldDay = (did, letter) => {
     const rows = q("SELECT status, outcome FROM deliveries WHERE did = ? AND letter = ?").all(did, letter);
     const over = rows.some(({ status, outcome }) =>
-      ["sent", "unsure", "failed"].includes(status) || (status === "reporting" && !["pending", "off"].includes(outcome)));
-    q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
-    q("UPDATE deliveries SET outcome = 'off' WHERE did = ? AND letter = ? AND status = 'reporting' AND outcome = 'pending'").run(did, letter);
+      ["sent", "unsure"].includes(status) || (status === "reporting" && ["sent", "unsure"].includes(outcome)));
+    stopLetter(did, letter);
     if (over) q("UPDATE deliveries SET status = 'off' WHERE did = ? AND letter = ? AND status = 'pending'").run(did, letter);
-    else q("DELETE FROM deliveries WHERE did = ? AND letter = ? AND status IN ('pending', 'off')").run(did, letter);
+    else q("DELETE FROM deliveries WHERE did = ? AND letter = ? AND status IN ('pending', 'off', 'failed')").run(did, letter);
     return !over;
   };
   // A sender does everything it has to wait for, then `askLedger`, then checks
@@ -439,6 +443,9 @@ export function createReminders({
     reminder: ({ did, item, value }) => () => {
       if (value === "deleted") return takeAway(did, item);
       q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ? AND done = 0 AND test = 0`).run(did, item);
+      // It may have come due already, and be waiting to go out.
+      q("UPDATE deliveries SET status = 'off' WHERE did = ? AND letter = ? AND status = 'pending'").run(did, item);
+      stopLetter(did, item);
     },
     date: ({ did, item, value }) => (version) => {
       const row = q("SELECT done FROM reminders WHERE did = ? AND letter = ? AND test = 0").get(did, item);
@@ -707,7 +714,8 @@ export function createReminders({
       await changeDate(did, letter, when, dateVersion, !old);
     },
 
-    // Turns one letter's nudge off or back on, until it's due.
+    // Turns one letter's nudge off or back on. It can't be turned on once it's
+    // due, but off always counts: it may still be waiting to go out.
     async turn(did, letter, { on, ...when }) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
       checkLetter(letter);
@@ -715,10 +723,12 @@ export function createReminders({
         throw new ReminderError(400, "That date or time zone isn't valid.");
       if (!on) stopped(did, letter);
       const [version, dateVersion] = await choices.versions();
-      if (!wanted(did) || nudgeAt(when) <= now()) return;
-      if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND test = 1").get(did, letter)) return;
+      const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
+      if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
+      if (!on) q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
       const done = await change({ did, item: letter, kind: "reminder", value: on ? "on" : "off", version }, () => {
-        if (!on || endOldDay(did, letter)) save(did, letter, when, version);
+        // A letter with no reminder yet gets a finished one, so it isn't added later.
+        if (on ? endOldDay(did, letter) : !old) save(did, letter, when, version);
         if (!on) makes.reminder({ did, item: letter, value: "off" })();
       });
       // It had no date while it was off, so we can't tell if this is a new one.
