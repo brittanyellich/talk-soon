@@ -92,7 +92,7 @@ function newPerson() {
 // Letters and Settings are only in the menu while someone is signed in.
 // Admin's link is added later, once we know they can use it.
 function showMenu(signedIn) {
-  for (const link of $("nav").querySelectorAll('[href$="#/letters"], [href$="#/settings"], #sign-out')) link.hidden = !signedIn;
+  for (const link of $("nav").querySelectorAll('[href$="#/letters"], [href$="#/settings"]')) link.hidden = !signedIn;
   $("sign-in").hidden = signedIn;
   $("admin-link").hidden = true;
 }
@@ -599,39 +599,46 @@ function reminderChoices({ api }, settings) {
         el("a", { href: "#/settings/reminders" }, "Change this in Settings"), "."),
       save: async () => settings,
     };
-  const dm = el("input", { type: "checkbox", id: "dm", checked: can.dm && (settings.chosen ? settings.dm : !!settings.suggestDm) });
-  const email = el("input", { type: "checkbox", id: "by-email", checked: can.email && !!settings.email });
-  const address = el("input", { type: "email", id: "email", autocomplete: "email", value: settings.email });
-  const box = el("div", {}, el("label", { for: "email" }, "Email address"), address,
-    el("p", { class: "soft" }, settings.emailConfirmed ? "Confirmed." : "We'll send a link to confirm it. No reminders go there until you do."));
+  const dm = el("input", { type: "checkbox", id: "dm" });
+  const email = el("input", { type: "checkbox", id: "by-email" });
+  const address = el("input", { type: "email", id: "email", autocomplete: "email", "aria-describedby": "email-hint" });
+  const hint = el("p", { class: "soft", id: "email-hint" });
+  const box = el("div", { class: "under" }, el("label", { for: "email" }, "Email address"), address, hint);
   const neither = el("p", { role: "status" });
   const update = () => {
     box.hidden = !email.checked;
-    neither.textContent = dm.checked || email.checked ? ""
-      : `With ${can.dm && can.email ? "both" : "this"} off, you'll need to check here yourself. That's also the only place we could tell you if this app ever closes.`;
+    neither.textContent = dm.checked || email.checked ? "" : "No reminders, then. Your letters will still be waiting here.";
+  };
+  // What's shown comes from the server's last answer.
+  let now = settings;
+  const fill = () => {
+    dm.checked = can.dm && (now.chosen ? now.dm : !!now.suggestDm);
+    email.checked = can.email && !!now.email;
+    address.value = now.email ?? "";
+    hint.textContent = now.emailConfirmed ? "Confirmed" : "We'll send a link to confirm it. No reminders go there until you do.";
+    update();
   };
   dm.addEventListener("change", update);
   email.addEventListener("change", update);
-  update();
+  fill();
   return {
-    node: el("fieldset", {}, el("legend", {}, "How should we tell you?"),
+    node: el("fieldset", { class: "ways" }, el("legend", {}, "How should we tell you?"),
       can.dm && el("label", { class: "check" }, dm, "Bluesky DM"),
-      can.email && el("label", { class: "check" }, email, "Email"),
-      box,
-      neither,
-      el("p", { class: "soft" }, `${can.dm && can.email ? "Pick one, both or neither. " : ""}This applies to all your letters, and reminders never include what you wrote.`)),
+      can.email && el("div", {}, el("label", { class: "check" }, email, "Email"), box),
+      neither),
     // `resend` sends an unconfirmed address a new link.
     async save({ resend = false } = {}) {
-      if (email.checked && !address.value.trim())
-        throw new Error("Add an email address, or turn email off.");
-      // What they chose before is kept for a way that's missing for now.
-      const result = can.dm ? await api("PUT", "/api/dm", { on: dm.checked }) : settings;
-      if (!can.email) return result;
-      if (email.checked)
-        return resend || address.value.trim() !== result.email
-          ? api("PUT", "/api/email", { email: address.value })
-          : result;
-      return result.email ? api("DELETE", "/api/email") : result;
+      const on = { dm: dm.checked, email: email.checked };
+      const to = address.value.trim();
+      if (on.email && !to) throw new Error("Add an email address, or turn email off.");
+      // What they chose before is kept for a way that's missing for now. Turning
+      // one off goes first, so a problem with the other can't stop it.
+      if (can.dm && !on.dm) now = await api("PUT", "/api/dm", { on: false });
+      if (can.email && !on.email && now.email) now = await api("DELETE", "/api/email");
+      if (can.dm && on.dm) now = await api("PUT", "/api/dm", { on: true });
+      if (can.email && on.email && (resend || to !== now.email)) now = await api("PUT", "/api/email", { email: to });
+      fill();
+      return now;
     },
   };
 }
@@ -706,7 +713,9 @@ async function writePage(person, choice) {
         // What they've written so far is still here when they come back.
         el("a", { href: "#/about/privacy" }, "Who can read my letters?")),
       text,
-      date.node, how.node, error,
+      date.node, how.node,
+      canRemind && settings.delivery && el("p", { class: "soft" }, "This applies to all your letters. Reminders never include what you wrote."),
+      error,
       el("div", { class: "actions" }, el("button", { class: "seal" }, "Seal letter"))),
   ];
 }
@@ -824,7 +833,7 @@ async function letterPage(person, key, chosen) {
 }
 
 // Kept only in this browser. start.js applies it on the next visit.
-const THEMES = { device: "Use device setting", light: "Light", dark: "Dark" };
+const THEMES = { device: "Match my device", light: "Light", dark: "Dark" };
 function setTheme(theme) {
   if (theme === "device") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
@@ -835,6 +844,25 @@ function setTheme(theme) {
     // Storage is blocked, so it lasts until the page closes.
   }
 }
+
+// Has to match what the server really keeps, and the privacy page.
+const whatWeKeep = ({ agentPage, reminders }) => [
+  ...(reminders ? [
+    ["Your account ID and reminder choices", "Until you delete your Talk Soon account."],
+    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
+    ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent."],
+    ["When a DM failed", "A day, in case the problem was ours and we can try again."],
+    ["The random ID of a letter you deleted", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],
+    ["A separate, scrambled record of your choices", "About two months, or longer if something goes wrong. It's how we respect your choices even if we have to restore our data."],
+    ["Scrambled records of the messages we sent", "A day, even if you delete your account, so we don't send too many. They say when each one went out, not what it said."],
+  ] : [
+    ["Your account ID, and your email address", "We can't send reminders yet, so we don't keep your email address or the dates of your letters. If you turn delivery off, we keep that with your account ID."],
+  ]),
+  ...(session.kept ?? []),
+  ...(agentPage ? [["Each agent you connect", "Its name and when you connected it, until you disconnect it."]] : []),
+  ["Your account ID, after you delete your Talk Soon account", "About two months, with a note that it was deleted and when. It stops old data from coming back."],
+  [`Counts of letters sealed${reminders ? " and reminders sent" : ""}`, "These are totals. They don't say who."],
+];
 
 async function settingsPage(person) {
   const { agentPage, api, letters, go, render, say } = person;
@@ -871,60 +899,64 @@ async function settingsPage(person) {
     !can.email && settings.email && kept(`You gave us ${settings.email} before. We can't send emails right now, but we've kept it.`,
       "Remove email address", () => api("DELETE", "/api/email"), "Your email address is removed."),
   ].filter(Boolean);
+  const status = el("span", { class: "soft", role: "status" });
+  const row = (id, title, text, button) => el("div", { class: "row" },
+    el("div", {}, el("h3", { id, tabindex: "-1" }, title), el("p", { class: "soft" }, text)), button);
   return [
     el("h1", {}, "Settings"),
-    el("h2", { id: "account", tabindex: "-1" }, "Account"),
-    el("p", {}, `You're signed in as ${person.name}.`),
-    el("button", { class: "quiet", type: "button", onclick: act(signOutError, () => signOut(person)) }, "Sign out"),
+    el("div", { class: "row who", id: "account", tabindex: "-1" },
+      el("p", { class: "soft" }, `Signed in as ${person.name}`),
+      el("button", { class: "quiet", type: "button", onclick: act(signOutError, () => signOut(person)) }, "Sign out")),
     signOutError,
-    el("h2", { id: "appearance", tabindex: "-1" }, "Appearance"),
-    el("fieldset", { "aria-labelledby": "appearance" }, Object.entries(THEMES).map(([theme, label]) =>
-      el("label", { class: "check" }, el("input", { type: "radio", name: "theme",
-        checked: theme === (document.documentElement.dataset.theme ?? "device"), onchange: () => setTheme(theme) }), label))),
     el("h2", { id: "reminders", tabindex: "-1" }, "Reminders"),
     el("p", {}, !canRemind ? "We can't send reminders yet, so come back on the day to open your letter."
-      : delivery ? "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."
+      : delivery ? "We'll tell you on the day a letter opens. Reminders never include what you wrote."
       : "Delivery is off. We won't send you any DMs or emails. Your letters still open here on their day."),
     keptChoices,
     keptError,
-    canRemind && delivery && el("form", { noValidate: true, onsubmit: act(error, async () => {
-      const saved = await how.save({ resend: true });
-      await session.refresh();
-      await render();
-      say(can.email && saved.email && !saved.emailConfirmed
-        ? "Saved. Check your email to confirm your address."
-        : "Saved.");
-      // Letters sealed while reminders were off can have one now.
-      await matchReminders(person, await letters.list());
-    }) }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save"))),
-    canRemind && [
-      el("h3", {}, "Delivery"),
+    canRemind && delivery && el("form", {
+      noValidate: true,
+      oninput: () => (status.textContent = "Not saved yet"),
+      onsubmit: act(error, async () => {
+        status.textContent = "";
+        try {
+          const saved = await how.save({ resend: true });
+          status.textContent = can.email && saved.email && !saved.emailConfirmed
+            ? "Saved. Check your email to confirm your address."
+            : "Saved";
+        } catch (problem) {
+          status.textContent = "Not saved yet";
+          throw problem;
+        }
+        await session.refresh();
+        // Letters sealed while reminders were off can have one now.
+        await matchReminders(person, await letters.list());
+      }),
+    }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save reminders"), status)),
+    canRemind && el("details", { class: "more", open: !delivery },
+      el("summary", {}, "Moving to another letter app?"),
       el("p", {}, delivery
-        ? "Moving to another letter delivery app? Turn off delivery here so you don't get two reminders."
-        : "Turning it back on won't send reminders for letters that arrived while it was off."),
+        ? "Turn off delivery here so you don't get two reminders for the same letter."
+        : "Delivery is off here, so you won't get two reminders for the same letter. Turning it back on won't send reminders for letters that arrived while it was off."),
       el("button", { class: "quiet", type: "button", onclick: act(switchError, flip) },
         delivery ? "Turn off delivery" : "Turn on delivery"),
-      switchError,
-    ],
-    el("h2", { id: "data", tabindex: "-1" }, "Data"),
-    el("h3", {}, "What we keep"),
-    el("p", {}, agentPage
-      ? "Letters you write in the browser go straight to your account. We never receive the words. Letters you write with an agent pass through our server. "
-      : "Your letter goes straight from your browser to your account. We never receive the words.",
-      agentPage && el("a", { href: "#/about/agents" }, "How agents work")),
-    el("p", {}, !canRemind && !keptChoices.length
-      ? "We can't send reminders yet, so we don't keep your email address or the dates of your letters."
-      : "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
-    session.kept && el("p", {}, session.kept),
-    agentPage && el("p", {}, "For each agent you connect, we keep its name and when you connected it."),
-    el("p", {}, `We also count letters sealed${canRemind ? " and reminders sent" : ""}, as totals that don't say who.`),
-    el("h3", { id: "download", tabindex: "-1" }, "Your letters"),
-    el("p", {}, "Save a copy of every letter in one file."),
-    el("button", { class: "link", type: "button", onclick: act(dataError, () => download(person)) }, "Download my letters"),
+      switchError),
+    el("h2", { id: "appearance", tabindex: "-1" }, "Appearance"),
+    el("fieldset", { class: "themes", "aria-labelledby": "appearance" }, Object.entries(THEMES).map(([theme, label]) =>
+      el("label", { class: "check" }, el("input", { type: "radio", name: "theme",
+        checked: theme === (document.documentElement.dataset.theme ?? "device"), onchange: () => setTheme(theme) }), label))),
+    el("h2", { id: "data", tabindex: "-1" }, "Your data"),
+    el("p", {}, "A letter you write here goes straight from your browser to your account. We never receive the words.",
+      agentPage && [" Letters you write with an agent pass through our server. ", el("a", { href: "#/about/agents" }, "How agents work")]),
+    el("details", { class: "more" },
+      el("summary", { id: "kept" }, "What we keep, and for how long"),
+      el("dl", {}, whatWeKeep({ agentPage, reminders: canRemind || keptChoices.length > 0 }).map(([what, long]) =>
+        el("div", {}, el("dt", {}, what), el("dd", {}, long))))),
+    row("download", "Download your letters", "Every letter in one file.",
+      el("button", { class: "quiet", type: "button", onclick: act(dataError, () => download(person)) }, "Download")),
     dataError,
-    el("h3", {}, "Delete your account"),
-    el("p", {}, "Delete what we keep about you. You choose whether to delete your letters too."),
-    el("a", { href: "#/delete" }, "Delete my Talk Soon account"),
+    row("delete", "Delete your Talk Soon account", "Deletes most of what we keep about you. You choose whether to delete your letters too.",
+      el("a", { class: "button danger", href: "#/delete" }, "Delete account")),
     ...await agentSettings(person),
   ].flat();
 }
@@ -955,7 +987,7 @@ function deletePage(person) {
   };
   return [
     el("h1", {}, "Delete your Talk Soon account"),
-    el("p", {}, `This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders${agentPage ? ", delivery history and connected agents" : " and delivery history"}.${canRemind ? " We won't send you anything else." : ""}`),
+    el("p", {}, `This deletes most of what our server keeps about you: your reminder choices, email address, waiting reminders${agentPage ? ", delivery history and connected agents" : " and delivery history"}.${canRemind ? " We won't send you anything else." : ""} Some of it takes longer to go. `, el("a", { href: "#/settings/kept" }, "See what we keep")),
     el("p", {}, "Your letters stay in your own account, so they'll be here if you come back."
       + (canRemind ? " Reminders will stay off until you turn them on." : "")),
     el("button", { class: "quiet", type: "button", onclick: act(error, () => download(person)) }, "Download my letters"),
@@ -1216,7 +1248,6 @@ document.addEventListener("keydown", (event) => {
   openMenu(false);
   menu.focus();
 });
-$("sign-out").addEventListener("click", act($("notice"), () => signOut(current)));
 $("nav").addEventListener("focusout", ({ relatedTarget }) => {
   if (relatedTarget && !relatedTarget.closest("#menu, #nav")) openMenu(false);
 });
@@ -1311,6 +1342,8 @@ function focusSection() {
   const [, page, part] = location.hash.split("/");
   const section = ["about", "settings"].includes(page) && part && $(part);
   if (!section || !main.contains(section)) return false;
+  const closed = section.closest("details");
+  if (closed) closed.open = true;
   section.focus();
   return true;
 }

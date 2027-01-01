@@ -10,11 +10,11 @@ welcome.addEventListener("click", (event) => {
 const { reminders } = document.documentElement.dataset;
 if (reminders != null) {
   document.getElementById("how-we-remind").textContent = reminders
-    ? "When it’s ready, we’ll send you a reminder, if you’d like one. Reminders never include what you wrote."
-    : "We can’t send reminders yet, so come back on the day to open your letter.";
+    ? "When it's ready, we'll send you a reminder, if you'd like one. Reminders never include what you wrote."
+    : "We can't send reminders yet, so come back on the day to open your letter.";
   document.getElementById("when-it-comes").textContent = reminders
-    ? "When the day comes, we’ll send you a reminder. Want it to be a surprise? Turn reminders off in Settings, and your letter will wait here until you wander back."
-    : "We can’t send reminders yet, so your letter will wait here until you wander back.";
+    ? "When the day comes, we'll send you a reminder. Want it to be a surprise? Turn reminders off in Settings, and your letter will wait here until you wander back."
+    : "We can't send reminders yet, so your letter will wait here until you wander back.";
 }
 
 const answer = document.getElementById("who-can-read");

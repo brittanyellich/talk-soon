@@ -92,10 +92,8 @@ header { align-items: center; border-bottom: 1px solid var(--line); padding: 1.2
 }
 .brand::before { width: 4.5rem; margin: -1.125rem; }
 nav { gap: 2.125rem; }
-nav :is(a, button) { color: inherit; font: bold 1.125rem var(--serif); text-decoration: none; }
-nav button:not(.quiet) { min-height: 0; padding: 0; border: 0; background: none; }
-nav :is(a, button):is(:hover, [aria-current]), a.envelope:hover strong { text-decoration: underline; color: var(--accent); }
-nav :is(a, button) { text-underline-offset: 6px; }
+nav a { color: inherit; font: bold 1.125rem var(--serif); text-decoration: none; text-underline-offset: 6px; }
+nav a:is(:hover, [aria-current]), a.envelope:hover strong { text-decoration: underline; color: var(--accent); }
 main:not(:has(.wide)), #test { max-width: 42rem; margin-inline: auto; }
 #notice:empty { margin: 0; }
 h1 { font-size: clamp(1.65rem, 3.3vw, 2.5rem); letter-spacing: -.035em; }
@@ -149,8 +147,8 @@ textarea {
     padding: .375rem; border: 1px solid var(--line); border-radius: .75rem;
     background: var(--paper); box-shadow: 0 .625rem 1.75rem rgb(0 0 0 / .18);
   }
-  nav :is(a, button):not(.quiet) { padding: .9rem; font-size: 1.1875rem; text-align: left; border-radius: 0; }
-  nav :not([hidden]) ~ :is(a, button):not(.quiet) { border-top: 1px solid var(--line); }
+  nav a { padding: .9rem; font-size: 1.1875rem; }
+  nav :not([hidden]) ~ a { border-top: 1px solid var(--line); }
 }
 
 /* Shared pieces: small capitals, links that act like buttons, and airmail. */
@@ -298,3 +296,33 @@ code { overflow-wrap: anywhere; }
 .for-agents { margin-top: 3rem; border-top: 1px solid var(--line); }
 .for-agents dt { font-weight: 600; margin-top: 0.75rem; }
 .for-agents dd { margin: 0; }
+
+/* Settings. Each thing is on its own row, with what it does at the end. */
+.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; padding: 1.125rem 0; border-bottom: 1px solid var(--line); }
+.row > div { flex: 1 1 15rem; }
+.row :is(h3, p) { margin: 0; }
+.row h3, .more dt { font: 600 1.0625rem/1.5 system-ui, sans-serif; }
+.who { padding: 0; border: 0; }
+main .button.danger { padding: .55rem 1.1rem; background: transparent; color: var(--accent); font-weight: inherit; }
+.ways { margin: 0; border-top: 1px solid var(--line); }
+.ways legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ways > :is(label, div) { border-bottom: 1px solid var(--line); }
+.ways .check, .themes .check { align-items: center; min-height: 3.5rem; margin: 0; cursor: pointer; }
+.ways .check input, .themes .check input { margin: 0; }
+.ways .under { padding: 0 0 1.125rem 1.8rem; }
+.ways .under .soft { margin: .4rem 0 0; }
+.ways > p:empty { display: none; }
+.ways > p { margin: 1rem 0 0; }
+.ways ~ .actions { justify-content: flex-start; align-items: center; }
+.themes { display: flex; flex-wrap: wrap; gap: 0 2rem; margin: 0; }
+.themes .check { min-height: 2.75rem; }
+.more { border-bottom: 1px solid var(--line); }
+h2 + p + .more, form + .more { border-top: 1px solid var(--line); }
+form + .more { margin-top: 1.25rem; }
+.more summary { padding: .9rem 0; }
+.more[open] { padding-bottom: 1.25rem; }
+.more > :is(p, dl, button) { margin-left: 1.1rem; }
+.more dl { margin-block: 0; }
+.more dl div + div { margin-top: .875rem; }
+.more dd { margin: 0; color: var(--soft); }
+.error:empty { display: none; }
