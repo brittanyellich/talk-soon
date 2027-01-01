@@ -696,7 +696,6 @@ export function createReminders({
         } catch {
           throw cantEmail();
         }
-        stopSending(did, ["email"]);
         let before = null; // The confirmed address this replaces.
         // Everything here waits for something. Turning delivery off or deleting the
         // account meanwhile ends it, even if they've turned it on or come back since.
@@ -706,6 +705,8 @@ export function createReminders({
         if (stoppedBy("email")) throw changedMeanwhile();
         // Before the ledger hears about it, or a refusal would lose the old one.
         together(() => countConfirmation(db, { did, email: value, now: now(), hash: keyed, emailsPerDay, dms: !!dm }));
+        // Only now, because a change that's refused mustn't stop a reminder.
+        stopSending(did, ["email"]);
         let kept = false;
         const saved = await change({ did, kind: "address", value: "changed", version }, () => {
           const old = person(did);

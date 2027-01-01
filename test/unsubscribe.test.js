@@ -362,6 +362,36 @@ test("a confirmation over the limit changes nothing, and never reaches the ledge
   assert.equal(rows().length, 0);
 });
 
+test("a change that's refused doesn't stop a reminder that's on its way", async () => {
+  const s = setup();
+  for (const address of ["a@example.com", "b@example.com", ADDRESS]) await s.confirm(robin, address);
+  const letter = "3kabcdefghij2";
+  await s.reminders.addTest(robin, letter, "UTC");
+  s.now += 6 * 60_000;
+  const { claim } = s.ledger;
+  let refused = 0;
+  s.ledger.claim = async (input) => {
+    await assert.rejects(s.reminders.setEmail(robin, "d@example.com"), { status: 429 });
+    refused++;
+    return claim(input);
+  };
+  await s.reminders.tick();
+  await s.reminders.tick();
+  assert.equal(refused, 1);
+  assert.deepEqual(s.sent.filter((m) => m.text.includes(letter)).map((m) => m.to), [ADDRESS]);
+  assert.equal(s.reminders.tests(robin)[0].deliveries[0].status, "sent");
+  assert.equal(s.address(robin), ADDRESS);
+});
+
+test("a change that's allowed stops a reminder that's on its way, before the ledger answers", async () => {
+  const s = setup();
+  await s.confirm(robin, ADDRESS);
+  s.db.run("INSERT INTO deliveries (did, letter, channel, status, next_try, attempt) VALUES (?, '3kabcdefghij2', 'email', 'sending', ?, 'made-up')", robin, s.now + DAY);
+  s.ledger.record = async () => { throw new Error("made-up"); };
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 503 });
+  assert.equal(s.db.get("SELECT status FROM deliveries").status, "stopping");
+});
+
 test("a real site needs a key for the limits", () => {
   const make = (appUrl) => createReminders({
     db: openDatabase(), now: Date.now, ledger: openLocalLedger({ now: Date.now }).ledger, appUrl,
