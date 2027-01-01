@@ -56,6 +56,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `docs/records.md`: the record format, for other apps
 - `src/rename.js`: carries over letters saved under the first placeholder name
 - `src/reminders.js`: who to nudge, when and how
+- `src/recipients.js`: who messages can go to before the site is open to everyone
 - `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
 - `src/cloudflare-database.js`: the same database on Cloudflare. Only tests use it so far
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all

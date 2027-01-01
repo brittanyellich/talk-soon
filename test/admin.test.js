@@ -22,7 +22,7 @@ async function setup(t, { senders, admins = new Set([ADMIN]), ...options } = {})
   const s = { now: NOON, openOn: DAY, forceOff: undefined, db: openDatabase(), admins };
   const now = () => s.now;
   const { ledger } = openLocalLedger({ now });
-  s.reminders = createReminders({ startOn: true, db: s.db, ledger, now, appUrl: "https://talksoon.at", keyed: (label, value) => `${label} ${value}`,
+  s.reminders = createReminders({ startOn: true, db: s.db, ledger, now, appUrl: "https://talksoon.at", canReach: () => true, keyed: (label, value) => `${label} ${value}`,
     senders: senders ?? createFakeSenders({ people: PEOPLE, now }), forceOff: () => s.forceOff });
   await s.reminders.ready();
   const answer = createApp({

@@ -52,6 +52,8 @@ export class ReminderError extends Error {
 // `keyed(label, value)` gives a keyed hash, and always the same one. The limits
 // on confirmation emails use it. `emailsPerDay` is the email service's limit.
 // For `forceOff` and `startOn`, see switches.js.
+// `canReach(channel, to)` says whether this site may send to a DID or an address
+// at all. Online, it has to be given.
 export function createReminders({
   db,
   now,
@@ -62,6 +64,7 @@ export function createReminders({
   emailsPerDay,
   forceOff,
   startOn,
+  canReach,
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -71,7 +74,20 @@ export function createReminders({
     } catch {}
   };
   // Better not to start than to find out when a letter is due.
-  if (email && new URL(emails.link(`${appUrl}/`)).protocol === "https:" && !keyed) throw new Error("Emails need a key for their limits");
+  const online = new URL(emails.link(`${appUrl}/`)).protocol === "https:";
+  if (email && online && !keyed) throw new Error("Emails need a key for their limits");
+  if (!canReach) {
+    if (online && (dm || email)) throw new Error("Say who can be reached");
+    canReach = () => true;
+  }
+  // If it can't be checked, the answer is no.
+  const reaches = (channel, to) => {
+    try {
+      return channel === "pretend" || canReach(channel, to) === true;
+    } catch {
+      return false;
+    }
+  };
   if (!keyed) {
     const key = randomBytes(32); // On one computer, it's fine to start again.
     keyed = (label, value) => createHmac("sha256", key).update(`${label}\n${value}`).digest("hex");
@@ -289,7 +305,7 @@ export function createReminders({
     // What the ledger said: nothing yet, "no answer", "yes", or why not.
     const asked = { answer: null, before: null };
     const stillAllowed = () =>
-      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to &&
+      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to && reaches(row.channel, to) &&
       !!q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel = ?
            AND attempt = ? AND status = 'sending'`).get(row.did, row.letter, row.channel, row.attempt);
     const stop = () => Object.assign(new Error("Stopped"), { stopped: true });
@@ -431,6 +447,12 @@ export function createReminders({
       const to = senders[row.channel] && addressOf(row);
       if (!to) {
         finish(row, "off");
+        continue;
+      }
+      // It waits, so a mistake in the list can't lose a reminder.
+      if (!reaches(row.channel, to)) {
+        uncount(row);
+        finish(row, "pending", "NotOnTheList", now() + PAUSED);
         continue;
       }
       const { asked, askLedger, stillAllowed } = permission(row, to);
@@ -580,7 +602,7 @@ export function createReminders({
   // sending has to be on. `allowed` is checked right before it goes.
   const sendNow = async ({ allowed, ...message }) => {
     const mark = switches.mark("email");
-    if (isWaiting("email") || !mark) throw cantEmail();
+    if (isWaiting("email") || !mark || !reaches("email", message.to)) throw cantEmail();
     let sending = false;
     try {
       await email.send({
@@ -589,7 +611,7 @@ export function createReminders({
           sending = (await switches.check()).sending.on === true;
           if (!sending) throw cantEmail();
         },
-        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && allowed(),
+        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to) && allowed(),
       });
     } catch (problem) {
       // Something else may have found out first, while this one was waiting.
@@ -748,6 +770,7 @@ export function createReminders({
       const value = typeof address === "string" ? address.trim() : "";
       if (value.length > 254 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(value))
         throw new ReminderError(400, "That doesn't look like an email address.");
+      if (!reaches("email", value)) throw new ReminderError(409, "Talk Soon is still being tested, so it can't email that address yet.");
       const p = person(did);
       if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);

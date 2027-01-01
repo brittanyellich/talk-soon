@@ -85,6 +85,12 @@ Two switches stop sending for everyone: one for everything, one only for DMs. A 
 
 While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
 
+### Before it's open to everyone
+
+Until then, messages can only reach a few people. DMs only go to people who can sign in, and every kind of email only goes to addresses on a list kept in Cloudflare. If the list is missing, blank or has a mistake in it, no email goes out.
+
+It's checked when someone adds an address, before the ledger is asked, and again right before a message is handed over. A reminder for anyone else waits and doesn't use up a try, so a mistake in the list can't lose it. The list only says who can be reached. It can't turn sending on.
+
 ### If a database is lost
 
 There are two: the main one (the office), and a small one (the ledger) that remembers what was turned off, deleted or sent. Nothing goes out unless both agree.
