@@ -16,7 +16,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
+import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { JoseKey } from "@atproto/jwk-jose";
 import { readAdmins } from "../src/admins.js";
 import { isAddress, plain } from "../src/recipients.js";
@@ -115,6 +115,18 @@ export async function check({ root, run, log, settings }) {
   return { commit, build };
 }
 
+// Answering the questions takes a while, and Wrangler reads the files again. So
+// this makes sure they're still the ones that were checked and shown.
+async function checkAgain({ root, run, settings, files }, { commit, build }) {
+  const git = async (...args) => {
+    const { code, stdout } = await run("git", args, { settings });
+    return code === 0 ? stdout.trim() : undefined;
+  };
+  const same = await git("rev-parse", "HEAD") === commit && await git("status", "--porcelain") === ""
+    && isDeepStrictEqual(readFiles(root), files) && fingerprint(root) === build;
+  if (!same) throw stop("Something in this folder changed after it was checked. Start again with a new download.");
+}
+
 // What the two kinds of deploy do differently. Each gets the names of the
 // secrets that talk-soon has now, and stops if they aren't what it expects.
 function expectEmpty(names) {
@@ -124,6 +136,8 @@ function expectEmpty(names) {
 function expectKeys(names, required) {
   const missing = required.filter((name) => !names.includes(name));
   if (missing.length) throw stop(`talk-soon doesn't have ${missing.join(", ")}. This command is only for later deploys, when everything is there.`);
+  // A deploy would keep it, and Admin would stay open on that day.
+  if (names.includes("ADMIN_OPEN_ON")) throw stop("ADMIN_OPEN_ON is saved as a secret, so this deploy wouldn't close Admin. Delete it in Cloudflare, then run this again. It always has to be added as plain text.");
   return `All ${required.length} keys and lists are there: OK`;
 }
 // A deploy keeps secrets, and removes plain settings that were only made in the
@@ -136,9 +150,9 @@ export async function deploy({ root, run, ask, log, settings, get = look, again 
   const hidden = [];
   let uploading = false;
   try {
+    const files = readFiles(root);
     const { commit, build } = await check({ root, run, log, settings });
-
-    const { vars, secrets: { required } } = parse(readFiles(root)[CONFIG]);
+    const { vars, secrets: { required } } = parse(files[CONFIG]);
 
     log(`\nNow a few questions. What you paste for the token${again ? "" : " and the email addresses"} stays hidden.\n`);
     const { token, account } = await askForToken(ask);
@@ -188,6 +202,7 @@ Admin closes, because a deploy removes ADMIN_OPEN_ON.` : `  Who can sign in:    
   Email addresses:     ${emails.length}`}
 `);
     if ((await ask("Does this all match? Type yes to upload, or no to stop: ")).toLowerCase() !== "yes") throw stop("You chose to stop.");
+    await checkAgain({ root, run, settings, files }, { commit, build });
 
     let args = UPLOAD;
     let input;

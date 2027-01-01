@@ -55,7 +55,7 @@ function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) =>
   const ask = async (question, { hide = false } = {}) => {
     const name = /token/.test(question) ? "token" : /account ID/.test(question) ? "account" : /DID/.test(question) ? "did" : /Email/.test(question) ? "emails" : "yes";
     s.questions.push(`${name}${hide ? " hidden" : ""}`);
-    return typed[name];
+    return typeof typed[name] === "function" ? typed[name](s) : typed[name];
   };
   const shared = { root, run: s.run, log: (text) => s.shown.push(text), settings: settingsFor("/made-up-home", "/made-up-path") };
   const get = async (path, token) => {
@@ -70,7 +70,7 @@ function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) =>
   s.upload = () => s.ran.find(({ name }) => name === "upload");
   return s;
 }
-const ALL = ["commit", "status", "build", "dry", "list", "upload"];
+const ALL = ["commit", "status", "build", "dry", "list", "commit", "status", "upload"];
 const secretsIn = (keys) => [TOKEN, keys.LEDGER_KEY, keys.DM_SESSION_KEY, keys.DM_CLIENT_KEY, JSON.parse(keys.DM_CLIENT_KEY).d, "first@example.com", "second@example.com"];
 // Stops before the upload, and says so.
 async function refuses(t, options, pattern) {
@@ -424,6 +424,36 @@ test("a token that can't read everything stops it before anything is uploaded", 
       await s.deploy();
       assert.ok(s.upload());
     }
+  }
+});
+
+test("what's uploaded is what was checked, even if something changes during the questions", async (t) => {
+  const write = (file, text) => (s) => writeFileSync(join(s.root, file), text);
+  const settings = (s) => writeFileSync(join(s.root, "wrangler.live.jsonc"), readFileSync(join(s.root, "wrangler.live.jsonc"), "utf8").replace('"workers_dev": false', '"workers_dev": true'));
+  // The second time it's asked, unlike the first.
+  const later = (first, second) => (s) => (s.ran.filter(({ name }) => name === s.ran.at(-1).name).length > 1 ? second : first);
+  const isChanged = /^Something in this folder changed after it was checked\./;
+  for (const again of [false, true]) {
+    const makesKeys = [];
+    for (const change of [write("dist/worker.js", "rebuilt"), write("dist/extra.js", "x"), (s) => rmSync(join(s.root, "dist/worker.js")), settings, write("wrangler.jsonc", "{}"), write("release-kind", "restore\n")]) {
+      const list = good(again ? HAS_KEYS : "[]");
+      const early = await refuses(t, { again, says: { list: (s) => { change(s); return list; } } }, isChanged);
+      const late = await refuses(t, { again, answers: { yes: (s) => { change(s); return "yes"; } } }, isChanged);
+      makesKeys.push(early.keys, late.keys);
+    }
+    for (const says of [
+      { commit: later(good(`${COMMIT}\n`), good(`${"d".repeat(40)}\n`)) }, { commit: later(good(`${COMMIT}\n`), bad()) },
+      { status: later(good(), good("?? extra.js\n")) }, { status: later(good(), bad()) },
+    ]) makesKeys.push((await refuses(t, { again, says }, isChanged)).keys);
+    assert.ok(makesKeys.every((keys) => keys === undefined), "no keys were made");
+  }
+});
+
+test("--again stops if a deploy wouldn't close Admin", async (t) => {
+  for (const more of [["ADMIN_OPEN_ON"], ["FORCE_OFF", "ADMIN_OPEN_ON"]]) {
+    const { after, text } = await refuses(t, { again: true, says: { list: good(listOf([...KEYS, ...more])) } }, /^ADMIN_OPEN_ON is saved as a secret.*Delete it in Cloudflare/);
+    assert.deepEqual(after, ALL.slice(0, 5));
+    assert.ok(!text.includes("Admin closes"));
   }
 });
 
