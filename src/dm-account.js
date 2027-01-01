@@ -108,12 +108,14 @@ export async function createDmAccount({ db, did, origin, clientKey, sessionKey, 
     },
   });
 
+  const status = () => {
+    const saved = db.get("SELECT saved FROM dm_account WHERE name = 'session'")?.saved;
+    return { connected: saved !== undefined, renewed: saved ?? null };
+  };
+
   return {
     metadata: () => clientMetadata,
-    status: () => {
-      const saved = db.get("SELECT saved FROM dm_account WHERE name = 'session'")?.saved;
-      return { connected: saved !== undefined, renewed: saved ?? null };
-    },
+    status,
     // Where to send the admin to say yes.
     connect: async () => (await client.authorize(did)).href,
     // With what the account's host sent back.
@@ -135,12 +137,12 @@ export async function createDmAccount({ db, did, origin, clientKey, sessionKey, 
     async prepare(method, name, input) {
       if (!METHODS.includes(name)) throw new Error("Not one of ours");
       if ((await isOn()) !== true) throw wait("SwitchedOff", 10 * MINUTE);
-      if (!this.status().connected) throw wait("NotConnected", HOUR);
+      if (!status().connected) throw wait("NotConnected", HOUR);
       await sessions.get(did).catch(() => { throw wait("CantOpen", HOUR); }); // The wrong key, say.
       try {
         await client.restore(did); // Renews it if it's about to end.
       } catch {
-        throw this.status().connected ? wait("NoAnswer", 10 * MINUTE) : wait("NotConnected", HOUR);
+        throw status().connected ? wait("NoAnswer", 10 * MINUTE) : wait("NotConnected", HOUR);
       }
       const saved = await sessions.get(did);
       if (!saved) throw wait("NotConnected", HOUR);

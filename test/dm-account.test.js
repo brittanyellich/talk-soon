@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import { JoseKey } from "@atproto/jwk-jose";
 import { createDmAccount, DM_SCOPE } from "../src/dm-account.js";
+import { createDmSender } from "../src/dm-sender.js";
 import { openDatabase } from "../src/node-database.js";
 import { prepareSchema } from "../src/schema.js";
 
@@ -80,8 +81,9 @@ async function setup(t, { sub = US, scope = DM_SCOPE, lasts = 3600 } = {}) {
     const token = request.headers.get("authorization").replace("DPoP ", "");
     const { fresh } = await proven(request, token);
     if (!fresh) return json({ error: "use_dpop_nonce" }, 401, { "dpop-nonce": s.nonce, "www-authenticate": 'DPoP error="use_dpop_nonce"' });
+    const answer = s.chatSays?.(url.pathname.split(".").at(-1));
     s.chats.push({ token, path: url.pathname, query: [...url.searchParams], proxy: request.headers.get("atproto-proxy"), body: request.method === "POST" ? await request.json() : null });
-    return json({ id: "m1" });
+    return answer ?? json({ id: "m1" });
   };
   s.db = openDatabase();
   prepareSchema(s.db);
@@ -125,6 +127,29 @@ test("connecting, then asking and sending, with access to four chat methods only
   assert.deepEqual(asked.query, [["members", "did:example:robin"], ["members", "x"]]);
   assert.deepEqual([asked.proxy, sent.path, sent.body], ["did:web:api.bsky.chat#bsky_chat", "/xrpc/chat.bsky.convo.sendMessage", { convoId: "c", message: { text: "hi" } }]);
   await assert.rejects(s.account.prepare("GET", "chat.bsky.convo.leaveConvo", {}), /Not one of ours/);
+});
+
+test("the sender and the account work together", async (t) => {
+  const s = await setup(t);
+  const { prepare } = s.account;
+  const sender = createDmSender({ did: US, prepare });
+  const [robin, letter] = ["did:example:robin", "3kabcdefghij2"];
+  const text = `Ready to open: ${SITE}/#/letter/${letter}`;
+  const message = { to: robin, text, askLedger: async () => {}, stillAllowed: () => true };
+  await assert.rejects(sender.send(message), waits("NotConnected", 60 * MINUTE));
+  await s.connect();
+  const messages = [];
+  s.chatSays = (name) => {
+    if (name === "sendMessage") messages.push({ sender: { did: US }, text });
+    return json({ getConvoAvailability: { canChat: true, convo: { id: "c" } }, getConvoForMembers: { convo: { id: "c" } }, getMessages: { messages }, sendMessage: { id: "m1" } }[name]);
+  };
+  // The host wants a fresh nonce first, which never costs us the message.
+  assert.equal(await sender.canSend(robin), true);
+  assert.equal(await sender.find(`${robin}/${letter}/dm`), false);
+  s.nonce = "nonce-2";
+  await sender.send(message);
+  assert.equal(await sender.find(`${robin}/${letter}/dm`), true);
+  assert.deepEqual([messages.length, s.chats.find((c) => c.body).body.message.text], [1, text]);
 });
 
 test("the public page about it has no private key", async (t) => {
