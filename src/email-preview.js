@@ -1,5 +1,5 @@
 // Writes one page showing every email with made-up details. Sends nothing.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { addressChanged, confirmEmail, letterReady } from "./emails.js";
 
@@ -23,8 +23,8 @@ const VIEWS = [
 
 const escape = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 function render({ html, images }, { dark = false, pictures = true }) {
-  for (const { cid, type, file } of images)
-    html = html.replaceAll(`cid:${cid}`, pictures ? `data:${type};base64,${readFileSync(file, "base64")}` : "data:,");
+  for (const { cid, type, content } of images)
+    html = html.replaceAll(`cid:${cid}`, pictures ? `data:${type};base64,${content}` : "data:,");
   return html
     .replace("(prefers-color-scheme: dark)", dark ? "all" : "not all")
     .replace("color-scheme: light dark;", `color-scheme: ${dark ? "dark" : "light"};`);

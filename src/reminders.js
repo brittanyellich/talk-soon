@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createChoices } from "./choices.js";
+import * as emails from "./emails.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 
@@ -389,6 +390,13 @@ export function createReminders({
           to,
           askLedger,
           stillAllowed,
+          ...(row.channel === "email" && {
+            email: emails.letterReady({
+              openUrl: `${appUrl}/#/letter/${row.letter}`,
+              unsubscribeUrl: `${appUrl}/#/settings/reminders`,
+              test: !!row.test,
+            }),
+          }),
           text: `${row.test ? "[Test] " : ""}Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
         });
         sent = true;
@@ -503,6 +511,20 @@ export function createReminders({
   const stopSending = (did, channels) => {
     for (const channel of channels)
       q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND channel = ? AND status = 'sending'").run(did, channel);
+  };
+  const cantEmail = () => new ReminderError(503, "We can't send emails right now. Try again later.");
+  // For an email that isn't a reminder, so the ledger has nothing to claim. But
+  // sending has to be on. `allowed` is checked right before it goes.
+  const sendNow = ({ allowed, ...message }) => {
+    let sending = false;
+    return email.send({
+      ...message,
+      async askLedger() {
+        sending = (await choices.ask("switches")).sending.on === true;
+        if (!sending) throw cantEmail();
+      },
+      stillAllowed: () => sending && allowed(),
+    });
   };
   const changedMeanwhile = () => new ReminderError(409, "Your settings changed while we were checking. Try again.");
 
@@ -639,7 +661,10 @@ export function createReminders({
       if (p?.confirmed && p.email === value) return settings(did);
       stopSending(did, ["email"]);
       const token = randomBytes(32).toString("base64url");
+      let before = null; // The confirmed address this replaces.
       const saved = await change({ did, kind: "address", value: "changed", version: await choices.version() }, () => {
+        const old = person(did);
+        before = old?.confirmed ? old.email : null;
         q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
            ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
              token = excluded.token, token_ends = excluded.token_ends`).run(
@@ -647,19 +672,37 @@ export function createReminders({
         tidy(did);
       });
       if (!saved) throw changedMeanwhile();
-      let sending = false;
-      await email.send({
-        key: `confirm/${hash(token)}`,
-        to: value,
-        // No reminder, so there's nothing to claim. But sending has to be on, and
-        // this has to be the newest link.
-        async askLedger() {
-          sending = (await choices.ask("switches")).sending.on === true;
-          if (!sending) throw new ReminderError(503, "We can't send emails right now. Try again later.");
-        },
-        stillAllowed: () => sending && person(did)?.token === hash(token),
-        text: `Confirm this address for Talk Soon reminders: ${appUrl}/#/confirm/${token}`,
-      });
+      // First, and whether or not the new address works: someone else may have
+      // done this. We don't keep the old address, so there's only one try.
+      if (before !== null && before !== value)
+        try {
+          await sendNow({
+            key: `changed/${hash(token)}`,
+            to: before,
+            allowed: () => !!person(did),
+            email: emails.addressChanged({ settingsUrl: `${appUrl}/#/settings/reminders` }),
+            text: "Your Talk Soon email address was changed. We won't send letter reminders to this address anymore.",
+          });
+        } catch (error) {
+          note(`email: couldn't tell an old address (${error?.code ?? "no clear answer"})`);
+        }
+      const confirmUrl = `${appUrl}/#/confirm/${token}`;
+      try {
+        await sendNow({
+          key: `confirm/${hash(token)}`,
+          to: value,
+          allowed: () => person(did)?.token === hash(token), // Only the newest link.
+          email: emails.confirmEmail({ confirmUrl }),
+          text: `Confirm this address for Talk Soon reminders: ${confirmUrl}`,
+        });
+      } catch (error) {
+        if (error?.status) throw error;
+        note(`email: couldn't send a confirmation (${error?.code ?? (error?.stopped ? "stopped" : "no clear answer")})`);
+        if (error?.stopped) throw changedMeanwhile();
+        if (error?.final) throw new ReminderError(409, "We couldn't send an email to that address. Check it for typos, or try a different one.");
+        if (error?.refused) throw cantEmail();
+        throw new ReminderError(503, "We're not sure your confirmation email was sent. Check your inbox, and try again if it isn't there in a few minutes.");
+      }
       return settings(did);
     },
 

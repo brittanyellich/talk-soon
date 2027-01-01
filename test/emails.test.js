@@ -17,9 +17,9 @@ test("emails load nothing from the internet", () => {
     const sources = [...html.matchAll(/src="([^"]*)"/g)].map((m) => m[1]);
     assert.deepEqual(sources, images.map((i) => `cid:${i.cid}`));
     assert.doesNotMatch(html, /url\(|@import|<link|<script|srcset|background="/i);
-    for (const { file, type } of images) {
+    for (const { name, content, type } of images) {
       assert.equal(type, "image/png");
-      assert.equal(readFileSync(file).toString("latin1", 1, 4), "PNG");
+      assert.equal(content, readFileSync(new URL(`../src/email-art/${name}`, import.meta.url), "base64"));
     }
   }
 });
