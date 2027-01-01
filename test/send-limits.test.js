@@ -23,7 +23,7 @@ const LETTERS = "abcdefghijklmnopqrstuvwxyz234567";
 const key = (n) => `3kabcdefgh${LETTERS[n >> 10]}${LETTERS[(n >> 5) & 31]}${LETTERS[n & 31]}`;
 const hash = (label, value) => createHash("sha256").update(`${label} ${value}`).digest("hex");
 
-function setup({ dmsPerDay } = {}) {
+function setup({ dmsPerDay, emailsPerDay } = {}) {
   const s = { now: Date.parse("2026-12-31T20:00:00Z"), db: openDatabase(), problem: null };
   const now = () => s.now;
   const fakes = createFakeSenders({ people: [robin, sam].map((did) => ({ did, dms: "all" })), now });
@@ -39,11 +39,11 @@ function setup({ dmsPerDay } = {}) {
   const { ledger } = openLocalLedger({ now });
   const senders = { dm: sender("dm"), email: sender("email") };
   // Running it again is the same as a restart.
-  s.start = () => (s.reminders = createReminders({ db: s.db, now, ledger, senders, appUrl: "http://localhost:1", keyed: hash, dmsPerDay }));
+  s.start = () => (s.reminders = createReminders({ db: s.db, now, ledger, senders, appUrl: "http://localhost:1", keyed: hash, dmsPerDay, emailsPerDay }));
   s.start();
   const went = (to) => fakes.outbox().filter((m) => !/^(confirm|changed)\//.test(m.key) && (!to || m.key.startsWith(`${to}/`)));
   return Object.assign(s, {
-    ledger, went,
+    ledger, went, outbox: fakes.outbox,
     sent: (to) => went(to).length,
     async email(did, address) {
       await s.reminders.setEmail(did, address);
@@ -262,4 +262,61 @@ test("a letter from an agent is still saved when there's no room for its reminde
   });
   assert.equal(value.saved, "new");
   assert.equal(value.reminder, "No reminder is set for this letter.");
+});
+
+test("reminders, confirmations and notes together stay within the daily email limit", async () => {
+  const s = setup({ emailsPerDay: 12 });
+  await s.email(robin, "robin@example.com");
+  await s.email(robin, "new@example.com"); // Also tells the old address.
+  await s.add(robin, 0, 15);
+  await s.at(NINE - HOUR);
+  await s.email(sam, "sam@example.com");
+  await s.at(NINE);
+  const emails = () => s.outbox().filter((m) => m.to?.includes("@")).length;
+  const before = emails();
+  assert.equal(before - s.sent(), 4);
+  assert.equal(s.sent(), 11, "only the one from the last day counts");
+  assert.deepEqual(s.reminders.waits().map((w) => [w.channel, w.reason, w.until]), [["email", "OurDailyLimit", NINE - HOUR + DAY]]);
+  assert.deepEqual(s.tries(), [0]);
+  await s.at(NINE + DAY);
+  assert.equal(s.sent(), 15);
+});
+
+test("without the setting, emails only have the limit for each person", async () => {
+  const s = setup();
+  await s.email(robin, "robin@example.com");
+  await s.add(robin, 0, 15);
+  await s.at(NINE);
+  assert.equal(s.sent(), 15);
+});
+
+test("an old address is only told with a confirmation that was counted", async () => {
+  const s = setup({ emailsPerDay: 200 });
+  const rows = () => s.db.all("SELECT person FROM confirmation_emails").map((r) => (r.person ? "confirmation" : "note")).sort().join();
+  const notes = () => s.outbox().filter((m) => m.key.startsWith("changed/")).length;
+  await s.email(robin, "a@example.com");
+  assert.deepEqual([rows(), notes()], ["confirmation", 0]);
+  await s.email(robin, "b@example.com");
+  assert.deepEqual([rows(), notes()], ["confirmation,confirmation,note", 1]);
+  await s.email(robin, "c@example.com");
+  assert.deepEqual([rows(), notes()], ["confirmation,confirmation,confirmation,note,note", 2]);
+  // Over the limit, so nobody is told anything.
+  await assert.rejects(s.reminders.setEmail(robin, "d@example.com"), { status: 429 });
+  assert.deepEqual([rows().split(",").length, notes()], [5, 2]);
+  assert.equal(s.reminders.settings(robin).email, "c@example.com");
+});
+
+test("a note is counted if the old address was only confirmed while the change was being saved", async () => {
+  const s = setup();
+  await s.reminders.setEmail(robin, "a@example.com");
+  const token = s.outbox().at(-1).text.split("/#/confirm/")[1];
+  const { record } = s.ledger;
+  s.ledger.record = async (input) => {
+    s.ledger.record = record;
+    s.reminders.confirmEmail(token);
+    return record(input);
+  };
+  await s.reminders.setEmail(robin, "b@example.com");
+  assert.equal(s.outbox().filter((m) => m.key.startsWith("changed/")).length, 1);
+  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person = ''").n, 1);
 });

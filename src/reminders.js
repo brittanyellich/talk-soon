@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { goneForGood } from "./bounces.js";
 import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
-import { MOST_WAITING, countConfirmation, createSendLimits, tidyConfirmations } from "./limits.js";
+import { MOST_WAITING, countConfirmation, countNote, createSendLimits, tidyConfirmations } from "./limits.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 import { UNSUBSCRIBE } from "./unsubscribe.js";
@@ -61,6 +61,7 @@ export function createReminders({
   keyed,
   emailsPerDay,
   dmsPerDay,
+  sendingDomain,
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -83,7 +84,7 @@ export function createReminders({
   prepareSchema(db);
   const { together } = db;
   const choices = createChoices({ db, now, ledger });
-  const limits = createSendLimits({ db, now, hash: keyed, dmsPerDay });
+  const limits = createSendLimits({ db, now, hash: keyed, dmsPerDay, emailsPerDay });
   const q = (sql) => ({
     get: (...values) => db.get(sql, ...values),
     all: (...values) => db.all(sql, ...values),
@@ -774,7 +775,9 @@ export function createReminders({
         const version = await choices.version();
         if (stoppedBy("email")) throw changedMeanwhile();
         // Before the ledger hears about it, or a refusal would lose the old one.
-        together(() => countConfirmation(db, { did, email: value, now: now(), hash: keyed, emailsPerDay, dms: !!dm }));
+        const old = person(did);
+        const replaces = !!old?.confirmed && !!old.email && old.email !== value;
+        together(() => countConfirmation(db, { did, email: value, now: now(), hash: keyed, emailsPerDay, replaces, dms: !!dm }));
         // Only now, because a change that's refused mustn't stop a reminder.
         stopSending(did, ["email"]);
         let kept = false;
@@ -785,6 +788,8 @@ export function createReminders({
           kept = old?.delivery === 0 || stoppedBy();
           if (kept) return;
           before = old?.confirmed ? old.email : null;
+          // Confirmed while the ledger was saving this.
+          if (!replaces && before !== null && before !== value) countNote(db, now());
           q(`INSERT INTO people (did, email, token, token_ends, email_since) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
                token = excluded.token, token_ends = excluded.token_ends,
@@ -868,7 +873,9 @@ export function createReminders({
     // One event from Cloudflare about an email that was sent. Safe to get twice,
     // late or out of order. If it throws, it needs to be given again later.
     async emailEvent(event) {
-      const gone = goneForGood(event);
+      // Better that it's given to us again than ignored for good.
+      if (!sendingDomain) throw new Error("The sending domain isn't set");
+      const gone = goneForGood(event, sendingDomain);
       if (!gone) return;
       await choices.ready();
       // Not if it was added again since: that event is about the time before. At

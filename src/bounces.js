@@ -7,9 +7,11 @@ const PREFIX = "cf.email.sending.message.";
 const NO_MAILBOX = ["5.1.1", "5.1.3", "5.1.6", "5.1.10"];
 
 // Gives `{ address, at }` if the address is gone for good, or the person marked
-// an email as spam. Otherwise null, also for anything we can't read.
-export function goneForGood(event) {
-  const { type, payload, metadata } = event ?? {};
+// an email as spam. Otherwise null, also for anything we can't read, and for
+// emails from any domain but ours. Other apps can share the account.
+export function goneForGood(event, sendingDomain) {
+  const { type, source, payload, metadata } = event ?? {};
+  if (!sendingDomain || source?.domain !== sendingDomain) return null;
   const missing = type === `${PREFIX}bounced` && payload?.bounce?.type === "hard" &&
     NO_MAILBOX.includes(payload.delivery?.smtpEnhancedStatusCode);
   if (!missing && type !== `${PREFIX}complained`) return null;

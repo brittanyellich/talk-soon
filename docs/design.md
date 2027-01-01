@@ -157,13 +157,15 @@ Cloudflare tells us later if an email couldn't be delivered. We delete the addre
 - **the mailbox doesn't exist,** or
 - **the person marked one of our emails as spam.**
 
+Only events about our own sending domain count, which is the `sendingDomain` setting. Other apps in the same Cloudflare account can send email too.
+
 If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again, or from the very same moment, changes nothing either.
 
 If the ledger doesn't answer, or the person is changing their settings at that moment, the event has to be given to us again later. We never log the address.
 
 ### Limits on confirmation emails
 
-They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and 100 a day for the whole site. The site never uses more than half of the email service's daily limit, if we've set what that is. A try counts even if the email doesn't go out.
+They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and 100 a day for the whole site. The site never uses more than half of the email service's daily limit, if we've set what that is. A try counts even if the email doesn't go out. A note to an old address only goes out with a confirmation that was counted, and takes a place of its own in the count for the whole site.
 
 We keep the time, and keyed hashes of the account and the address, for a day. Deleting an account doesn't remove them, or deleting and coming back would reset the limits.
 
@@ -173,6 +175,7 @@ We keep the time, and keyed hashes of the account and the address, for a day. De
 
 - **Each person:** 20 a day, DMs and emails together. The rest of theirs waits until there's room, without using up a try or a place in the run, so nobody else waits for them. Confirmation emails and the note to an old address have their own limits, above.
 - **The whole site:** 300 DMs a day, or whatever `dmsPerDay` says. If that's missing or makes no sense, it's 300. At the limit, every DM waits, the same as when Bluesky says it can't send.
+- **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits.
 - **Waiting letters:** 500 for each account. The next one is saved in the person's own account as usual, but gets no reminder. The app gives reminders to the soonest letters first, and adds the rest on a later visit, once there's room.
 
 A reminder counts from just before it's handed over, so one that may have gone out counts, even after a crash. One that was clearly refused doesn't. Deleting an account doesn't remove these counts, or deleting and coming back would reset the limits.

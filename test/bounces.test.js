@@ -9,12 +9,13 @@ import { createReminders } from "../src/reminders.js";
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const ADDRESS = "robin@example.com";
+const DOMAIN = "talksoon.at";
 const [robin, sam] = ["did:example:robin", "did:example:sam"];
 
 // As in Cloudflare's docs.
-const event = (kind, { to = ADDRESS, at = 0, code = "5.1.1", type = "hard" } = {}) => ({
+const event = (kind, { to = ADDRESS, at = 0, code = "5.1.1", type = "hard", source } = {}) => ({
   type: `cf.email.sending.message.${kind}`,
-  source: { type: "email.sending", zoneId: "made-up", domain: "talksoon.at" },
+  source: source ?? { type: "email.sending", zoneId: "made-up", domain: DOMAIN },
   payload: {
     eventId: "made-up", messageId: "made-up", sender: "hello@talksoon.at", recipient: to, terminal: true,
     delivery: { status: kind, smtpStatusCode: "550", smtpEnhancedStatusCode: code, smtpResponse: `550 ${code} made-up` },
@@ -31,8 +32,8 @@ async function setup() {
   s.db = openDatabase();
   s.ledger = openLocalLedger({ now }).ledger;
   const binding = { send: async (message) => { s.sent.push(message); return { messageId: "made-up" }; } };
-  s.open = () => {
-    s.reminders = createReminders({ db: s.db, now, ledger: s.ledger, appUrl: "http://localhost:1", log: (line) => s.log.push(line),
+  s.open = (sendingDomain = DOMAIN) => {
+    s.reminders = createReminders({ db: s.db, now, ledger: s.ledger, appUrl: "http://localhost:1", sendingDomain, log: (line) => s.log.push(line),
       senders: { email: createEmailSender({ binding, allowed: () => true }) } });
   };
   s.open();
@@ -82,8 +83,8 @@ test("something we can't read is ignored", () => {
     { ...event("complained"), type: "complained" }, { ...event("complained"), type: "cf.email.routing.message.complained" },
     without((e) => delete e.payload.recipient), without((e) => { e.payload.recipient = ["robin@example.com"]; }), without((e) => { e.payload.recipient = ""; }),
     without((e) => delete e.metadata), without((e) => { e.metadata.eventTimestamp = "yesterday"; }), without((e) => { e.metadata.eventTimestamp = 5; })])
-    assert.equal(goneForGood(bad), null);
-  assert.deepEqual(goneForGood(event("complained", { at: 5000 })), { address: ADDRESS, at: 5000 });
+    assert.equal(goneForGood(bad, DOMAIN), null);
+  assert.deepEqual(goneForGood(event("complained", { at: 5000 }), DOMAIN), { address: ADDRESS, at: 5000 });
 });
 
 test("it goes from every account that uses it, confirmed or not", async () => {
@@ -236,4 +237,27 @@ test("a reminder on its way to a dead address isn't tried again", async () => {
   };
   await s.get("bounced");
   assert.equal(s.db.get("SELECT status FROM deliveries").status, "stopping");
+});
+
+test("only events about our own domain count", async () => {
+  const s = await setup();
+  for (const kind of ["bounced", "complained"])
+    for (const source of [{ domain: "example.com" }, { domain: "mail.talksoon.at" }, { domain: "nottalksoon.at" }, { domain: "" }, { domain: null }, { domain: [DOMAIN] }, {}]) {
+      await s.get(kind, { source });
+      assert.equal(s.address(robin), ADDRESS, JSON.stringify(source));
+    }
+  const { source, ...none } = event("bounced", { at: s.now });
+  await s.reminders.emailEvent(none);
+  assert.equal(s.address(robin), ADDRESS);
+
+  // Without the setting, nothing matches, not even an event with no domain.
+  s.open("");
+  for (const input of [none, event("bounced", { at: s.now }), event("bounced", { at: s.now, source: { domain: "" } })]) {
+    assert.equal(goneForGood(input, undefined), null);
+    await assert.rejects(s.reminders.emailEvent(input), /isn't set/);
+  }
+  assert.equal(s.address(robin), ADDRESS);
+  s.open();
+  await s.get("bounced");
+  assert.equal(s.address(robin), null);
 });

@@ -347,7 +347,7 @@ test("a confirmation over the limit changes nothing, and never reaches the ledge
   await assert.rejects(s.reminders.setEmail(robin, "d@example.com"), { status: 429, code: "TooManyTries" });
   // What's refused for free isn't counted.
   await assert.rejects(s.reminders.setEmail(sam, "not an address"), { status: 400 });
-  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails").n, 3);
+  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person <> ''").n, 3);
   s.ledger.record = record;
   assert.deepEqual([s.address(robin), s.reminders.settings(robin).emailConfirmed, s.sent.length], [ADDRESS, true, before]);
   // Starting again or deleting the account doesn't reset it.
