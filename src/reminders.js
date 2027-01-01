@@ -1,8 +1,10 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
+import { countConfirmation, tidyConfirmations } from "./limits.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
+import { UNSUBSCRIBE } from "./unsubscribe.js";
 
 const MINUTE = 60_000;
 const RETRY_AFTER = [1, 10, 60, 360].map((n) => n * MINUTE);
@@ -44,12 +46,17 @@ export class ReminderError extends Error {
 // without being sent. What people chose before stays, in case it comes back.
 //
 // `ledger` has to agree before anything is sent. See choices.js.
+//
+// `keyed(label, value)` gives a keyed hash, and always the same one. The limits
+// on confirmation emails use it. `emailsPerDay` is the email service's limit.
 export function createReminders({
   db,
   now,
   ledger,
   senders: { dm, email } = {},
   appUrl,
+  keyed,
+  emailsPerDay,
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -59,7 +66,11 @@ export function createReminders({
     } catch {}
   };
   // Better not to start than to find out when a letter is due.
-  if (email) emails.link(`${appUrl}/`);
+  if (email && new URL(emails.link(`${appUrl}/`)).protocol === "https:" && !keyed) throw new Error("Emails need a key for their limits");
+  if (!keyed) {
+    const key = randomBytes(32); // On one computer, it's fine to start again.
+    keyed = (label, value) => createHmac("sha256", key).update(`${label}\n${value}`).digest("hex");
+  }
   const canSend = { dm: !!dm, email: !!email };
   // A site that can't send still has Admin's test letters. They go to this,
   // which does nothing, so they can't reach anyone.
@@ -120,7 +131,7 @@ export function createReminders({
   };
   // An address nobody confirmed may be a stranger's. Don't keep it.
   const dropUnconfirmed = () =>
-    q(`UPDATE people SET email = NULL, token = NULL, token_ends = NULL
+    q(`UPDATE people SET email = NULL, token = NULL, token_ends = NULL, unsubscribe = NULL
        WHERE confirmed = 0 AND token_ends <= ?`).run(now());
 
   // Databases from before finished reminders lost their dates.
@@ -366,12 +377,18 @@ export function createReminders({
   // It waits until we know how that went: finish() then frees it or ends it.
   const UNRESOLVED = `EXISTS (SELECT 1 FROM deliveries d WHERE d.did = reminders.did
     AND d.letter = reminders.letter AND d.status IN ('sending', 'stopping', 'reporting'))`;
+  // The same one in every email to an address, made for the first. Saved as it
+  // is, because each email needs it. All it can do is remove the address.
+  const unsubscribeToken = (did) =>
+    q("UPDATE people SET unsubscribe = coalesce(unsubscribe, ?) WHERE did = ? AND confirmed = 1 RETURNING unsubscribe")
+      .get(randomBytes(32).toString("base64url"), did).unsubscribe;
   async function sendDue() {
     await choices.ready();
     // Everything due becomes one row per letter and channel. The primary key
     // means a second row can't exist, however often this runs.
     together(() => {
       dropUnconfirmed();
+      tidyConfirmations(db, now());
       for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -410,7 +427,7 @@ export function createReminders({
       try {
         design = row.channel === "email" && emails.letterReady({
           openUrl: `${appUrl}/#/letter/${row.letter}`,
-          unsubscribeUrl: `${appUrl}/#/settings/reminders`,
+          unsubscribeUrl: `${appUrl}${UNSUBSCRIBE}?t=${unsubscribeToken(row.did)}`,
           test: !!row.test,
         });
       } catch {
@@ -477,7 +494,7 @@ export function createReminders({
     // The ledger never has the address, so the daily job can only remove it.
     address: ({ did }) => () => {
       q(`UPDATE people SET email = NULL, confirmed = 0, token = NULL,
-         token_ends = NULL WHERE did = ?`).run(did);
+         token_ends = NULL, unsubscribe = NULL WHERE did = ?`).run(did);
       tidy(did);
     },
     reminder: ({ did, item, value }) => () => {
@@ -721,7 +738,6 @@ export function createReminders({
         } catch {
           throw cantEmail();
         }
-        stopSending(did, ["email"]);
         let before = null; // The confirmed address this replaces.
         // Everything here waits for something. Turning delivery off or deleting the
         // account meanwhile ends it, even if they've turned it on or come back since.
@@ -729,6 +745,10 @@ export function createReminders({
         const ended = (...what) => person(did)?.delivery !== 1 || stoppedBy(...what);
         const version = await choices.version();
         if (stoppedBy("email")) throw changedMeanwhile();
+        // Before the ledger hears about it, or a refusal would lose the old one.
+        together(() => countConfirmation(db, { did, email: value, now: now(), hash: keyed, emailsPerDay, dms: !!dm }));
+        // Only now, because a change that's refused mustn't stop a reminder.
+        stopSending(did, ["email"]);
         let kept = false;
         const saved = await change({ did, kind: "address", value: "changed", version }, () => {
           const old = person(did);
@@ -739,7 +759,7 @@ export function createReminders({
           before = old?.confirmed ? old.email : null;
           q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
              ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
-               token = excluded.token, token_ends = excluded.token_ends`).run(
+               token = excluded.token, token_ends = excluded.token_ends, unsubscribe = NULL`).run(
             did, value, hash(token), now() + CONFIRM_FOR);
           tidy(did);
         });
@@ -794,6 +814,26 @@ export function createReminders({
       stopSending(did, ["email"]);
       await change({ did, kind: "address", value: "removed", version: await choices.version() });
       return settings(did);
+    },
+
+    // From the link in an email. True once the address is gone from here and the
+    // ledger has agreed. False if the link isn't in use. Otherwise it throws.
+    async unsubscribe(token) {
+      // First, even for a link we don't know: after a restore, we might have
+      // forgotten it.
+      await choices.ready();
+      const owner = () =>
+        typeof token === "string" && /^[\w-]{43}$/.test(token) && q("SELECT did FROM people WHERE unsubscribe = ?").get(token)?.did;
+      const did = owner();
+      if (!did) return false;
+      const version = await choices.version();
+      // Gone already. If there's a newer address, it isn't this link's to remove.
+      if (!owner()) return true;
+      stopped(did, "email");
+      stopSending(did, ["email"]);
+      await change({ did, kind: "address", value: "removed", version });
+      if (owner()) throw new ReminderError(503, "That didn't work just now. Try again in a minute.");
+      return true;
     },
 
     list: (did) =>
@@ -903,7 +943,7 @@ export function createReminders({
     },
     // Once a day, before tick(): settles changes that were interrupted.
     settleChanges: () => choices.repair({ things, missing, settle: settleChange }),
-    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM waits;"),
+    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM waits;"),
     close: () => db.close(),
   };
 }

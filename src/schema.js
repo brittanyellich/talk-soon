@@ -64,6 +64,17 @@ export const STEPS = [
    -- How an attempt went, until the ledger has it too.
    ALTER TABLE deliveries ADD COLUMN outcome TEXT;
    ALTER TABLE deliveries ADD COLUMN retry_at INTEGER;`,
+  `-- What's in the unsubscribe link of every email to this address. It goes when
+   -- the address does.
+   ALTER TABLE people ADD COLUMN unsubscribe TEXT;
+   CREATE UNIQUE INDEX people_unsubscribe ON people (unsubscribe);
+   -- When a confirmation email was sent, for the limits on them. Only keyed
+   -- hashes of the account and the address, and only for a day.
+   CREATE TABLE confirmation_emails (
+     person TEXT NOT NULL, address TEXT NOT NULL, sent INTEGER NOT NULL) STRICT;
+   CREATE INDEX confirmation_emails_person ON confirmation_emails (person, sent);
+   CREATE INDEX confirmation_emails_address ON confirmation_emails (address, sent);
+   CREATE INDEX confirmation_emails_sent ON confirmation_emails (sent);`,
   `-- A way of sending whose service can't send anything for now, and why.
    CREATE TABLE waits (
      channel TEXT PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL) STRICT;`,

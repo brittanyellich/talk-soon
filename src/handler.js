@@ -2,6 +2,7 @@ import { createAgentGuide } from "./agent-guide.js";
 import { onlyThisComputer } from "./cloudflare-login.js";
 import { answer } from "./mcp.js";
 import { pageFor } from "./page.js";
+import { answerUnsubscribe, UNSUBSCRIBE } from "./unsubscribe.js";
 
 // Everything our server answers, as functions that take a web Request and give
 // a Response. Nothing here knows what it runs on: server.js connects it to Node.
@@ -70,10 +71,10 @@ const reply = (status, value, headers = {}) =>
   });
 
 // Refuse other hostnames and other sites, so a web page can't drive this.
-const guard = (request, hosts, origin) => {
+const guard = (request, hosts, origin, anyOrigin = false) => {
   if (!hosts.includes(request.headers.get("host")))
     throw Object.assign(new Error("Wrong address"), { status: 403 });
-  if (request.headers.get("origin") && request.headers.get("origin") !== origin)
+  if (!anyOrigin && request.headers.get("origin") && request.headers.get("origin") !== origin)
     throw Object.assign(new Error("Wrong origin"), { status: 403 });
 };
 
@@ -245,13 +246,17 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     return result ? reply(200, result) : new Response(null, { status: 202 });
   };
   return answering(async (request, hosts) => {
-    guard(request, hosts, signIn.origin ?? `http://${request.headers.get("host")}`);
+    const path = new URL(request.url).pathname;
+    // Mail apps send this one themselves, and a browser sends its origin as
+    // "null" from that page. The link is the proof, and it can't do anything else.
+    const unsubscribes = request.method === "POST" && path === UNSUBSCRIBE;
+    guard(request, hosts, signIn.origin ?? `http://${request.headers.get("host")}`, unsubscribes);
     // Real sign-in only works at one address: cookies and sign-in are tied to it.
     if (signIn.origin && request.headers.get("host") !== new URL(signIn.origin).host)
       throw Object.assign(new Error("Wrong address"), { status: 403 });
     const nowhere = () => reply(404, { error: "NotFound", message: "Not found." });
     if (!(await allows(request))) return nowhere();
-    const path = new URL(request.url).pathname;
+    if (path === UNSUBSCRIBE) return answerUnsubscribe(request, { unsubscribe: reminders.unsubscribe, log });
     // Everything but our own files waits until the ledger and the database agree.
     if (/^\/(api\/|mcp$)/.test(path)) await reminders.ready();
     const route = `${request.method} ${path}`;

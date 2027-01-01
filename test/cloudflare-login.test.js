@@ -55,7 +55,16 @@ test("Admin's login opens Admin, the site's login opens the rest, and neither st
   }
 });
 
-test("only three exact paths skip the site's login, and only to be read", async () => {
+test("the unsubscribe link works without the site's login, to open and to use", async () => {
+  const { ask } = setup();
+  for (const method of ["GET", "POST"])
+    for (const path of ["/unsubscribe", "/unsubscribe?t=made-up"]) assert.equal(await ask(path, undefined, method), true, `${method} ${path}`);
+  for (const method of ["PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"]) assert.equal(await ask("/unsubscribe", undefined, method), false, method);
+  for (const near of ["/unsubscribe/", "/unsubscribex", "/x/unsubscribe", "//unsubscribe", "/Unsubscribe", "/%75nsubscribe", "/unsubscribe/more", "/unsubscribe;x"])
+    for (const method of ["GET", "POST"]) assert.equal(await ask(near, undefined, method), false, near);
+});
+
+test("only three other exact paths skip the site's login, and only to be read", async () => {
   const { ask } = setup();
   for (const path of PUBLIC_PATHS) {
     assert.equal(await ask(path), true, path);
@@ -237,7 +246,7 @@ test("several requests at once all get in, even the first ones", async () => {
 function app(t, settings) {
   const s = setup(settings);
   const reminders = createReminders({ ledger: openLocalLedger({ now: () => s.now }).ledger,
-    db: openDatabase(), now: () => s.now, senders: createFakeSenders({ people: PEOPLE, now: () => s.now }), appUrl: "https://talksoon.at" });
+    db: openDatabase(), now: () => s.now, senders: createFakeSenders({ people: PEOPLE, now: () => s.now }), appUrl: "https://talksoon.at", keyed: () => "made-up" });
   t.after(() => reminders.close());
   const handle = createApp({
     reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set([ADMIN]), clock: { now: () => s.now }, hostUrl: "https://host.test",
@@ -288,7 +297,7 @@ test("no other way of writing Admin's address reaches it", async (t) => {
     for (const proof of [undefined, whole]) assert.equal((await send(path, { did: ADMIN, token: proof })).status, 404, path);
 });
 
-test("practice shows a stranger nothing but the three paths", async (t) => {
+test("practice shows a stranger nothing but those paths", async (t) => {
   const { send, token } = app(t, { site: "practice" });
   const nowhere = await send("/nothing-here", { token: await token(SITE_LOGIN) });
   for (const path of ["/", "/app.js", "/api/settings", "/health", "/llms.txt", "/mcp", "/nothing-here", "/admin"])

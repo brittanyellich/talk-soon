@@ -37,7 +37,7 @@ function open(dir, channel, s, sender) {
   const db = openDatabase(join(dir, "ledger.db"));
   const ledger = createLedger({ db, now, key: "fictional-sender-test-".repeat(2) });
   const office = createReminders({
-    db: openDatabase(join(dir, "office.db")), now, appUrl: "https://example.invalid",
+    db: openDatabase(join(dir, "office.db")), now, appUrl: "https://example.invalid", keyed: (label, value) => `${label} ${value}`,
     senders: { ...s.extra, [channel]: sender },
     ledger: {
       ...ledger,
