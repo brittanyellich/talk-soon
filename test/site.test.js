@@ -686,8 +686,10 @@ test("someone who only signed in is deleted too when the ledger's answer is lost
 
 // Someone who only signed in asks to be deleted, and the ledger doesn't get it. It
 // can arrive later. `records` counts how often it's asked to save one.
-async function notHeard(t) {
+async function notHeard(t, { before = false } = {}) {
   const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
+  // They may have deleted it before, and come back.
+  if (before) await ok((await s.signIn(SAM))("DELETE", "/api/me"));
   const sam = await s.signIn(SAM);
   const { ask } = s.ledger;
   s.records = 0;
@@ -730,6 +732,15 @@ test("a deletion the ledger hasn't heard of after a week didn't happen", async (
   assert.equal(s.leaving(), 1);
   await s.days(1);
   assert.deepEqual([s.leaving(), codes(s).length, s.records], [0, 1, 0]);
+  assert.equal(await s.mayReturn(), 200);
+});
+
+test("an older deletion the ledger has isn't taken for the one it never got", async (t) => {
+  const s = await notHeard(t, { before: true });
+  await s.days(6);
+  assert.deepEqual([s.leaving(), codes(s).length], [1, 1]);
+  await s.days(1);
+  assert.deepEqual([s.leaving(), codes(s).length], [0, 1]);
   assert.equal(await s.mayReturn(), 200);
 });
 
@@ -786,6 +797,14 @@ test("the last look for a deletion: one that arrives or is asked for just then, 
   const arrived = await last((s) => { s.late(); });
   await arrived.days(1);
   assert.deepEqual([arrived.leaving(), codes(arrived).length], [0, 0]);
+
+  // An answer that says nothing isn't the same as "it isn't there".
+  const empty = await last((s) => {
+    const { ask } = s.ledger;
+    s.ledger.ask = () => { s.ledger.ask = ask; return {}; };
+  });
+  await empty.days(1);
+  assert.deepEqual([empty.leaving(), codes(empty).length], [0, 1]);
 
   const failed = await last(() => { throw new Error("Lost"); });
   await failed.days(1);

@@ -1253,8 +1253,11 @@ export function createReminders({
     // How many more letters this person can have a reminder waiting for.
     room,
 
-    list: (did) =>
-      q("SELECT letter, opens_on, time_zone, done, test FROM reminders WHERE did = ?")
+    list: (did) => {
+      const deliveries = new Map();
+      for (const { letter, ...delivery } of q("SELECT letter, channel, status, reason FROM deliveries WHERE did = ? ORDER BY channel").all(did))
+        deliveries.set(letter, [...(deliveries.get(letter) ?? []), delivery]);
+      return q("SELECT letter, opens_on, time_zone, done, test FROM reminders WHERE did = ?")
         .all(did)
         .map((r) => ({
           letter: r.letter,
@@ -1262,9 +1265,9 @@ export function createReminders({
           timeZone: r.time_zone || null,
           done: !!r.done,
           test: !!r.test,
-          deliveries: q(`SELECT channel, status, reason FROM deliveries
-            WHERE did = ? AND letter = ? ORDER BY channel`).all(did, r.letter),
-        })),
+          deliveries: deliveries.get(r.letter) ?? [],
+        }));
+    },
 
     //
     // For `seen`, here and in `turn`, see checkSeen.
@@ -1421,7 +1424,7 @@ export function createReminders({
       // answer, or got it just now, this stays for the next time.
       for (const { did, restore, count } of q("SELECT * FROM leaving WHERE step = 'asked' AND saved <= ?").all(now() - LOOK_FOR_DELETION)) {
         const entry = await choices.ask("look", { did, kind: "account" });
-        if (!entry || compareVersions(entry.version, [restore, count]) < 0)
+        if (entry === null || (entry && compareVersions(entry.version, [restore, count]) < 0))
           q("DELETE FROM leaving WHERE did = ? AND step = 'asked' AND restore = ? AND count = ?").run(did, restore, count);
       }
       // An address we refused because the account was deleted. Only its version is
