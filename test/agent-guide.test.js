@@ -42,7 +42,7 @@ async function start(t, guide) {
   const mcp = (query, headers) => fetch(`${base}/mcp${query}`, {
     method: "POST", headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
-  return { base, reminders, get, mcp, token: reminders.addAgent(robin, "Helper").token };
+  return { base, reminders, get, mcp, token: (await reminders.addAgent(robin, "Helper")).token };
 }
 
 test("before the online sign-in exists, nothing says an agent can connect", async (t) => {

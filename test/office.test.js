@@ -582,26 +582,266 @@ test("saving the same choice again while the ledger answers only delays the remi
   assert.equal(s.sent(), 1);
 });
 
-test("a new date settled after the old day: nothing more goes out if one was tried", async (t) => {
+test("a new date settled after the old day: it waits for the new day, unless one went out", async (t) => {
+  for (const outcome of ["pending", "sent", "unsure"]) {
+    const s = setup(t);
+    await s.ready();
+    await s.email(robin, "robin@example.com");
+    s.now = NINE - MINUTE;
+    s.lose.record = "answer";
+    // They asked just before it was due, and the ledger's answer was lost.
+    await assert.rejects(s.reminders.set(robin, KEY, later), TRY_LATER);
+    s.fine();
+    s.now = NINE;
+    s.restart();
+    await s.reminders.tick();
+    assert.deepEqual(s.status(), ["pending", "pending"]);
+    s.reminders.close();
+    const db = openDatabase(s.file);
+    db.run("UPDATE deliveries SET status = 'reporting', outcome = ?, attempt = 'a', retry_at = ? WHERE channel = 'dm'", outcome, s.now);
+    db.close();
+    s.reminders = null;
+    s.restart();
+    await s.reminders.settleChanges();
+    assert.equal(s.reminders.list(robin)[0].done, outcome !== "pending");
+    await s.day();
+    assert.equal(s.sent(), 0, outcome);
+    await s.day();
+    await s.day();
+    // Not sent means the new day gets both. Otherwise, that was the reminder.
+    assert.deepEqual([s.sent(), s.status()], outcome === "pending" ? [2, ["sent", "sent"]] : [0, [outcome, "off"]]);
+  }
+});
+
+// Holds the ledger's next answer to `name` while `work` runs.
+async function during(s, name, start, work) {
+  let open;
+  s.lose[name] = { after: () => { if (open) return; return new Promise((yes) => (open = yes)); } };
+  const first = start();
+  while (!open) await new Promise(setImmediate);
+  await work();
+  open();
+  await first.catch((error) => assert.equal(error.status, 503));
+  s.fine();
+}
+const later = { ...when, opensOn: "2027-07-02" };
+
+test("a new date while a reminder is on its way out: it waits for the new day", async (t) => {
+  for (const point of ["claim", "finish"]) {
+    const s = setup(t);
+    await s.ready();
+    s.now = NINE;
+    // The attempt stops before handing anything over.
+    if (point === "finish") s.lose.claim = "answer";
+    await during(s, point, () => s.reminders.tick(), async () => {
+      // The reminder is done here, so this is a change that was asked for before.
+      const [row] = s.office("SELECT * FROM office");
+      const version = [row.restore, row.count + 1];
+      s.ledger.record({ did: robin, item: KEY, kind: "date", value: later, version });
+      await s.reminders.settleChanges();
+    });
+    await s.reminders.settleChanges();
+    await s.day();
+    assert.equal(s.sent(), 0, point);
+    assert.equal(s.reminders.list(robin)[0].opensOn, later.opensOn);
+    await s.day();
+    await s.day();
+    assert.deepEqual([s.sent(), s.status()], [1, ["sent"]], point);
+  }
+});
+
+test("a late date change doesn't bring back what was turned off or taken away", async (t) => {
+  const changes = {
+    "its reminder turned off": (r) => r.turn(robin, KEY, { on: false, ...later }),
+    "DMs turned off, then on": async (r) => { await r.setDm(robin, false); await r.setDm(robin, true); },
+  };
+  for (const [name, off] of Object.entries(changes)) {
+    const s = setup(t);
+    await s.ready();
+    s.now = NINE - MINUTE;
+    await during(s, "record", () => s.reminders.set(robin, KEY, later), async () => {
+      s.now = NINE;
+      await s.reminders.tick();
+      assert.deepEqual(s.status(), ["pending"]);
+      await off(s.reminders);
+    });
+    assert.equal(s.reminders.list(robin)[0].done, true, name);
+    await s.reminders.settleChanges();
+    for (let i = 0; i < 4; i++) await s.day();
+    assert.equal(s.sent(), 0, name);
+    assert.equal(s.reminders.list(robin)[0].done, true, name);
+  }
+  // Taken away while it was still waiting.
   const s = setup(t);
   await s.ready();
-  await s.email(robin, "robin@example.com");
+  await during(s, "record", () => s.reminders.set(robin, KEY, later), () => s.reminders.removeWaiting(robin, KEY, when));
+  assert.deepEqual(s.reminders.list(robin), []);
+  // Added again, but every reminder was turned off before the ledger answered.
+  await during(s, "record", () => s.reminders.set(robin, KEY, when), () => s.reminders.setDm(robin, false));
+  assert.deepEqual(s.reminders.list(robin), []);
+});
+
+test("a new date after a send with no clear answer: if it went out, that was the reminder", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  const { send, find } = s.senders.dm;
   s.now = NINE - MINUTE;
-  s.lose.record = "answer";
-  // They asked just before it was due, and the ledger's answer was lost.
-  await assert.rejects(s.reminders.set(robin, KEY, { ...when, opensOn: "2027-07-02" }), TRY_LATER);
-  s.fine();
-  s.now = NINE;
-  s.restart();
+  await during(s, "record", () => s.reminders.set(robin, KEY, later), async () => {
+    // The ledger has the new date, so make it allow the old one, as if the
+    // question had arrived first.
+    const { claim } = s.ledger;
+    s.ledger.claim = () => ({ ok: true });
+    s.senders.dm.send = async (message) => { await send(message); throw new Error("No answer"); };
+    s.senders.dm.find = async () => null;
+    s.now = NINE;
+    await s.reminders.tick();
+    s.ledger.claim = claim;
+    assert.deepEqual([s.sent(), s.status()], [1, ["sending"]]);
+  });
+  assert.deepEqual([s.status(), s.reminders.list(robin)[0].done], [["stopping"], false]);
+  s.senders.dm.find = find;
+  s.now += 60 * MINUTE;
   await s.reminders.tick();
-  assert.deepEqual(s.status(), ["pending", "pending"]);
+  assert.deepEqual([s.status(), s.reminders.list(robin)[0].done], [["sent"], true]);
+  for (let i = 0; i < 4; i++) await s.day();
+  assert.equal(s.sent(), 1);
+});
+
+test("turned on for a new day after the old one came: only the new day counts", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  s.ledger.setSwitch("sending", false);
+  s.now = NINE;
+  await s.reminders.tick();
+  assert.deepEqual(s.status(), ["pending"]);
+  s.ledger.setSwitch("sending", true);
+  await s.reminders.turn(robin, KEY, { on: true, ...later });
+  await s.day();
+  assert.equal(s.sent(), 0);
+  await s.day();
+  await s.day();
+  assert.deepEqual([s.sent(), s.status()], [1, ["sent"]]);
+});
+
+test("a choice made while the daily job turns off what has no version is kept", async (t) => {
+  const s = setup(t);
   s.reminders.close();
   const db = openDatabase(s.file);
-  db.run("UPDATE deliveries SET status = 'reporting', outcome = 'pending', attempt = 'a', retry_at = ? WHERE channel = 'dm'", s.now);
+  for (const did of [robin, sam]) db.run("INSERT INTO people (did, delivery) VALUES (?, 0)", did);
   db.close();
   s.reminders = null;
   s.restart();
-  await s.reminders.settleChanges();
-  await s.day();
-  assert.deepEqual([s.sent(), s.status()], [0, ["off", "off"]]);
+  const [first, second] = s.office("SELECT did FROM people WHERE delivery = 0").map((p) => p.did);
+  await during(s, "record", () => s.reminders.settleChanges(), () => s.reminders.setDelivery(second, true));
+  assert.deepEqual([first, second].map((did) => s.reminders.settings(did).delivery), [false, true]);
+});
+
+test("deleted between the two halves of turning a reminder on: nothing is left", async (t) => {
+  const starts = {
+    "turned on": [(s) => s.reminders.turn(robin, KEY, { on: false, ...when }), (s) => s.reminders.turn(robin, KEY, { on: true, ...when })],
+    "added again": [(s) => s.reminders.remove(robin, KEY), (s) => s.reminders.set(robin, KEY, when)],
+  };
+  const deletions = { account: (s) => s.reminders.forget(robin), letter: (s) => s.reminders.remove(robin, KEY) };
+  for (const [start, [before, on]] of Object.entries(starts))
+    for (const [what, remove] of Object.entries(deletions))
+      // While the first half is saved, while it's confirmed, and during the second.
+      for (const [name, skip] of [["record", 0], ["confirm", 0], ["record", 1]]) {
+        const s = setup(t);
+        await s.ready();
+        await before(s);
+        let seen = 0;
+        let open;
+        s.lose[name] = { after: () => { if (seen++ === skip) return new Promise((yes) => (open = yes)); } };
+        const first = on(s);
+        while (!open) await new Promise(setImmediate);
+        await remove(s);
+        seen = 0;
+        s.lose.record = () => { seen++; };
+        open();
+        await first;
+        // The second half doesn't even start.
+        if (!skip) assert.equal(seen, 0);
+        s.fine();
+        const where = `${start}, ${what}, ${name} ${skip}`;
+        const empty = (again) => {
+          assert.deepEqual(s.reminders.list(robin), [], where + again);
+          if (what === "account")
+            for (const table of ["choices", "reminders", "people"]) assert.deepEqual(s.office(`SELECT * FROM ${table}`), [], where + again);
+        };
+        empty("");
+        s.now += 100 * DAY;
+        await s.reminders.settleChanges();
+        empty(" later");
+        s.now = NINE;
+        await s.reminders.tick();
+        assert.equal(s.sent(), 0, where);
+      }
+});
+
+test("a newer choice between the two halves of turning a reminder on wins", async (t) => {
+  for (const name of ["record", "confirm"])
+    for (const [newer, sent] of [[(r) => r.set(robin, KEY, later), 1], [(r) => r.turn(robin, KEY, { on: true, ...later }), 1], [(r) => r.turn(robin, KEY, { on: false, ...later }), 0]]) {
+      const s = setup(t);
+      await s.ready();
+      await s.reminders.turn(robin, KEY, { on: false, ...when });
+      await during(s, name, () => s.reminders.turn(robin, KEY, { on: true, ...when }), () => newer(s.reminders));
+      await s.reminders.settleChanges();
+      s.now = NINE;
+      await s.day();
+      assert.equal(s.sent(), 0, name);
+      await s.day();
+      await s.day();
+      assert.equal(s.sent(), sent, name);
+    }
+});
+
+test("settling an old deletion again leaves the agents connected since", async (t) => {
+  const s = setup(t);
+  await s.reminders.addAgent(robin, "Before");
+  await s.reminders.forget(robin);
+  assert.deepEqual(s.reminders.agents(robin), []);
+  await s.reminders.setDm(robin, true);
+  await s.reminders.addAgent(robin, "Since");
+  // Someone else's change that only the ledger has.
+  await s.reminders.setDelivery(sam, true);
+  s.lose.record = "answer";
+  await assert.rejects(s.reminders.setDelivery(sam, false), TRY_LATER);
+  s.fine();
+  for (let i = 0; i < 2; i++) await s.reminders.settleChanges();
+  assert.equal(s.reminders.settings(sam).delivery, false);
+  assert.deepEqual(s.reminders.agents(robin).map((a) => a.name), ["Since"]);
+  assert.equal(s.reminders.settings(robin).dm, true);
+});
+
+test("a fresh \"on\" while the daily job looks at an old one is kept", async (t) => {
+  const s = setup(t);
+  s.lose.record = "question";
+  await assert.rejects(s.reminders.setDm(robin, true), TRY_LATER);
+  s.fine();
+  s.now += 60 * MINUTE;
+  await during(s, "look", () => s.reminders.settleChanges(), () => s.reminders.setDm(robin, true));
+  assert.equal(s.reminders.settings(robin).dm, true);
+  assert.equal(s.ledger.look({ did: robin, kind: "dm" }).value, "on");
+});
+
+test("a result is saved together with the note to confirm it, or not at all", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  s.now = NINE;
+  s.reminders.close();
+  const broken = openDatabase(s.file);
+  broken.exec("CREATE TRIGGER broken BEFORE INSERT ON to_confirm WHEN NEW.name = 'confirmResult' BEGIN SELECT RAISE(ABORT, 'Stopped'); END;");
+  broken.close();
+  s.reminders = null;
+  s.restart();
+  await assert.rejects(s.reminders.tick());
+  assert.deepEqual([s.sent(), s.status()], [1, ["reporting"]]);
+  s.reminders.close();
+  const mended = openDatabase(s.file);
+  mended.exec("DROP TRIGGER broken");
+  mended.close();
+  s.reminders = null;
+  s.restart();
+  await s.reminders.tick();
+  assert.deepEqual([s.sent(), s.status(), s.ledger.report().unconfirmed], [1, ["sent"], 0]);
 });

@@ -131,7 +131,17 @@ export function createChoices({ db, now, ledger }) {
       await ready();
       return next();
     },
-    next,
+    // For something that takes two changes. Both are taken now, so neither can
+    // beat something the person asks for while the first is being saved.
+    async versions() {
+      await ready();
+      return [next(), next()];
+    },
+    // Whether this is still the newest change to this choice.
+    isNewest(did, item, kind, version) {
+      const row = get(did, item, kind);
+      return !!row && compareVersions(versionOf(row), version) === 0;
+    },
     // What to tell the ledger about a choice. null means it's never been
     // changed: nothing is saved here, and it's one that starts on. Anything else
     // that isn't here is missing, and the ledger refuses it.
@@ -156,10 +166,13 @@ export function createChoices({ db, now, ledger }) {
         const item = row.item || undefined;
         // Maybe only the answer was lost.
         const entry = await ask("look", about({ ...row, item }));
+        // The person may have changed it while we were asking.
+        const still = get(row.did, item, row.kind);
+        if (!still || still.noted || compareVersions(versionOf(still), versionOf(row)) !== 0) continue;
         if (entry && compareVersions(entry.version, versionOf(row)) === 0) note({ ...row, item, version: versionOf(row) });
         else await change({ ...about({ ...row, item }), value: "off", version: next(), apply: settle({ did: row.did, item, kind: row.kind, value: "off" }) });
       }
-      for (const thing of missing()) await change({ ...thing, version: next(), apply: settle(thing) });
+      for (const thing of missing()) if (!get(thing.did, thing.item, thing.kind)) await change({ ...thing, version: next(), apply: settle(thing) });
       // Once everything is confirmed, they agree.
       if ((await ask("report")).unconfirmed) {
         const list = things();

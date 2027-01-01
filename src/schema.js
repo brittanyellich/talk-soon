@@ -59,6 +59,8 @@ export const STEPS = [
    -- The version of the reminder itself, from when it was added.
    ALTER TABLE reminders ADD COLUMN made_restore INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE reminders ADD COLUMN made_count INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE agents ADD COLUMN made_restore INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE agents ADD COLUMN made_count INTEGER NOT NULL DEFAULT 0;
    -- How an attempt went, until the ledger has it too.
    ALTER TABLE deliveries ADD COLUMN outcome TEXT;
    ALTER TABLE deliveries ADD COLUMN retry_at INTEGER;`,
