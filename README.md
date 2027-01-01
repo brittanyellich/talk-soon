@@ -31,6 +31,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
+- `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
 - `src/agent-tools.js` and `src/mcp.js`: the four agent tools
 - `src/agent-guide.js`: everything agents are told, in one place
 - `docs/records.md`: the record format, for other apps

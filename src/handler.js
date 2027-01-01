@@ -1,0 +1,280 @@
+import { createAgentGuide } from "./agent-guide.js";
+import { answer } from "./mcp.js";
+
+// Everything our server answers, as functions that take a web Request and give
+// a Response. Nothing here knows what it runs on: server.js connects it to Node.
+const TYPES = {
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".webmanifest": "application/manifest+json",
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+};
+const FILES = new Map([
+  ...["ernest.webp", "ernest-wave.webp", "ernest-smile.webp", "post.webp", "preview.png", "favicon.ico", "site.webmanifest",
+    ...[16, 32, 48, 180, 192, 512].map((size) => `icon-${size}.png`)].map((n) => [
+    `/${n}`,
+    `public/${n}`,
+  ]),
+  ["/", "public/index.html"],
+  ["/style.css", "public/style.css"],
+  ["/start.js", "public/start.js"],
+  ["/home.css", "public/home.css"],
+  ["/home.js", "public/home.js"],
+  ["/app.js", "public/app.js"],
+  ["/agents.js", "public/agents.js"],
+  ...["names", "dates", "letters", "person", "agent-words"].map((n) => [
+    `/shared/${n}.js`,
+    `src/shared/${n}.js`,
+  ]),
+]);
+
+const MAX_BODY = 1_000_000;
+async function body(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.length;
+    // Read a little past the limit without keeping it, so the answer gets
+    // through. Hang up on anything far bigger.
+    if (size > 10 * MAX_BODY) break;
+    if (size <= MAX_BODY) chunks.push(chunk);
+  }
+  if (size > MAX_BODY) throw Object.assign(new Error("Too large"), { status: 413 });
+  // Joined first: a character can be split between two chunks.
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Blob(chunks).arrayBuffer());
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error("Bad request"), { status: 400 });
+  }
+}
+
+const reply = (status, value, headers = {}) =>
+  new Response(JSON.stringify(value), {
+    status,
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...headers,
+    },
+  });
+
+// Refuse other hostnames and other sites, so a web page can't drive this.
+const guard = (request, hosts, origin) => {
+  if (!hosts.includes(request.headers.get("host")))
+    throw Object.assign(new Error("Wrong address"), { status: 403 });
+  if (request.headers.get("origin") && request.headers.get("origin") !== origin)
+    throw Object.assign(new Error("Wrong origin"), { status: 403 });
+};
+
+// `hosts` is the list of addresses this answers at. What goes wrong becomes an
+// answer too.
+const answering = (handler, headers) => async (request, hosts) => {
+  try {
+    return await handler(request, hosts);
+  } catch (error) {
+    // Never log the error itself: it could hold what someone typed.
+    if (!error.status) console.error(`request failed: ${error.name}`);
+    return reply(
+      error.status ?? 500,
+      {
+        error: error.code ?? "Error",
+        message: error.status ? error.message : "Something went wrong.",
+      },
+      headers,
+    );
+  }
+};
+
+// The made-up account host.
+export function createHost({ host, signIn, origin }) {
+  const cors = {
+    "access-control-allow-origin": origin,
+    "access-control-allow-headers": "authorization, content-type",
+    vary: "origin",
+  };
+  return answering(async (request, hosts) => {
+    guard(request, hosts, origin);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    const url = new URL(request.url);
+    const name = url.pathname.replace(/^\/xrpc\//, "");
+    const input = request.method === "POST" ? await body(request) : Object.fromEntries(url.searchParams);
+    return reply(200, host.call(signIn.caller(request), name, input), cors);
+  }, cors);
+}
+
+// `read` gives what's in one of our own files.
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error }) {
+  const files = new Map([...FILES, ...Object.entries(signIn.files)]);
+  // The logo from the app's page, linking home from another page.
+  const brand = async () =>
+    /<a class="brand"[^]*?<\/a>/.exec(new TextDecoder().decode(await read("public/index.html")))[0].replace('href="#/"', 'href="/"');
+  // Checked on every request. Gives the admin's DID, or nothing.
+  const adminOf = (request) => {
+    try {
+      const did = signIn.caller(request);
+      return admins.has(did) ? did : null;
+    } catch {
+      return null;
+    }
+  };
+  const routes = {
+    "GET /api/settings": (did) => ({
+      ...reminders.settings(did),
+      ...(admins.has(did) && { admin: true }),
+      ...(guide.online && { agentPage: true }),
+    }),
+    "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
+    "DELETE /api/me": (did) => {
+      reminders.forget(did);
+      signIn.forget?.(did);
+      return {};
+    },
+    // Says only that a letter was sealed in the browser. Not which one.
+    "POST /api/sealed": () => {
+      reminders.countSealed("browser");
+      return {};
+    },
+    ...(guide.online && {
+      "GET /api/agents": (did) => ({ agents: reminders.agents(did) }),
+      "POST /api/agents": (did, { name }) => reminders.addAgent(did, name),
+      "DELETE /api/agents": (did, { id }) => {
+        reminders.removeAgent(did, id);
+        return {};
+      },
+    }),
+    "POST /api/imported": () => {
+      reminders.countImported();
+      return {};
+    },
+    "PUT /api/reminder/read": (did, { letter }) => {
+      reminders.read(did, letter);
+      return {};
+    },
+    "PUT /api/dm": (did, { on }) => reminders.setDm(did, on),
+    "PUT /api/email": (did, { email }) => reminders.setEmail(did, email),
+    "DELETE /api/email": (did) => reminders.removeEmail(did),
+    "GET /api/reminders": (did) => ({
+      reachable: reminders.reachable(did),
+      reminders: reminders.list(did),
+    }),
+    "PUT /api/reminder": (did, { letter, opensOn, timeZone }) => {
+      reminders.set(did, letter, { opensOn, timeZone });
+      return {};
+    },
+    "PUT /api/reminder/on": (did, { letter, on, opensOn, timeZone }) => {
+      reminders.turn(did, letter, { on, opensOn, timeZone });
+      return {};
+    },
+    "DELETE /api/reminder/waiting": (did, { letter, opensOn, timeZone }) => {
+      reminders.removeWaiting(did, letter, { opensOn, timeZone });
+      return {};
+    },
+    "DELETE /api/reminder": (did, { letter }) => {
+      reminders.remove(did, letter);
+      return {};
+    },
+  };
+  // A request can arrive slowly. If any of these was turned off or deleted
+  // meanwhile, the newer choice wins and the older request is refused.
+  const undoneBy = (route, { on, letter }) => {
+    if (route === "DELETE /api/me") return [];
+    const turnsOn = {
+      "PUT /api/delivery": on && ["delivery"],
+      "PUT /api/dm": on && ["delivery", "dm"],
+      "PUT /api/email": ["email"],
+      "PUT /api/reminder": [letter],
+      "PUT /api/reminder/on": on && [letter],
+    };
+    return ["account", ...(turnsOn[route] || [])];
+  };
+  const adminRoutes = {
+    "GET /api/admin": (did) => ({ totals: reminders.totals(), tests: reminders.tests(did) }),
+    "POST /api/admin/test": (did, { letter, timeZone }) => {
+      reminders.addTest(did, letter, timeZone);
+      return {};
+    },
+  };
+  // No sign-in. For the first, the confirmation link is the proof.
+  const open = {
+    "POST /api/confirm": ({ token }) => {
+      reminders.confirmEmail(token);
+      return {};
+    },
+    ...testRoutes,
+  };
+  // Agents. Each request brings the token its person was given when connecting.
+  const agentOwner = (request) => {
+    const token = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+    return token && reminders.agentOwner(token);
+  };
+  const mcp = async (request) => {
+    const refuse = () => {
+      const { status, headers, body: text } = guide.refuse(!!request.headers.get("authorization"));
+      return new Response(text, { status, headers });
+    };
+    if (request.method !== "POST")
+      return reply(405, { error: "MethodNotAllowed", message: "Use POST." }, { allow: "POST" });
+    if (!agentOwner(request)) return refuse();
+    const message = await body(request);
+    // Again, in case it was disconnected while the message was arriving.
+    const did = agentOwner(request);
+    if (!did) return refuse();
+    const result = await answer(message, {
+      did, reminders, log, instructions: guide.instructions, now: clock.now(), appUrl: `http://${request.headers.get("host")}`,
+      call: async (_, name, input) => callHost(did, name, input),
+    });
+    return result ? reply(200, result) : new Response(null, { status: 202 });
+  };
+  return answering(async (request, hosts) => {
+    guard(request, hosts, signIn.origin ?? `http://${request.headers.get("host")}`);
+    // Real sign-in only works at one address: cookies and sign-in are tied to it.
+    if (signIn.origin && request.headers.get("host") !== new URL(signIn.origin).host)
+      throw Object.assign(new Error("Wrong address"), { status: 403 });
+    const path = new URL(request.url).pathname;
+    const route = `${request.method} ${path}`;
+    if (path === "/mcp" && guide.online) return mcp(request);
+    if (signIn.routes && Object.hasOwn(signIn.routes, route)) {
+      const { value, headers } = await signIn.routes[route](request, await body(request));
+      return reply(200, value, headers);
+    }
+    if (Object.hasOwn(open, route)) return reply(200, await open[route](await body(request)));
+    if (Object.hasOwn(routes, route)) {
+      const did = signIn.caller(request);
+      return reply(200, await reminders.during(did, async ({ stopped }) => {
+        const input = await body(request);
+        await signIn.prove?.(request, did, path, input);
+        if (undoneBy(route, input).some((what) => stopped.has(what)))
+          throw Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
+        return routes[route](did, input);
+      }));
+    }
+    // Everyone else gets the same answer as for an address that doesn't exist.
+    const admin = Object.hasOwn(adminRoutes, route) && adminOf(request);
+    if (admin) return reply(200, await adminRoutes[route](admin, await body(request)));
+    if (request.method === "GET" && signIn.documents && Object.hasOwn(signIn.documents, path)) return reply(200, signIn.documents[path]);
+    if (request.method === "GET" && guide.metadata.has(path)) return reply(200, guide.metadata.get(path));
+    const written = request.method === "GET" && {
+      "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],
+      ...(guide.online && { "/agents": async () => [TYPES[".html"], guide.page(await brand())] }),
+    }[path];
+    if (!written && (request.method !== "GET" || !files.has(path)))
+      return reply(404, { error: "NotFound", message: "Not found." });
+    const file = files.get(path);
+    const [type, content] = written
+      ? await written()
+      : [TYPES[/\.\w+$/.exec(file)[0]], await read(file)];
+    return new Response(content, { headers: {
+      "content-type": type,
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${signIn.connect ?? hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'`,
+    } });
+  });
+}

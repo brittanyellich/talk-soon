@@ -248,8 +248,8 @@ test("a new address, turning delivery on and deleting need a new proof, for the 
 test("online, the cookie is locked to our https address and the details are public", async () => {
   const { sessions, identity, token } = await setup();
   const online = createRealSignIn({ origin: "https://talksoon.at", service: SERVICE, identity, invited: new Set([ROBIN]), sessions });
-  const req = { method: "POST", headers: { origin: "https://talksoon.at" } };
-  const { headers } = await online.routes["POST /api/session"](req, { token: await token() });
+  const request = new Request("https://talksoon.at/api/session", { method: "POST", headers: { origin: "https://talksoon.at" } });
+  const { headers } = await online.routes["POST /api/session"](request, { token: await token() });
   assert.match(headers["set-cookie"], /^__Host-talksoon=[\w-]{43}; Path=\/; .*; Secure$/);
   assert.equal(online.documents["/oauth/client-metadata.json"].client_id, "https://talksoon.at/oauth/client-metadata.json");
   for (const origin of ["http://talksoon.at", "http://localhost:4362", "https://talksoon.at/"])
