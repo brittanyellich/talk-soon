@@ -438,6 +438,46 @@ test("a deleted account doesn't come back by itself", async (t) => {
   assert.equal(s.sent(), 1);
 });
 
+test("a tab from before an account was deleted can't bring anything back, even after a restart", async (t) => {
+  const { s, first } = await inUse(t);
+  await s.add(first, june); // Then the letter was deleted too.
+  await first.reminders.forget(robin);
+  const second = await s.replace();
+  const old = (office) => office.reminders.set(robin, LETTER, june, null);
+  await s.back(second);
+  await assert.rejects(old(second), CHANGED);
+  await assert.rejects(second.reminders.turn(robin, LETTER, { on: true, ...june }, null), CHANGED);
+  const again = s.office(second.db);
+  await assert.rejects(old(again), CHANGED, "without the page asking who they are first");
+  assert.deepEqual(s.list(again), []);
+  // A letter that's still there is read again, and then it's fine.
+  await s.add(again, july, { letter: OTHER });
+  assert.deepEqual(s.list(again), [[OTHER, july.opensOn]]);
+});
+
+test("what was turned off more than 31 days before the loss isn't known, but nobody gets a message without choosing again", async (t) => {
+  for (const [days, known] of [[30, true], [32, false]]) {
+    const { s, first } = await inUse(t);
+    await first.reminders.set(robin, LETTER, june);
+    await first.reminders.turn(robin, LETTER, { on: false, ...june });
+    await first.reminders.setDelivery(robin, false);
+    for (let i = 0; i < days; i++) {
+      s.now += DAY;
+      await first.reminders.settleChanges();
+    }
+    const second = await s.replace();
+    await s.carryOn(second);
+    await second.reminders.remember(robin);
+    assert.equal(second.reminders.settings(robin).delivery, !known, `${days} days`);
+    await s.add(second, june);
+    assert.deepEqual(s.list(second), [], "nothing is added before they choose");
+    await second.reminders.setDelivery(robin, true);
+    await s.back(second);
+    await s.add(second, june);
+    assert.deepEqual(s.list(second), [[LETTER, known ? "off" : june.opensOn]], `${days} days`);
+  }
+});
+
 test("no agent is still connected, whether it was disconnected or not", async (t) => {
   const { s, first } = await inUse(t);
   const [gone, kept] = [await first.reminders.addAgent(robin, "Gone"), await first.reminders.addAgent(robin, "Kept")];

@@ -133,9 +133,13 @@ What happens to what people had:
 | A letter was moved | Only the new date is accepted, and its reminder goes out on that day |
 | A reminder was sent, or may have been | It isn't sent again, even if the letter is moved to a later day. Nothing in the app says so yet |
 | DMs or an email address | Gone. The person chooses again, once sending is on |
-| The account was deleted | It's still deleted |
+| The account was deleted | It's still deleted. If the person comes back, an old tab can't bring a letter's reminder back |
 | Agents, connected or not | None are connected |
 | Signed in | Everyone signs in again |
+
+**This only goes back 31 days.** The ledger deletes each entry 31 days after the office confirms it. So if something was turned off, moved, or deleted before that, the new office can't know. Delivery starts as on, a letter's reminder is added again if the app still has the letter, and an old tab isn't stopped. But nobody gets a message until they've chosen DMs or an email address again.
+
+One more thing is lost: a note that a letter's date couldn't be read. An old tab could add that letter's reminder again, with the old date.
 
 The new office asks the ledger about a person when they come back, and about a letter when the app adds it. If the ledger doesn't answer, nothing is added, and the app tries again on the next visit. Someone who doesn't come back gets no reminders, because their DMs and address were only in the lost office.
 

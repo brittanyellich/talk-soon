@@ -320,7 +320,8 @@ export function createReminders({
   // with only a keyed hash of who it was. It's saved with the key we have now, and
   // looked up with the one from before too.
   const deletedAs = (did, hash = keyed) => hash("deleted account", did);
-  const deletions = (did) => [keyed, keyedBefore].filter(Boolean).map((hash) => choices.get(deletedAs(did, hash), undefined, "reread"));
+  // After an office was lost, only the ledger knows. See `remember`.
+  const deletions = (did) => [...[keyed, keyedBefore].filter(Boolean).map((hash) => choices.get(deletedAs(did, hash), undefined, "reread")), remembered.get(did)];
   const versionsIn = (rows) => rows.filter(Boolean).map(({ restore, count }) => [restore, count]);
   // The versions of what we have for one letter.
   const saved = (did, letter) => versionsIn([
@@ -729,17 +730,19 @@ export function createReminders({
   const change = (thing, apply = settleChange(thing)) => choices.change({ ...thing, apply });
   // After an office was lost, a new one starts empty, but the ledger still has
   // what people turned off. These bring that back: about a person when they come
-  // back, and about a letter when it's added again.
-  const remembered = new Set();
+  // back, and about a letter when it's added again. That their account was deleted
+  // before isn't saved again. It's only kept in memory, as a version or null.
+  const remembered = new Map();
   const remember = async (did) => {
     await choices.ready();
     if (remembered.has(did)) return;
     const thing = { did, kind: "delivery" };
-    const [entry] = choices.get(did, undefined, "delivery") ? [] : await choices.lookBack([thing]);
-    if (entry) choices.takeBack(thing, entry, entry.value === "off" ? makes.delivery({ did, value: "off" }) : () => {});
-    remembered.add(did);
+    const [deleted, entry] = await choices.lookBack([{ did, kind: "account" }, thing]);
+    if (entry && !choices.get(did, undefined, "delivery")) choices.takeBack(thing, entry, entry.value === "off" ? makes.delivery({ did, value: "off" }) : () => {});
+    remembered.set(did, deleted ? { restore: deleted.version[0], count: deleted.version[1] } : null);
   };
   const rememberLetter = async (did, letter) => {
+    await remember(did);
     const list = ["reminder", "date"].map((kind) => ({ did, item: letter, kind }));
     if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, letter) || list.some(({ item, kind }) => choices.get(did, item, kind))) return;
     const entries = await choices.lookBack(list);
