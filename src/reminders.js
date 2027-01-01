@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { goneForGood } from "./bounces.js";
 import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
 import { countConfirmation, tidyConfirmations } from "./limits.js";
@@ -792,6 +793,34 @@ export function createReminders({
       await change({ did, kind: "address", value: "removed", version });
       if (owner()) throw new ReminderError(503, "That didn't work just now. Try again in a minute.");
       return true;
+    },
+
+    // One event from Cloudflare about an email that was sent. Safe to get twice,
+    // late or out of order. If it throws, it needs to be given again later.
+    async emailEvent(event) {
+      const gone = goneForGood(event);
+      if (!gone) return;
+      await choices.ready();
+      // Not if it was added again since: that event is about the time before.
+      const SAME = `lower(email) = lower(?) AND NOT EXISTS (SELECT 1 FROM choices c
+        WHERE c.did = people.did AND c.kind = 'address' AND c.saved > ?)`;
+      const still = (did) => !!q(`SELECT 1 FROM people WHERE did = ? AND ${SAME}`).get(did, gone.address, gone.at);
+      let problem;
+      for (const { did } of q(`SELECT did FROM people WHERE ${SAME}`).all(gone.address, gone.at))
+        try {
+          const version = await choices.version();
+          if (!still(did)) continue;
+          // They may be changing it right now. Ours would be the newer change, and
+          // would remove the new address too.
+          if ([...waiting].some((request) => request.did === did)) throw new ReminderError(503, "Busy. Try again later.");
+          stopSending(did, ["email"]);
+          await change({ did, kind: "address", value: "removed", version });
+          if (still(did)) throw new ReminderError(503, "Not removed yet. Try again later.");
+          note("email: removed an address that can't be emailed");
+        } catch (error) {
+          problem = error; // The others can still go.
+        }
+      if (problem) throw problem;
     },
 
     list: (did) =>

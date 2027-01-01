@@ -147,6 +147,17 @@ Every reminder email has a link that works without signing in, and the same link
 - **Mail apps send the request from their own servers,** so this is the one address that doesn't check which site a request comes from.
 - **The link must never be logged,** so request logs stay off.
 
+### Addresses that stop working
+
+Cloudflare tells us later if an email couldn't be delivered. We delete the address, like removing it in Settings, when:
+
+- **the mailbox doesn't exist,** or
+- **the person marked one of our emails as spam.**
+
+If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again changes nothing either.
+
+If the ledger doesn't answer, or the person is changing their settings at that moment, the event has to be given to us again later. We never log the address.
+
 ### Limits on confirmation emails
 
 They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and 100 a day for the whole site. The site never uses more than half of the email service's daily limit, if we've set what that is. A try counts even if the email doesn't go out.
