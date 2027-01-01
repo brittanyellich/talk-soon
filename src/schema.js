@@ -81,6 +81,9 @@ export const STEPS = [
   `-- Talk Soon's own Bluesky sign-in, encrypted. Nobody else's is ever here.
    CREATE TABLE dm_account (
      name TEXT PRIMARY KEY, value TEXT NOT NULL, saved INTEGER NOT NULL) STRICT;`,
+  `-- A random ID for this database, and whether the ledger has accepted it.
+   ALTER TABLE office ADD COLUMN id TEXT;
+   ALTER TABLE office ADD COLUMN accepted INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

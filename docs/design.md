@@ -72,6 +72,19 @@ A reminder is finished once its letter is due, or when the person turns that let
 
 If someone has delivery off, or has no DM or confirmed email turned on, the server keeps no letter dates for them. When they confirm an address, the app adds their future letters. If they confirm in a browser where they aren't signed in, that happens the next time they open the app, so the confirmation page has to say so.
 
+### If a database is lost
+
+There are two: the main one (the office), and a small one (the ledger) that remembers what was turned off, deleted or sent. Nothing goes out unless both agree.
+
+They belong together. The office makes a random ID for itself, and the ledger keeps the first one it meets, for good. The ledger checks that ID every time it's asked anything.
+
+- **A new, empty office** can't take over an existing ledger. It wouldn't know who had turned what off.
+- **A new ledger** can't take in an office that had another one before, for the same reason.
+
+In both cases the site stays closed: nobody can sign in or change anything, and nothing is sent. Letters are safe, because they're in people's own accounts. Nothing in the app can open it again. If both are new, it opens normally, with sending off.
+
+This doesn't cover putting back an older copy of the same office.
+
 ### Turning delivery off
 
 One switch stops every DM and email and keeps the person's choices. Everything queued is stopped, and the switch is checked again right before each send. A message already handed to Bluesky or an email provider can't be called back, but if that send fails it isn't tried again, even if delivery is back on by then. Turning it on again adds reminders for future letters only.

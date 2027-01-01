@@ -7,6 +7,12 @@ export function openLocalLedger({ file, now }) {
   const db = openDatabase(file);
   const ledger = createLedger({ db, now, key: "only for made-up data on this computer" });
   for (const name of SWITCHES) ledger.setSwitch(name, true);
+  // One from before offices had IDs belongs to whoever asks first. Never online.
+  const { meet } = ledger;
+  ledger.meet = (office) => {
+    db.run("UPDATE state SET office = ? WHERE office IS NULL", office);
+    return meet(office);
+  };
   return {
     ledger,
     clear: () => db.exec("DELETE FROM entries; DELETE FROM sends; DELETE FROM closed;"),

@@ -25,7 +25,7 @@ async function setup(t, { letters = 1 } = {}) {
   const ledger = createLedger({ db: ledgerDb, now: () => s.now, key: "made-up key ".repeat(4) });
   for (const name of ["sending", "dms"]) ledger.setSwitch(name, true);
   // `during` can hold up an answer the ledger has already given.
-  const slow = new Proxy(ledger, { get: (_, name) => async (...input) => {
+  const slow = new Proxy(ledger, { get: (_, name, all) => name === "ask" ? async (...input) => ledger.ask.call(all, ...input) : async (...input) => {
     const answer = ledger[name](...input);
     await s.during[name]?.(...input);
     return answer;
