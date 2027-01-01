@@ -21,6 +21,7 @@ import { JoseKey } from "@atproto/jwk-jose";
 import { readAdmins } from "../src/admins.js";
 import { isAddress, plain } from "../src/recipients.js";
 import { checkConfigs, parse, readFiles } from "./check-configs.js";
+import { askForToken, createTerminal, lineFor, look, problemWith, stop, tryToken } from "./check-token.js";
 
 const CONFIG = "wrangler.live.jsonc";
 // Not its usual launcher, which would keep going if this had to stop it.
@@ -32,8 +33,6 @@ const WRANGLER = "node_modules/wrangler/wrangler-dist/cli.js";
 const UPLOAD = ["deploy", "--config", CONFIG, "--no-autoconfig"];
 const NOTHING = "Nothing was uploaded.";
 const UNSURE = `It may be partly uploaded. Don't run this again. Do the "Close up" steps, then ask for help.`;
-
-const stop = (message) => Object.assign(new Error(message), { expected: true });
 
 // All that our commands get to see of this computer's settings.
 export const settingsFor = (home, path) => ({
@@ -133,7 +132,7 @@ const pauseNote = (names) => names.includes("FORCE_OFF")
   ? "FORCE_OFF is set. It stays set."
   : "FORCE_OFF isn't set as a secret. If it's there as plain text, this deploy removes it.";
 
-export async function deploy({ root, run, ask, log, settings, again = false, newKeys = makeKeys }) {
+export async function deploy({ root, run, ask, log, settings, get = look, again = false, newKeys = makeKeys }) {
   const hidden = [];
   let uploading = false;
   try {
@@ -142,11 +141,8 @@ export async function deploy({ root, run, ask, log, settings, again = false, new
     const { vars, secrets: { required } } = parse(readFiles(root)[CONFIG]);
 
     log(`\nNow a few questions. What you paste for the token${again ? "" : " and the email addresses"} stays hidden.\n`);
-    const token = await ask("Cloudflare token (hidden): ", { hide: true });
+    const { token, account } = await askForToken(ask);
     hidden.push(token);
-    if (!/^[\x21-\x7e]+$/.test(token)) throw stop("The token is empty, or has something in it that isn't part of a token.");
-    const account = await ask("Cloudflare account ID: ");
-    if (!/^[0-9a-f]{32}$/.test(account)) throw stop("An account ID is 32 characters, all of them 0 to 9 or a to f.");
 
     // Wrangler reads the secrets from `input`, a pipe, so they never touch the disk.
     const wrangler = (args, input) =>
@@ -157,6 +153,12 @@ export async function deploy({ root, run, ask, log, settings, again = false, new
       return `What Wrangler said, for whoever helps you:\n${redact(text.slice(Math.max(text.search(/^.*\[ERROR\]/m), 0)).trim(), hidden)}`;
     };
 
+    log("Checking the token...");
+    const answers = await tryToken(get, token, account);
+    const problem = problemWith(answers);
+    if (problem) throw stop(`${problem}\n\nFor whoever helps you:\n${answers.map(lineFor).join("\n")}`);
+    log("The token can read talk-soon: OK");
+
     log("Checking which keys talk-soon has...");
     const listed = await wrangler(["secret", "list", "--config", CONFIG, "--format", "json"]);
     let names;
@@ -164,7 +166,7 @@ export async function deploy({ root, run, ask, log, settings, again = false, new
       names = JSON.parse(listed.stdout).map(({ name }) => name);
     } catch {}
     if (listed.code !== 0 || !names?.every((name) => typeof name === "string"))
-      throw stop(`Cloudflare didn't say which keys talk-soon has. The account ID or the token may be wrong.\n\n${said(listed)}`);
+      throw stop(`Cloudflare didn't say which keys talk-soon has.\n\n${said(listed)}`);
     log(again ? expectKeys(names, required) : `${expectEmpty(names)}\n`);
 
     let did, emails;
@@ -207,60 +209,6 @@ Admin closes, because a deploy removes ADMIN_OPEN_ON.` : `  Who can sign in:    
     const what = error.expected ? error.message : `Something went wrong: ${redact(error.message, hidden)}`;
     throw stop(`${what}\n\n${uploading ? UNSURE : NOTHING}`);
   }
-}
-
-// Asks questions in the terminal. It shows nothing by itself from start to end,
-// so something pasted too early doesn't show either. It's thrown away.
-export function createTerminal({ input, output }) {
-  if (!input.isTTY) throw stop("Run this in a Terminal window, and answer the questions yourself.");
-  const stopped = new AbortController();
-  let asking;
-  const end = (error, text) => {
-    const { resolve, reject, hide } = asking;
-    asking = undefined;
-    output.write(hide && !error ? "Got it.\n" : "\n");
-    if (error) reject(error);
-    else resolve(text.trim());
-  };
-  const giveUp = () => {
-    if (asking) end(stop("You stopped it."));
-    stopped.abort(stop("You stopped it."));
-  };
-  const read = (chunk) => {
-    const text = chunk.replace(/\x1b(\[[0-9;?]*[@-~]|.)?/g, ""); // Arrow keys and so on.
-    for (let i = 0; i < text.length; i++) {
-      const key = text[i];
-      if (key === "\x03" || (key === "\x04" && asking)) return giveUp(); // Control-C and Control-D.
-      if (!asking) continue;
-      if (key === "\r" || key === "\n")
-        return end(text.slice(i).trim() ? stop("That was more than one line. Paste one line at a time.") : undefined, asking.text);
-      if (key === "\x7f" || key === "\b") {
-        if (asking.text && !asking.hide) output.write("\b \b");
-        asking.text = asking.text.slice(0, -1);
-      } else if (key >= " ") {
-        asking.text += key;
-        if (!asking.hide) output.write(key);
-      }
-    }
-  };
-  input.setRawMode(true);
-  input.setEncoding("utf8");
-  input.on("data", read);
-  input.on("end", giveUp);
-  return {
-    signal: stopped.signal,
-    ask(question, { hide = false } = {}) {
-      if (stopped.signal.aborted) return Promise.reject(stopped.signal.reason);
-      output.write(question);
-      return new Promise((resolve, reject) => { asking = { text: "", hide, resolve, reject }; });
-    },
-    close() {
-      input.off("data", read);
-      input.off("end", giveUp);
-      input.setRawMode(false);
-      input.pause();
-    },
-  };
 }
 
 // Starts a program without a shell. What it says is kept, not shown.

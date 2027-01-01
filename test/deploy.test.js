@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { check, createRun, createTerminal, deploy, fingerprint, makeKeys, redact, settingsFor } from "../scripts/deploy.js";
+import { createTerminal, look } from "../scripts/check-token.js";
+import { check, createRun, deploy, fingerprint, makeKeys, redact, settingsFor } from "../scripts/deploy.js";
 import { createDmAccount } from "../src/dm-account.js";
 import { createLedger } from "../src/ledger.js";
 import { openDatabase } from "../src/node-database.js";
@@ -28,14 +29,14 @@ const good = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const bad = (stderr = "It broke") => ({ code: 1, stdout: "", stderr });
 
 // `says` changes what a command answers. `answers` are what the person types.
-function setup(t, { says = {}, answers = {}, config = (text) => text, again = false } = {}) {
+function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) => text, again = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "talk-soon-test-"));
   t.after(() => rmSync(root, { recursive: true }));
   const committed = readFileSync(join(ROOT, "wrangler.live.jsonc"), "utf8")
     .replace(/"ADMIN_DIDS": "[^"]*"/, `"ADMIN_DIDS": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"`).replace(/"DM_ACCOUNT_DID": "[^"]*"/, `"DM_ACCOUNT_DID": "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"`);
   writeFileSync(join(root, "wrangler.live.jsonc"), config(committed));
   writeFileSync(join(root, "release-kind"), "normal\n");
-  const s = { root, ran: [], shown: [], questions: [] };
+  const s = { root, ran: [], looked: [], shown: [], questions: [] };
   const replies = {
     commit: good(`${COMMIT}\n`), status: good(), build: good(), dry: good(), list: good(again ? HAS_KEYS : "[]"),
     upload: good(`Uploaded talk-soon\nCurrent Version ID: ${VERSION}\n`), ...says,
@@ -57,8 +58,14 @@ function setup(t, { says = {}, answers = {}, config = (text) => text, again = fa
     return typed[name];
   };
   const shared = { root, run: s.run, log: (text) => s.shown.push(text), settings: settingsFor("/made-up-home", "/made-up-path") };
+  const get = async (path, token) => {
+    s.looked.push([path, token]);
+    const answer = cloudflare[path.split("/").filter((part) => part !== "talk-soon").at(-1)] ?? [200];
+    if (answer instanceof Error) throw answer;
+    return { status: answer[0], codes: answer.slice(1) };
+  };
   s.check = () => check(shared);
-  s.deploy = () => deploy({ ...shared, ask, again, newKeys: async () => (s.keys = await makeKeys()) });
+  s.deploy = () => deploy({ ...shared, ask, get, again, newKeys: async () => (s.keys = await makeKeys()) });
   s.names = () => s.ran.map(({ name }) => name);
   s.upload = () => s.ran.find(({ name }) => name === "upload");
   return s;
@@ -369,4 +376,75 @@ test("a program gets its input and only our settings, and can be stopped", async
   controller.abort(new Error("You stopped it."));
   await assert.rejects(long, /You stopped it/);
   await assert.rejects(run(process.execPath, ["-e", ""], { settings: {} }), /You stopped it/);
+});
+
+test("a token that can't read everything stops it before anything is uploaded", async (t) => {
+  const silence = new Error(`no answer for ${TOKEN}`);
+  for (const again of [false, true]) {
+    for (const [cloudflare, message, ...lines] of [
+      [{ settings: [401, 10000], deployments: [401, 10000] }, "refused", "settings: 401, 10000", "deployments: 401, 10000"],
+      [{ services: [403] }, "refused", "service: 403"],
+      [{ workers: [401] }, "refused", "worker: 401"],
+      [{ secrets: [403] }, "refused", "secrets: 403"],
+      [{ bindings: [401] }, "refused", "bindings: 401"],
+      [{ schedules: [401] }, "refused", "schedules: 401"],
+      [{ subdomain: [400, 10000] }, "refused", "subdomain: 400, 10000"],
+      [{ deployments: [401, 10007] }, "refused", "deployments: 401, 10007"],
+      [{ settings: [500], secrets: [403, 9109] }, "refused", "settings: 500", "secrets: 403, 9109"],
+      [{ settings: silence, secrets: [403] }, "refused", "settings: no answer", "secrets: 403"],
+      [{ settings: [429] }, "busy", "settings: 429"],
+      [{ secrets: [500, 10001], subdomain: [429] }, "busy", "secrets: 500, 10001", "subdomain: 429"],
+      [{ deployments: [500, 10090] }, "busy", "deployments: 500, 10090"],
+      [{ settings: silence, secrets: [500] }, "busy", "settings: no answer", "secrets: 500"],
+      [{ settings: [500], secrets: [404] }, "unexpected", "settings: 500", "secrets: 404"],
+      [{ settings: [404, 10007] }, "unexpected", "settings: 404, 10007"],
+      [{ deployments: [404] }, "unexpected", "deployments: 404"],
+      [{ subdomain: [204] }, "unexpected", "subdomain: 204"],
+      [{ deployments: silence }, "silent", "deployments: no answer"],
+      [{ verify: silence }, "silent", "token: no answer"],
+      [{ verify: [401, 1000] }, "unknown", "token: 401, 1000"],
+      [{ verify: [403, 10000] }, "unknown", "token: 403, 10000"],
+      [{ verify: [404] }, "unknown", "token: 404"],
+      [{ verify: [429] }, "busy", "token: 429"],
+      [{ verify: [503] }, "busy", "token: 503"],
+    ]) {
+      const { after, text, looked, questions } = await refuses(t, { cloudflare, again }, {
+        refused: /^Cloudflare refused the token\. It's a real token/, busy: /^Cloudflare is busy.*isn't about the token/, silent: /^Cloudflare didn't answer/,
+        unknown: /^Cloudflare doesn't know this token.*mistyped/, unexpected: /^Cloudflare gave an answer we didn't expect/,
+      }[message]);
+      assert.deepEqual([after, questions], [["commit", "status", "build", "dry"], ["token hidden", "account"]]);
+      assert.deepEqual(text.split("\n").filter((line) => /^[a-z]+: /.test(line) && !line.endsWith(": 200")), lines);
+      assert.ok(!text.includes(TOKEN) && !text.includes("can read talk-soon: OK"));
+      assert.equal(looked.length, cloudflare.verify ? 1 : 9);
+      assert.ok(looked.every(([path, token]) => path.startsWith(`/accounts/${ACCOUNT}/`) && token === TOKEN));
+    }
+    // A Worker that was never deployed isn't a problem.
+    for (const code of [10007, 10090]) {
+      const s = setup(t, { cloudflare: { deployments: [404, code] }, again });
+      await s.deploy();
+      assert.ok(s.upload());
+    }
+  }
+});
+
+test("looking only reads, and doesn't follow a redirect", async (t) => {
+  const asked = [];
+  let answer = Response.json({ errors: [{ code: 10000, message: "Authentication error" }, null, { code: "x" }] }, { status: 401 });
+  t.mock.method(globalThis, "fetch", async (url, options) => { asked.push([url, options]); return answer; });
+  assert.deepEqual(await look("/accounts/a/tokens/verify", TOKEN), { status: 401, codes: [10000] });
+  const [[url, { method, redirect, headers, signal }]] = asked;
+  assert.deepEqual([url, method, redirect, headers], ["https://api.cloudflare.com/client/v4/accounts/a/tokens/verify", undefined, "error", { authorization: `Bearer ${TOKEN}` }]);
+  assert.ok(signal instanceof AbortSignal);
+  for (const body of ["not JSON", "null", '{"errors":"x"}']) {
+    answer = new Response(body, { status: 200 });
+    assert.deepEqual(await look("/x", TOKEN), { status: 200, codes: [] });
+  }
+});
+
+test("checking a token needs a person, and nothing installed", () => {
+  const source = readFileSync(join(ROOT, "scripts/check-token.js"), "utf8");
+  assert.ok(!/^import /m.test(source) && !/\b(import|require)\(/.test(source) && !/process\.(env|getBuiltinModule)/.test(source));
+  const { status, stdout, stderr } = spawnSync(process.execPath, [join(ROOT, "scripts/check-token.js")], { input: `${TOKEN}\n`, encoding: "utf8" });
+  assert.deepEqual([status, stdout], [1, ""]);
+  assert.match(stderr, /^\nSTOPPED\. Run this in a Terminal window/);
 });
