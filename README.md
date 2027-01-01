@@ -71,6 +71,8 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/office.js`: the whole site as it runs online, and the alarm that wakes it up to send. `src/worker.js` has what only Cloudflare needs, and `npm run build:site` builds it
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 - `wrangler.live.jsonc`: settings for Cloudflare. Nothing is deployed yet. `scripts/check-configs.js` has the rules for it
+- `scripts/deploy.js`: how a person deploys the live site. `--check` tries everything except the upload, and `--again` is for every deploy after the first
+- `scripts/check-token.js`: finds out whether a Cloudflare token can read the live Worker. It only reads, and a deploy does the same check first
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.
 

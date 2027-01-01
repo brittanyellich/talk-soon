@@ -6,11 +6,11 @@
 // isn't an address, no email goes out. This never says what's in it.
 const NAME = /^[^\s@<>,;".]+(\.[^\s@<>,;".]+)*$/;
 const DOMAIN = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
-const isAddress = (text) => {
+export const isAddress = (text) => {
   const [name, domain, ...rest] = text.split("@");
   return !rest.length && NAME.test(name) && DOMAIN.test(domain ?? "");
 };
-const plain = (address) => address.trim().toLowerCase();
+export const plain = (address) => address.trim().toLowerCase();
 
 export function createRecipients({ people, emails }) {
   if (!(people instanceof Set)) throw new Error("Say who can sign in");

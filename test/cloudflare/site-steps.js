@@ -8,11 +8,11 @@
 //
 // "first" takes more than five minutes, because that's how long a test letter
 // takes to arrive.
-import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
+import { FILES } from "../../src/handler.js";
 import { ROBIN, SAM, US } from "../made-up/internet.js";
 
 const step = process.argv[2];
@@ -27,10 +27,11 @@ async function ask(method, path, input, { proof = false, headers } = {}) {
   } });
   sending.end(input && JSON.stringify(input));
   const [res] = await once(sending, "response");
-  const text = Buffer.concat(await res.toArray()).toString("utf8");
+  const bytes = Buffer.concat(await res.toArray());
+  const text = bytes.toString("utf8");
   let body;
   try { body = JSON.parse(text); } catch {}
-  return { status: res.statusCode, text, body, headers: res.headers };
+  return { status: res.statusCode, text, bytes, body, headers: res.headers };
 }
 let failed = 0;
 let passed = 0;
@@ -72,8 +73,9 @@ const steps = {
     const page = await ask("GET", "/");
     check("the page is the one we built", page.status === 200 && page.text === readFileSync("public/index.html", "utf8"));
     check("it has its rules", page.headers["content-security-policy"]?.includes("default-src 'none'"));
-    const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-    check("a file is the one we built", hash((await ask("GET", "/app.js")).text) === hash(readFileSync("public/app.js", "utf8")));
+    // The page for each of these can change, so it's checked above.
+    for (const [path, file] of [...FILES].filter(([, file]) => file !== "public/index.html")) check(`${path} is the one we built`, (await ask("GET", path)).bytes.equals(readFileSync(file)));
+    check("the sign-in script is there", (await ask("GET", "/session.js")).bytes.length > 100_000);
     for (const path of ["/health/", "/%61dmin", "//admin", "/Admin", "/nothing"]) check(`${path} is nothing`, (await ask("GET", path)).status === 404);
     check("another address", (await ask("GET", "/", null, { headers: { host: "elsewhere.example.com" } })).status === 403);
     for (const path of ["/oauth/client-metadata.json", "/oauth/dm-client-metadata.json"]) check(`${path} is public`, (await ask("GET", path)).body?.client_id === `https://talksoon.at${path}`);
