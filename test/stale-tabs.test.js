@@ -29,7 +29,10 @@ async function start(t) {
   // `hold` is waited for before the ledger hears about a change.
   const slow = new Proxy(ledger, { get: (_, name, all) => name === "ask" ? async (...input) => ledger.ask.call(all, ...input) : async (...input) => {
     if (name === "record") await s.hold?.(...input);
-    return ledger[name](...input);
+    if (s.down) throw new Error("No answer");
+    const answer = await ledger[name](...input);
+    if (s.loses === name) throw new Error("No answer"); // It did it, but we don't hear.
+    return answer;
   } });
   s.db = openDatabase();
   s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
@@ -319,6 +322,36 @@ test("after an account is deleted, only a scrambled note of it is left, for 62 d
   s.now += 2 * 24 * HOUR;
   await s.reminders.settleChanges();
   assert.deepEqual(notes(), []);
+});
+
+test("an account ID is only kept until the ledger has answered about its deletion", async (t) => {
+  const tables = (s) => s.db.all("SELECT name FROM sqlite_schema WHERE type = 'table'").map(({ name }) => name);
+  const where = (s) => tables(s).filter((name) => JSON.stringify(s.db.all(`SELECT * FROM "${name}"`)).includes(robin));
+  for (const lost of ["record", "confirm"]) {
+    const s = await start(t);
+    await s.write();
+    s.loses = lost;
+    const deleting = s.api("DELETE", "/api/me");
+    // If we don't hear that the ledger has it, the person is told to try again.
+    if (lost === "record") await assert.rejects(deleting, { status: 503 });
+    else {
+      await deleting;
+      assert.deepEqual(where(s), ["to_confirm"]);
+    }
+    // The ledger is down for days. Nothing gets through, so it has to stay.
+    s.loses = undefined;
+    s.down = true;
+    for (let day = 0; day < 3; day++) {
+      s.now += 24 * HOUR;
+      await s.reminders.settleChanges().catch(() => {});
+      assert.ok(where(s).length);
+    }
+    // The next daily job clears it, without the person doing anything.
+    s.down = false;
+    s.now += 24 * HOUR;
+    await s.reminders.settleChanges();
+    assert.deepEqual(where(s), [], lost);
+  }
 });
 
 test("a deletion that's still being saved counts too", async (t) => {
