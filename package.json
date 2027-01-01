@@ -19,6 +19,12 @@
     "@atproto/oauth-client-browser": "0.6.2"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "wrangler": "4.177.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
   }
 }
