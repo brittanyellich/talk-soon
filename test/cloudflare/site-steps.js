@@ -8,6 +8,7 @@
 //
 // "first" takes more than five minutes, because that's how long a test letter
 // takes to arrive.
+import "./by-hand.js";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";

@@ -1,5 +1,6 @@
 // A made-up internet for tests on Cloudflare's runtime. Every request the site
 // sends comes here, whatever address it was for. It remembers what was asked.
+import "./by-hand.js";
 import { createServer } from "node:http";
 
 const real = "did:plc:" + "a2".repeat(12);

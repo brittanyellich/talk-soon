@@ -30,7 +30,7 @@ export const FILES = new Map([
   ["/home.js", "public/home.js"],
   ["/app.js", "public/app.js"],
   ["/agents.js", "public/agents.js"],
-  ...["names", "dates", "letters", "person", "agent-words"].map((n) => [
+  ...["names", "dates", "letters", "person", "agent-words", "choices"].map((n) => [
     `/shared/${n}.js`,
     `src/shared/${n}.js`,
   ]),
@@ -141,6 +141,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
   const routes = {
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
+      paused: reminders.paused(),
       ...(isAdmin(did) && { admin: true }),
       ...(guide.online && { agentPage: true }),
     }),

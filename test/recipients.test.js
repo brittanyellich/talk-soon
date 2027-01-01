@@ -162,6 +162,6 @@ test("being on the list doesn't turn sending on", async () => {
   s.now = NINE;
   s.people.add(sam);
   await s.reminders.tick();
-  await assert.rejects(s.reminders.setEmail(robin, HERS), BUSY);
+  await assert.rejects(s.reminders.setEmail(robin, HERS), { status: 503, code: "Paused" });
   assert.deepEqual([s.sent(), (await s.reminders.switches()).sending.on], [[], false]);
 });

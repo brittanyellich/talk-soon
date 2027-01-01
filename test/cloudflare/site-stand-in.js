@@ -1,5 +1,6 @@
 // The made-up internet for the whole site on Cloudflare's runtime, as a server.
 // What was sent is kept in a file, so it can be compared after a restart.
+import "./by-hand.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInternet } from "../made-up/internet.js";
