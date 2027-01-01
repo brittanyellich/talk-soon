@@ -45,10 +45,12 @@ const senders = createFakeSenders({
   now: clock.now,
   print: console.log,
 });
+// Shows the app as it is on a site with no way to send reminders.
+const cannotSend = process.argv.includes("--cannot-send");
 const reminders = createReminders({
   db: openDatabase(`${DATA}/reminders.db`),
   now: clock.now,
-  senders,
+  senders: cannotSend ? {} : senders,
   appUrl,
 });
 

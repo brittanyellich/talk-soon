@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import test from "node:test";
@@ -12,8 +13,8 @@ import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
 import { PRESETS } from "../src/shared/dates.js";
 
-async function start(t, admins = new Set([ADMIN])) {
-  const senders = createFakeSenders({ people: PEOPLE, now: Date.now });
+async function start(t, admins = new Set([ADMIN]), pick = (senders) => senders) {
+  const senders = pick(createFakeSenders({ people: PEOPLE, now: Date.now }));
   const reminders = createReminders({ db: openDatabase(), now: Date.now, senders, appUrl: "http://localhost:1" });
   const server = await startApp({ reminders, signIn: createPretendSignIn(PEOPLE), admins, clock: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
@@ -258,4 +259,35 @@ test("a body that's only null is refused, not an error of ours", async (t) => {
       method: "PUT", headers: { authorization: `Pretend ${PEOPLE[0].did}`, "content-type": "application/json" }, body: "null" });
     assert.equal(response.status, 400, path);
   }
+});
+
+test("the page says which reminders the site can send, and stays as it is when it can send both", async (t) => {
+  const file = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  for (const [pick, mark] of [
+    [(all) => all, null],
+    [() => ({}), ""],
+    [({ dm }) => ({ dm }), "dm"],
+    [({ email }) => ({ email }), "email"],
+  ]) {
+    const call = await start(t, undefined, pick);
+    for (const path of ["/", "/admin"]) {
+      const html = await (await fetch(`${call.base}${path}`)).text();
+      assert.equal(html, mark === null ? file : file.replace("<html", `<html data-reminders="${mark}"`));
+    }
+  }
+});
+
+test("a site that can't send refuses DMs and email, and its admin can still add a test letter", async (t) => {
+  const call = await start(t, undefined, () => ({}));
+  const { did } = PEOPLE[0];
+  for (const [path, input] of [["/api/dm", { on: true }], ["/api/email", { email: "robin@example.com" }]]) {
+    const { status, body } = await call("PUT", path, did, input);
+    assert.deepEqual([status, /can't send/.test(body.message)], [409, true]);
+  }
+  for (const [method, path, input] of [["PUT", "/api/dm", { on: false }], ["DELETE", "/api/email"], ["PUT", "/api/delivery", { on: false }], ["DELETE", "/api/me"]])
+    assert.equal((await call(method, path, did, input)).status, 200);
+  assert.equal((await call("POST", "/api/admin/test", ADMIN, { letter: "3kabcdefghij2", timeZone: "UTC" })).status, 200);
+  const { body } = await call("GET", "/api/admin", ADMIN);
+  assert.deepEqual([body.pretend, body.tests.length], [true, 1]);
+  assert.equal((await (await start(t))("GET", "/api/admin", ADMIN)).body.pretend, false);
 });

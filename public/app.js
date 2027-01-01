@@ -7,6 +7,10 @@ const $ = (id) => document.getElementById(id);
 const main = $("main");
 // Admin has an address of its own, because the login in front of it can't cover
 // one with a "#". From there, the menu leads back to the rest of the app.
+// How this site can send reminders. Our server says so if it can't do both.
+const ways = document.documentElement.dataset.reminders?.split(" ") ?? ["dm", "email"];
+const can = { dm: ways.includes("dm"), email: ways.includes("email") };
+const canRemind = can.dm || can.email;
 const onAdmin = location.pathname === "/admin";
 if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -322,7 +326,8 @@ async function agentSettings({ agentPage, api, render, say }) {
 
 const aboutPage = (person) => [
   el("h1", {}, "About Talk Soon"),
-  el("p", {}, "Talk Soon is for writing letters to your future self. Write one, pick a date, and seal it. When the day comes, you can open it, and we'll send you a reminder if you'd like one."),
+  el("p", {}, "Talk Soon is for writing letters to your future self. Write one, pick a date, and seal it. When the day comes, you can open it"
+    + (canRemind ? ", and we'll send you a reminder if you'd like one." : " here. We can't send reminders yet.")),
   el("p", {}, "It's a way to hear from the person you were. Your letters are kept in ",
     el("a", { href: "https://atproto.com" }, "your own account"),
     ", not ours, so they stay with you even if this app goes away."),
@@ -393,7 +398,7 @@ const mayOpenEarly = (letter) => ask({
 async function deleteLetter({ api, letters }, key) {
   const sure = await ask({
     title: "Delete this letter?",
-    text: "It will be removed from your account, along with its reminder. You can't undo this.",
+    text: `It will be removed from your account${canRemind ? ", along with its reminder" : ""}. You can't undo this.`,
     yes: "Delete letter",
     no: "Keep it",
   });
@@ -402,7 +407,7 @@ async function deleteLetter({ api, letters }, key) {
   try {
     await api("DELETE", "/api/reminder", { letter: key });
   } catch {
-    return "Letter deleted. Its reminder is still set. You can remove it below.";
+    if (canRemind) return "Letter deleted. Its reminder is still set. You can remove it below.";
   }
   return "Letter deleted.";
 }
@@ -484,7 +489,7 @@ async function lettersPage(person) {
   try {
     ({ missing, unsent } = await matchReminders(person, list));
   } catch {
-    trouble = "Your letters are safe, but we couldn't check your reminders. Reload to try again.";
+    if (canRemind) trouble = "Your letters are safe, but we couldn't check your reminders. Reload to try again.";
   }
   const error = errorLine();
   const addPast = el("a", { class: "link", href: "#/add" }, "Add a past letter");
@@ -569,38 +574,45 @@ function datePicker({ choice, custom, onchange }) {
 }
 
 function reminderChoices({ api }, settings) {
+  if (!canRemind)
+    return {
+      node: el("p", { class: "soft" }, "We can't send reminders yet, so come back on the day to open your letter."),
+      save: async () => settings,
+    };
   if (!settings.delivery)
     return {
       node: el("p", { class: "soft" }, "Delivery is off, so we won't send a reminder. Your letter will wait for you here. ",
         el("a", { href: "#/settings/reminders" }, "Change this in Settings"), "."),
       save: async () => settings,
     };
-  const dm = el("input", { type: "checkbox", id: "dm", checked: settings.chosen ? settings.dm : !!settings.suggestDm });
-  const email = el("input", { type: "checkbox", id: "by-email", checked: !!settings.email });
+  const dm = el("input", { type: "checkbox", id: "dm", checked: can.dm && (settings.chosen ? settings.dm : !!settings.suggestDm) });
+  const email = el("input", { type: "checkbox", id: "by-email", checked: can.email && !!settings.email });
   const address = el("input", { type: "email", id: "email", autocomplete: "email", value: settings.email });
-  const box = el("div", { hidden: !settings.email }, el("label", { for: "email" }, "Email address"), address,
+  const box = el("div", {}, el("label", { for: "email" }, "Email address"), address,
     el("p", { class: "soft" }, settings.emailConfirmed ? "Confirmed." : "We'll send a link to confirm it. No reminders go there until you do."));
   const neither = el("p", { role: "status" });
   const update = () => {
     box.hidden = !email.checked;
     neither.textContent = dm.checked || email.checked ? ""
-      : "With both off, you'll need to check here yourself. That's also the only place we could tell you if this app ever closes.";
+      : `With ${can.dm && can.email ? "both" : "this"} off, you'll need to check here yourself. That's also the only place we could tell you if this app ever closes.`;
   };
   dm.addEventListener("change", update);
   email.addEventListener("change", update);
   update();
   return {
     node: el("fieldset", {}, el("legend", {}, "How should we tell you?"),
-      el("label", { class: "check" }, dm, "Bluesky DM"),
-      el("label", { class: "check" }, email, "Email"),
+      can.dm && el("label", { class: "check" }, dm, "Bluesky DM"),
+      can.email && el("label", { class: "check" }, email, "Email"),
       box,
       neither,
-      el("p", { class: "soft" }, "Pick one, both or neither. This applies to all your letters, and reminders never include what you wrote.")),
+      el("p", { class: "soft" }, `${can.dm && can.email ? "Pick one, both or neither. " : ""}This applies to all your letters, and reminders never include what you wrote.`)),
     // `resend` sends an unconfirmed address a new link.
     async save({ resend = false } = {}) {
       if (email.checked && !address.value.trim())
         throw new Error("Add an email address, or turn email off.");
-      const result = await api("PUT", "/api/dm", { on: dm.checked });
+      // What they chose before is kept for a way that's missing for now.
+      const result = can.dm ? await api("PUT", "/api/dm", { on: dm.checked }) : settings;
+      if (!can.email) return result;
       if (email.checked)
         return resend || address.value.trim() !== result.email
           ? api("PUT", "/api/email", { email: address.value })
@@ -661,6 +673,7 @@ async function writePage(person, choice) {
       // Adds one to a total. Never says which letter.
       api("POST", "/api/sealed").catch(() => {});
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
+      if (!canRemind) note += " We can't send reminders yet, so come back then to open it.";
       try {
         await api("PUT", "/api/reminder", {
           letter: letter.key,
@@ -668,9 +681,9 @@ async function writePage(person, choice) {
           timeZone: letter.timeZone,
         });
       } catch {
-        note += " We couldn't set the reminder yet. We'll try again next time you visit.";
+        if (canRemind) note += " We couldn't set the reminder yet. We'll try again next time you visit.";
       }
-      if (saved.email && !saved.emailConfirmed) note += " Check your email to confirm your address.";
+      if (can.email && saved.email && !saved.emailConfirmed) note += " Check your email to confirm your address.";
       await session.refresh();
       go("#/letters", note);
     }) },
@@ -775,7 +788,7 @@ async function letterPage(person, key, chosen) {
         try {
           await api("PUT", "/api/reminder", { letter: key, opensOn: next.opensOn, timeZone: next.timeZone });
         } catch {
-          note += " We couldn't update the reminder yet. We'll try again next time you visit.";
+          if (canRemind) note += " We couldn't update the reminder yet. We'll try again next time you visit.";
         }
         go("#/letters", note);
       }) }, date.node, el("div", { class: "actions" }, el("button", {}, "Save date")))),
@@ -821,6 +834,21 @@ async function settingsPage(person) {
     if (!delivery) await matchReminders(person, await letters.list());
     go("#/settings/reminders", delivery ? "Delivery is off." : "Delivery is on for letters that haven't arrived yet.");
   };
+  // Chosen before, when this site could still send them. They can always be removed.
+  const keptError = errorLine();
+  const kept = (text, button, remove, note) => el("p", {}, text, " ",
+    el("button", { class: "quiet", type: "button", onclick: act(keptError, async () => {
+      await remove();
+      await render();
+      say(note);
+      $("reminders").focus();
+    }) }, button));
+  const keptChoices = [
+    !can.dm && settings.dm && kept("You chose Bluesky DMs before. We can't send them right now, but we've kept your choice.",
+      "Turn off DMs", () => api("PUT", "/api/dm", { on: false }), "DMs are off."),
+    !can.email && settings.email && kept(`You gave us ${settings.email} before. We can't send emails right now, but we've kept it.`,
+      "Remove email address", () => api("DELETE", "/api/email"), "Your email address is removed."),
+  ].filter(Boolean);
   return [
     el("h1", {}, "Settings"),
     el("h2", { id: "account", tabindex: "-1" }, "Account"),
@@ -832,36 +860,42 @@ async function settingsPage(person) {
       el("label", { class: "check" }, el("input", { type: "radio", name: "theme",
         checked: theme === (document.documentElement.dataset.theme ?? "device"), onchange: () => setTheme(theme) }), label))),
     el("h2", { id: "reminders", tabindex: "-1" }, "Reminders"),
-    el("p", {}, delivery
-      ? "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."
+    el("p", {}, !canRemind ? "We can't send reminders yet, so come back on the day to open your letter."
+      : delivery ? "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."
       : "Delivery is off. We won't send you any DMs or emails. Your letters still open here on their day."),
-    delivery && el("form", { noValidate: true, onsubmit: act(error, async () => {
+    keptChoices,
+    keptError,
+    canRemind && delivery && el("form", { noValidate: true, onsubmit: act(error, async () => {
       const saved = await how.save({ resend: true });
       await session.refresh();
       await render();
-      say(saved.email && !saved.emailConfirmed
+      say(can.email && saved.email && !saved.emailConfirmed
         ? "Saved. Check your email to confirm your address."
         : "Saved.");
       // Letters sealed while reminders were off can have one now.
       await matchReminders(person, await letters.list());
     }) }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save"))),
-    el("h3", {}, "Delivery"),
-    el("p", {}, delivery
-      ? "Moving to another letter delivery app? Turn off delivery here so you don't get two reminders."
-      : "Turning it back on won't send reminders for letters that arrived while it was off."),
-    el("button", { class: "quiet", type: "button", onclick: act(switchError, flip) },
-      delivery ? "Turn off delivery" : "Turn on delivery"),
-    switchError,
+    canRemind && [
+      el("h3", {}, "Delivery"),
+      el("p", {}, delivery
+        ? "Moving to another letter delivery app? Turn off delivery here so you don't get two reminders."
+        : "Turning it back on won't send reminders for letters that arrived while it was off."),
+      el("button", { class: "quiet", type: "button", onclick: act(switchError, flip) },
+        delivery ? "Turn off delivery" : "Turn on delivery"),
+      switchError,
+    ],
     el("h2", { id: "data", tabindex: "-1" }, "Data"),
     el("h3", {}, "What we keep"),
     el("p", {}, agentPage
       ? "Letters you write in the browser go straight to your account. We never receive the words. Letters you write with an agent pass through our server. "
       : "Your letter goes straight from your browser to your account. We never receive the words.",
       agentPage && el("a", { href: "#/about/agents" }, "How agents work")),
-    el("p", {}, "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
+    el("p", {}, !canRemind && !keptChoices.length
+      ? "We can't send reminders yet, so we don't keep your email address or the dates of your letters."
+      : "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
     session.kept && el("p", {}, session.kept),
     agentPage && el("p", {}, "For each agent you connect, we keep its name and when you connected it."),
-    el("p", {}, "We also count letters sealed and reminders sent, as totals that don't say who."),
+    el("p", {}, `We also count letters sealed${canRemind ? " and reminders sent" : ""}, as totals that don't say who.`),
     el("h3", { id: "download", tabindex: "-1" }, "Your letters"),
     el("p", {}, "Save a copy of every letter in one file."),
     el("button", { class: "link", type: "button", onclick: act(dataError, () => download(person)) }, "Download my letters"),
@@ -870,7 +904,7 @@ async function settingsPage(person) {
     el("p", {}, "Delete what we keep about you. You choose whether to delete your letters too."),
     el("a", { href: "#/delete" }, "Delete my Talk Soon account"),
     ...await agentSettings(person),
-  ];
+  ].flat();
 }
 
 function deletePage(person) {
@@ -899,8 +933,9 @@ function deletePage(person) {
   };
   return [
     el("h1", {}, "Delete your Talk Soon account"),
-    el("p", {}, `This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders${agentPage ? ", delivery history and connected agents" : " and delivery history"}. We won't send you anything else.`),
-    el("p", {}, "Your letters stay in your own account, so they'll be here if you come back. Reminders will stay off until you turn them on."),
+    el("p", {}, `This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders${agentPage ? ", delivery history and connected agents" : " and delivery history"}.${canRemind ? " We won't send you anything else." : ""}`),
+    el("p", {}, "Your letters stay in your own account, so they'll be here if you come back."
+      + (canRemind ? " Reminders will stay off until you turn them on." : "")),
     el("button", { class: "quiet", type: "button", onclick: act(error, () => download(person)) }, "Download my letters"),
     el("form", { onsubmit: act(error, async () => {
       if (!(await ask({
@@ -934,6 +969,7 @@ const STATUS = {
   unsure: "not sure it was sent",
   off: "not sent, delivery was turned off",
 };
+const CHANNEL = { dm: "DM", email: "Email", pretend: "Pretend reminder" };
 
 const clockTime = (at) => new Date(at).toLocaleTimeString("en-US", { timeStyle: "short" });
 const arrivesIn = (at) => {
@@ -945,14 +981,14 @@ const arrivesIn = (at) => {
 
 async function adminPage({ api, letters, render }) {
   const mine = turn;
-  const { totals, tests } = await api("GET", "/api/admin");
+  const { totals, tests, pretend } = await api("GET", "/api/admin");
   const error = errorLine();
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
   const showTests = (items) => list.replaceChildren(...items.map((t) => el("li", {},
     el("strong", {}, `Test letter for ${clockTime(t.sendAt)}`),
     el("p", {}, t.deliveries.length
-      ? t.deliveries.map((d) => `${d.channel === "dm" ? "DM" : "Email"}: ${STATUS[d.status]}${d.reason ? ` (${d.reason})` : ""}`).join(". ")
+      ? t.deliveries.map((d) => `${CHANNEL[d.channel]}: ${d.channel === "pretend" && d.status === "sent" ? "would have been sent" : STATUS[d.status]}${d.reason ? ` (${d.reason})` : ""}`).join(". ")
       : t.done ? "Not sent. Delivery was off." : arrivesIn(t.sendAt)),
     el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
       await letters.remove(t.letter).catch((problem) => {
@@ -988,7 +1024,9 @@ async function adminPage({ api, letters, render }) {
       el("tbody", {}, totals.weeks.map((w) => el("tr", {}, el("td", {}, showDate(w.week, "medium")),
         ["sealed_browser", "sealed_agent", "sent_dm", "sent_email"].map((n) => el("td", {}, w[n] ?? 0))))))),
     el("h2", {}, "Test letters"),
-    el("p", {}, "Sends a test letter to you in 5 minutes, the same way real letters are delivered."),
+    el("p", {}, pretend
+      ? "Adds a test letter that arrives in 5 minutes. This site can't send DMs or emails, so its reminder is only pretend."
+      : "Sends a test letter to you in 5 minutes, the same way real letters are delivered."),
     el("button", { type: "button", onclick: act(error, async () => {
       const at = now() + 5 * 60_000;
       const { key } = await letters.sealTest({ text: TEST_TEXT, arrivesAt: at, timeZone: zone, now: now() });
@@ -1006,6 +1044,11 @@ async function adminPage({ api, letters, render }) {
 }
 
 function confirmPage(person, token) {
+  if (!can.email) return [
+    el("h1", {}, "We can't send emails yet"),
+    el("p", {}, "So there's no address to confirm right now."),
+    el("a", { class: "button", href: "#/" }, "Go to Talk Soon"),
+  ];
   const { did, api, letters, go } = person;
   const error = errorLine();
   return [
