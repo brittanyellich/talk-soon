@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { JoseKey } from "@atproto/jwk-jose";
 import { onlyPlain } from "./addresses.js";
 import { isAdminDay } from "./admin-day.js";
 import { readAdmins } from "./admins.js";
@@ -26,6 +27,18 @@ const need = (env, name) => {
   return env[name];
 };
 
+// The errors from reading a key can quote it, so none of them gets out.
+async function readClientKey(text) {
+  try {
+    const key = JSON.parse(text);
+    const both = await JoseKey.fromJWK(key);
+    // Signs something, to see that both halves are there and belong together.
+    await both.verifyJwt(await both.createJwt({ alg: "ES256" }, {}));
+    if (typeof key.kid === "string" && key.kid) return key;
+  } catch {}
+  throw new Error("DM_CLIENT_KEY can't be read.");
+}
+
 // `env` has the settings and keys. Without one it needs, the site doesn't open,
 // and a closed site sends nothing. Three can be missing:
 //   ALLOWED_EMAILS   then no email goes out
@@ -39,16 +52,11 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   const origin = need(env, "ORIGIN");
   // Who a sign-in token has to be made out to: our name, then which part of us.
   const service = `${need(env, "SERVICE_DID")}#talksoon`;
-  const invited = readAdmins(need(env, "INVITED_DIDS"));
+  const invited = readAdmins(need(env, "INVITED_DIDS"), "INVITED_DIDS");
   const admins = readAdmins(need(env, "ADMIN_DIDS"));
   const did = need(env, "DM_ACCOUNT_DID");
   const key = need(env, "LEDGER_KEY");
-  let clientKey;
-  try {
-    clientKey = JSON.parse(need(env, "DM_CLIENT_KEY"));
-  } catch {
-    throw new Error("DM_CLIENT_KEY can't be read."); // The first error could quote it.
-  }
+  const clientKey = await readClientKey(need(env, "DM_CLIENT_KEY"));
 
   const canReach = createRecipients({ people: invited, emails: env.ALLOWED_EMAILS });
   let reminders;
@@ -85,13 +93,14 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   // If it fails, it waits ten minutes before trying again.
   const nextDaily = () => Math.max(timeOf("tidied") + DAY, timeOf("tried") + 10 * MINUTE);
   // Makes sure the alarm is set for the next thing to do. One that's set for
-  // sooner is left alone. After a problem, nothing can make it sooner.
+  // sooner is left alone, unless it should have rung by now: then it's set again,
+  // in case it was lost. After a problem, it's never sooner than the rest we need.
   async function setAlarm() {
-    if (running) return; // It's set again at the end of the run.
     const next = () => Math.max(Math.min(reminders.nextDue() ?? Infinity, nextDaily()), timeOf("rest"), now());
     const set = await alarms.get();
     const at = next(); // After waiting, so it knows about anything newer.
-    if (running || (set !== null && set <= at)) return;
+    // During a run there's nothing to do: it's set again at the end.
+    if (running || (set !== null && set >= timeOf("rest") && set <= at && set > now() - MINUTE)) return;
     keep("alarm", at);
     await alarms.set(at);
   }
@@ -124,7 +133,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     } finally {
       running--;
     }
-    keep("rest", now() + rest);
+    keep("rest", Math.max(timeOf("rest"), now() + rest));
     await setAlarm();
     return rest === SECOND;
   }
@@ -141,7 +150,8 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
       }
       return response;
     },
-    alarm: () => run("alarm", () => (now() >= nextDaily() ? runDaily() : reminders.tick())),
+    // One that was set before a problem can ring too soon. Then it's set again.
+    alarm: () => (now() < timeOf("rest") ? setAlarm() : run("alarm", () => (now() >= nextDaily() ? runDaily() : reminders.tick()))),
     // Cloudflare runs this once a day, in case the alarm was ever lost.
     daily: () => run("daily job", runDaily),
     async health() {

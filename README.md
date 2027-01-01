@@ -23,7 +23,7 @@ Sign in as Morgan to see the admin page, at http://localhost:4310/admin: totals,
 
 Agents are hidden and refused until they can connect online. To try the agent tools, run `npm start -- --preview-agents`. Write one letter in the browser, then open **Settings**, connect an agent, and run the command it shows. It works on made-up letters only. The page people can share is at http://localhost:4310/agents.
 
-The first version online won't be able to send reminders. To see the app that way, run `npm start -- --cannot-send`.
+To see the app as it looks when a site can't send reminders, run `npm start -- --cannot-send`.
 
 `npm test` runs the tests. Before the first time, run `npm ci --ignore-scripts`. `npm run reset` clears the made-up data; stop the app first.
 
@@ -37,6 +37,8 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 ```
 
 `node test/cloudflare/ask.js` prints the results. `redirects` checks that nothing we send follows a redirect, so run it again whenever the compatibility date or `workerd` changes. `shared-tests.capnp` runs the database, ledger and reminder tests, with the ledger in a Durable Object of its own.
+
+`test/cloudflare/site-steps.js` uses the whole site, and starts the runtime again between its four steps to see that a pause survives. Run `npm run build:site` and `node scripts/build-cloudflare-tests.js`, copy `test/cloudflare/site-services.js` into `dist/tests`, and run `node test/cloudflare/site-config.js .` for the settings. Then start `node dist/tests/site-stand-in.mjs` and `npx workerd serve --experimental dist/tests/site.capnp`, and run the first step: `node test/cloudflare/site-steps.js first`. It takes more than five minutes. Before each of the others, stop both, write the settings again and start both. `forced` needs `node test/cloudflare/site-config.js . sending`.
 
 ## How it fits together
 
@@ -58,14 +60,15 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/reminders.js`: who to nudge, when and how
 - `src/recipients.js`: who messages can go to before the site is open to everyone
 - `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
-- `src/cloudflare-database.js`: the same database on Cloudflare. Only tests use it so far
+- `src/cloudflare-database.js`: the same database on Cloudflare
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
-- `src/email-sender.js`: sends them through Cloudflare. Only tests use it so far
+- `src/email-sender.js`: sends them through Cloudflare
 - `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in. `npm run real` uses it in place of the made-up one. So far it has only been tested with made-up accounts
 - `src/limits.js` and `src/front.js`: limits on requests, sign-ins and confirmation emails
 - `src/shared/permissions.js`: what the app asks an account host for
-- `src/health.js`: decides whether reminders are running late. Nothing uses it yet
+- `src/health.js` and `src/site-health.js`: decide whether reminders are running late, and answer `/health`
+- `src/office.js`: the whole site as it runs online, and the alarm that wakes it up to send. `src/worker.js` has what only Cloudflare needs, and `npm run build:site` builds it
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 - `wrangler.live.jsonc`: settings for Cloudflare. Nothing is deployed yet. `scripts/check-configs.js` has the rules for it
 
