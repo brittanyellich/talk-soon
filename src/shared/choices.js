@@ -1,0 +1,41 @@
+// Saves how someone wants to be reminded. Turning something off goes first and
+// never waits for anything else, because turning DMs on asks Bluesky, and that
+// can fail. Each part is tried even if another one fails.
+//
+// `want` is what they chose, `now` is the last thing the server told us, and
+// `can` is what this site can send. What they chose before is kept for a way
+// that's missing for now. `resend` sends an unconfirmed address a new link.
+// Gives what the server has now, and what to tell them if anything failed.
+export async function saveChoices({ api, can, want, now, resend = false }) {
+  const done = [];
+  const failed = [];
+  let heard = false;
+  const part = async (request, didIt, couldNot) => {
+    try {
+      const before = now;
+      now = await api(...request);
+      heard = true;
+      if (before.dm !== now.dm || before.email !== now.email) done.push(didIt);
+    } catch (error) {
+      failed.push(`${couldNot} ${error.message}`);
+    }
+  };
+  const removeEmail = () => part(["DELETE", "/api/email"], "Your email address is removed.", "We couldn't remove your email address.");
+
+  if (can.dm && !want.dm) await part(["PUT", "/api/dm", { on: false }], "DMs are off.", "We couldn't turn DMs off.");
+  const hadEmail = !!now.email;
+  if (can.email && !want.email && hadEmail) await removeEmail();
+  // Another tab may have changed something since this page opened.
+  if (!heard)
+    try {
+      now = await api("GET", "/api/settings");
+      heard = true;
+    } catch {}
+  if (can.email && !want.email && !hadEmail && now.email) await removeEmail();
+  if (can.email && want.email && (resend || want.email !== now.email))
+    await part(["PUT", "/api/email", { email: want.email }], "Your email address is saved.", "We couldn't save your email address.");
+  // Only when it's a change, because this is the one that asks Bluesky.
+  if (can.dm && want.dm && !(heard && now.chosen && now.dm))
+    await part(["PUT", "/api/dm", { on: true }], "DMs are on.", "We couldn't turn DMs on.");
+  return { settings: now, problem: failed.length ? [...done, ...failed].join(" ") : null };
+}

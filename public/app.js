@@ -1,4 +1,5 @@
 import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
+import { saveChoices } from "/shared/choices.js";
 import { PRESETS, addDays, addMonths, localDate, nudgeAt } from "/shared/dates.js";
 import { askForReminder, byOpeningDay, canShow, createLetters, isImported, isOpened, pastLetters, isReady as isReadyAt } from "/shared/letters.js";
 import { createSession } from "/session.js";
@@ -631,12 +632,10 @@ function reminderChoices({ api }, settings) {
       const on = { dm: dm.checked, email: email.checked };
       const to = address.value.trim();
       if (on.email && !to) throw new Error("Add an email address, or turn email off.");
-      // What they chose before is kept for a way that's missing for now. Turning
-      // one off goes first, so a problem with the other can't stop it.
-      if (can.dm && !on.dm) now = await api("PUT", "/api/dm", { on: false });
-      if (can.email && !on.email && now.email) now = await api("DELETE", "/api/email");
-      if (can.dm && on.dm) now = await api("PUT", "/api/dm", { on: true });
-      if (can.email && on.email && (resend || to !== now.email)) now = await api("PUT", "/api/email", { email: to });
+      const saved = await saveChoices({ api, can, now, resend, want: { dm: on.dm, email: on.email && to } });
+      now = saved.settings;
+      // Their ticks stay as they are, so they can try again.
+      if (saved.problem) throw new Error(saved.problem);
       fill();
       return now;
     },
