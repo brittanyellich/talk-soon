@@ -157,7 +157,7 @@ test("confirmation emails wait too, and people keep the address they have", asyn
   const later = { status: 503, message: "We can't send emails right now. Try again later." };
   // An unclear answer isn't a wait: this one may have gone out.
   s.broken.email = limit(HOUR, { refused: false });
-  await assert.rejects(s.reminders.setEmail(sam, "sam@example.com"), { message: "No" });
+  await assert.rejects(s.reminders.setEmail(sam, "sam@example.com"), { status: 503, message: /^We're not sure/ });
   assert.deepEqual(s.reminders.waits(), []);
   // A confirmation can be the first to find out.
   s.broken.email = limit();
@@ -175,6 +175,13 @@ test("confirmation emails wait too, and people keep the address they have", asyn
   await s.reminders.setEmail(sam, "sam@example.com");
   await s.reminders.tick();
   assert.equal(s.sent("email"), 1);
+});
+
+test("if telling the old address finds the limit, the new one isn't tried", async (t) => {
+  const s = await setup(t);
+  s.broken.email = limit();
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 503 });
+  assert.deepEqual([s.asked.email, s.reminders.waits().length], [1, 1]);
 });
 
 test("starting over forgets the waits", async (t) => {

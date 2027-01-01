@@ -1,23 +1,25 @@
+import * as art from "./email-art.js";
 import { isDate } from "./shared/dates.js";
 
-// The words and design of each email. Nothing here sends one.
+// The words and design of each email. Nothing here sends one: email-sender.js does.
 // No email may include or hint at what a letter says.
 export const FROM = "Talk Soon <hello@talksoon.at>";
 
 // Sent inside the email, so opening it never contacts a server.
-const image = (name) => ({
+const image = (name, content) => ({
   cid: `${name}@talksoon.at`,
+  name: `${name}.png`,
   type: "image/png",
-  file: new URL(`./email-art/${name}.png`, import.meta.url),
+  content,
 });
-const LOGO = image("logo");
-const ERNEST = image("ernest");
+const LOGO = image("logo", art.LOGO);
+const ERNEST = image("ernest", art.ERNEST);
 
 const escape = (text) =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function link(url) {
   const { protocol, hostname, href } = new URL(url);
-  if (protocol !== "https:" && !(protocol === "http:" && hostname === "localhost"))
+  if (protocol !== "https:" && !(protocol === "http:" && ["localhost", "127.0.0.1"].includes(hostname)))
     throw new Error("Email links must use https");
   return href;
 }
