@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { request } from "node:http";
+import { connect } from "node:net";
 import test from "node:test";
 import { readAdmins } from "../src/admins.js";
 import { openDatabase } from "../src/node-database.js";
@@ -226,4 +228,34 @@ test("without the made-up parts, there are no test controls and nobody can prete
   assert.equal(await status("GET", "/pretend.js"), 404);
   assert.equal(await status("GET", "/api/settings"), 401);
   assert.equal(await status("GET", "/api/admin"), 404);
+});
+
+test("refusing a large request doesn't hold up the next one on the same connection", async (t) => {
+  const { base } = await start(t);
+  const { host, port } = new URL(base);
+  const put = (path, size, headers = "") =>
+    `PUT ${path} HTTP/1.1\r\nhost: ${host}\r\n${headers}content-type: application/json\r\ncontent-length: ${size}\r\n\r\n${"x".repeat(size)}`;
+  for (const [first, status] of [
+    [put("/nothing-here", 2_000_000), 404],
+    [put("/api/delivery", 2_000_000), 401],
+    [put("/api/delivery", 2_000_000, "origin: https://example.com\r\n"), 403],
+    [put("/api/delivery", 5), 401],
+  ]) {
+    const socket = connect(port, "127.0.0.1");
+    let answers = "";
+    socket.on("data", (data) => (answers += data));
+    socket.write(first);
+    socket.write(`GET /style.css HTTP/1.1\r\nhost: ${host}\r\nconnection: close\r\n\r\n`);
+    await once(socket, "close", { signal: AbortSignal.timeout(3000) });
+    assert.deepEqual(answers.match(/HTTP\/1\.1 \d+/g), [`HTTP/1.1 ${status}`, "HTTP/1.1 200"]);
+  }
+});
+
+test("a body that's only null is refused, not an error of ours", async (t) => {
+  const { base } = await start(t);
+  for (const path of ["/api/delivery", "/api/dm", "/api/email"]) {
+    const response = await fetch(base + path, {
+      method: "PUT", headers: { authorization: `Pretend ${PEOPLE[0].did}`, "content-type": "application/json" }, body: "null" });
+    assert.equal(response.status, 400, path);
+  }
 });

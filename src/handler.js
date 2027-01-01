@@ -49,11 +49,12 @@ async function body(request) {
   // Joined first: a character can be split between two chunks.
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Blob(chunks).arrayBuffer());
   if (!text) return {};
+  let value = null;
   try {
-    return JSON.parse(text);
-  } catch {
-    throw Object.assign(new Error("Bad request"), { status: 400 });
-  }
+    value = JSON.parse(text);
+  } catch {}
+  if (value === null) throw Object.assign(new Error("Bad request"), { status: 400 });
+  return value;
 }
 
 const reply = (status, value, headers = {}) =>

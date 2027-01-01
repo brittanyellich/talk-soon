@@ -85,7 +85,7 @@ test("after downtime, a late nudge goes out once", async () => {
   assert.equal(s.nudges().length, 1);
 });
 
-test("a crash before or after the send still means one nudge", async () => {
+test("a crash during a send never means two nudges", async () => {
   for (const sentBeforeCrash of [true, false]) {
     const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
     const file = join(dir, "r.db");
@@ -103,23 +103,29 @@ test("a crash before or after the send still means one nudge", async () => {
     const next = setup({ file, senders: s.senders });
     next.time.now = NINE + 1000;
     await next.reminders.start();
-    await next.reminders.tick();
-    assert.equal(next.nudges().length, 1);
-    assert.deepEqual(next.status(), ["sent"]);
+    for (let i = 0; i < 3; i++) { await next.reminders.tick(); next.time.now += 3600_000; }
+    // Nobody can tell if the second one left, so it isn't sent again.
+    assert.equal(next.nudges().length, sentBeforeCrash ? 1 : 0);
+    assert.deepEqual(next.status(), [sentBeforeCrash ? "sent" : "unsure"]);
     next.reminders.close();
     rmSync(dir, { recursive: true });
   }
 });
 
 test("no reply after sending: check, and never send twice", async () => {
-  for (const [find, expected] of [[async () => true, "sent"], [async () => { throw new Error(); }, "unsure"]]) {
+  for (const [find, expected, looks] of [
+    [async () => true, "sent", 1],
+    [async () => { throw new Error(); }, "unsure", 3],
+    [async () => false, "unsure", 3],
+  ]) {
     let sends = 0;
+    let looked = 0;
     const senders = {
       outbox: () => [],
       dm: {
         canSend: async () => true,
         send: async () => { sends++; throw Object.assign(new Error(), { unclear: true }); },
-        find,
+        find: () => { looked++; return find(); },
       },
     };
     const s = setup({ senders });
@@ -127,8 +133,67 @@ test("no reply after sending: check, and never send twice", async () => {
     s.reminders.set(robin, KEY, when);
     s.time.now = NINE;
     for (let i = 0; i < 3; i++) await s.reminders.tick();
+    assert.equal(looked, 1);
+    for (const minutes of [10, 60, 60 * 24 * 40]) { s.time.now += minutes * 60_000; await s.reminders.tick(); }
     assert.equal(sends, 1);
+    assert.equal(looked, looks);
     assert.deepEqual(s.status(), [expected]);
+  }
+});
+
+test("an error that doesn't say it was refused never leads to a second send", async () => {
+  // The service takes the message, and then something ordinary goes wrong.
+  for (const problem of [new Error("oops"), new TypeError("x is undefined"), { code: "Busy" }, undefined, null, "text", false, 0, "", NaN]) {
+    for (const found of [true, false]) {
+      let taken = 0;
+      const s = setup({ senders: { outbox: () => [], dm: {
+        canSend: async () => true, find: async () => found,
+        send: async () => { taken++; throw problem; },
+      } } });
+      await s.reminders.setDm(robin, true);
+      s.reminders.set(robin, KEY, when);
+      s.time.now = NINE;
+      for (let i = 0; i < 6; i++) { await s.reminders.tick(); s.time.now += 3600_000; }
+      assert.equal(taken, 1);
+      assert.deepEqual(s.status(), [found ? "sent" : "unsure"]);
+    }
+  }
+});
+
+test("a pretend message that can't be printed still counts as sent", async () => {
+  const time = { now: NINE };
+  const senders = createFakeSenders({ people: PEOPLE, now: () => time.now, print: () => { throw new Error("no screen"); } });
+  const s = setup({ senders });
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, KEY, when);
+  s.time.now = NINE;
+  for (let i = 0; i < 4; i++) { await s.reminders.tick(); s.time.now += 3600_000; }
+  assert.equal(s.nudges().length, 1);
+  assert.deepEqual(s.status(), ["sent"]);
+});
+
+test("looks are due 10 and 70 minutes after the first, even if one is late", async () => {
+  for (const [late, due] of [[0, 70], [30, 70], [60, 70], [500, 70]]) {
+    let looked = 0;
+    const s = setup({ senders: { outbox: () => [], dm: {
+      canSend: async () => true, find: async () => { looked++; return false; },
+      send: async () => { throw new Error(); },
+    } } });
+    await s.reminders.setDm(robin, true);
+    s.reminders.set(robin, KEY, when);
+    s.time.now = NINE;
+    await s.reminders.tick();
+    assert.equal(s.reminders.nextDue(), NINE + 10 * 60_000);
+    s.time.now = NINE + (10 + late) * 60_000;
+    await s.reminders.tick();
+    // One look in each run, and the next one keeps its own time.
+    assert.equal(looked, 2);
+    assert.equal(s.reminders.nextDue(), NINE + due * 60_000);
+    s.time.now = Math.max(s.time.now, NINE + due * 60_000);
+    await s.reminders.tick();
+    assert.equal(looked, 3);
+    assert.deepEqual(s.status(), ["unsure"]);
+    assert.equal(s.reminders.nextDue(), null);
   }
 });
 
@@ -137,7 +202,7 @@ test("a clear failure is retried, then gives up", async () => {
   const senders = {
     outbox: () => [],
     dm: { canSend: async () => true, find: async () => false,
-      send: async () => { sends++; throw Object.assign(new Error(), { code: "Busy" }); } },
+      send: async () => { sends++; throw Object.assign(new Error(), { code: "Busy", refused: true }); } },
   };
   const s = setup({ senders });
   await s.reminders.setDm(robin, true);
@@ -196,6 +261,29 @@ test("the send time is worked out again if time zone rules changed", async () =>
   assert.equal(s.nudges().length, 1);
   s.reminders.close();
   rmSync(dir, { recursive: true });
+});
+
+test("a daily run corrects when to wake, if time zone rules made a reminder earlier or later", async () => {
+  for (const wrong of [3600_000, -3600_000]) {
+    const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+    const file = join(dir, "r.db");
+    const s = setup({ file });
+    await s.reminders.setDm(robin, true);
+    s.reminders.set(robin, KEY, when);
+    const db = new DatabaseSync(file);
+    db.exec(`UPDATE reminders SET send_at = ${NINE + wrong}`);
+    db.close();
+    assert.equal(s.reminders.nextDue(), NINE + wrong);
+    s.time.now = NINE - 30 * 3600_000;
+    await s.reminders.tick();
+    assert.equal(s.nudges().length, 0);
+    assert.equal(s.reminders.nextDue(), NINE);
+    s.time.now = NINE;
+    await s.reminders.tick();
+    assert.equal(s.nudges().length, 1);
+    s.reminders.close();
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test("one letter's nudge can be turned off and on, but never sent twice", async () => {
@@ -283,7 +371,7 @@ test("turning delivery off stops everything queued; turning it on doesn't catch 
   s.reminders.set(robin, future, { ...when, opensOn: "2028-06-30" });
   s.reminders.set(robin, retrying, { ...when, opensOn: "2027-06-01" });
   const { send } = s.senders.dm;
-  s.senders.dm.send = async () => { throw Object.assign(new Error(), { code: "Busy" }); };
+  s.senders.dm.send = async () => { throw Object.assign(new Error(), { code: "Busy", refused: true }); };
   s.time.now = Date.parse("2027-06-01T16:00:00Z");
   await s.reminders.tick(); // The DM is now queued to try again.
   s.senders.dm.send = send;
@@ -427,7 +515,7 @@ const held = () => {
   const promise = new Promise((yes, no) => ([resolve, reject] = [yes, no]));
   return { promise, resolve, reject };
 };
-const busy = () => Object.assign(new Error(), { code: "Busy" });
+const busy = () => Object.assign(new Error(), { code: "Busy", refused: true });
 
 test("a log that breaks doesn't cause a second message", async () => {
   const time = { now: NINE - 1000 };
@@ -470,10 +558,10 @@ test("turned off then on during a send that fails: it isn't tried again", async 
     async (r) => { r.setDelivery(robin, false); r.setDelivery(robin, true); },
     async (r) => { await r.setDm(robin, false); await r.setDm(robin, true); },
   ])
-    for (const [problem, find] of [
-      [busy(), async () => false],
-      // No clear answer, and then the service says it never arrived.
-      [Object.assign(new Error(), { unclear: true }), async () => false],
+    for (const [problem, find, expected] of [
+      [busy(), async () => false, "off"],
+      // No clear answer, and then it can't be found.
+      [Object.assign(new Error(), { unclear: true }), async () => false, "unsure"],
     ])
       for (const isTest of [false, true]) {
         const sending = held();
@@ -492,9 +580,9 @@ test("turned off then on during a send that fails: it isn't tried again", async 
         await flip(s.reminders);
         sending.reject(problem);
         await run;
-        for (let i = 0; i < 3; i++) { s.time.now += 61_000; await s.reminders.tick(); }
+        for (let i = 0; i < 3; i++) { s.time.now += 3600_000; await s.reminders.tick(); }
         assert.equal(sends, 1);
-        assert.deepEqual(s.status(), ["off"]);
+        assert.deepEqual(s.status(), [expected]);
       }
 });
 
@@ -503,10 +591,117 @@ test("turned off during a send that works: it's still recorded as sent", async (
   await s.reminders.setDm(robin, true);
   s.reminders.set(robin, KEY, when);
   const { send } = s.senders.dm;
-  s.senders.dm.send = async (m) => { s.reminders.setDelivery(robin, false); return send(m); };
+  s.senders.dm.send = async (m) => { await send(m); s.reminders.setDelivery(robin, false); };
   s.time.now = NINE;
   await s.reminders.tick();
   assert.deepEqual(s.status(), ["sent"]);
+});
+
+test("a change while the sender is getting ready stops the message", async () => {
+  for (const [change, expected] of [
+    [(r) => r.setDelivery(robin, false), ["off"]],
+    [(r) => { r.setDelivery(robin, false); r.setDelivery(robin, true); }, ["off"]],
+    [async (r) => { await r.setDm(robin, false); await r.setDm(robin, true); }, ["off"]],
+    [(r) => r.remove(robin, KEY), undefined],
+    [(r) => r.read(robin, KEY), undefined],
+    [(r) => r.forget(robin), undefined],
+  ]) {
+    const s = setup();
+    await s.reminders.setDm(robin, true);
+    s.reminders.set(robin, KEY, when);
+    const { send } = s.senders.dm;
+    s.senders.dm.send = async (m) => { await change(s.reminders); return send(m); };
+    s.time.now = NINE;
+    await s.reminders.tick();
+    assert.equal(s.nudges().length, 0);
+    assert.deepEqual(s.status(), expected);
+  }
+});
+
+test("a late answer can't change a newer attempt", async () => {
+  // Two copies of the app share a file, as if the first one hung and was replaced.
+  for (const late of ["sent", "failed"]) {
+    const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+    const file = join(dir, "r.db");
+    const answer = held();
+    const started = held();
+    const old = setup({ file, senders: { outbox: () => [], dm: {
+      canSend: async () => true, find: async () => false,
+      send: () => { started.resolve(); return answer.promise; },
+    } } });
+    await old.reminders.setDm(robin, true);
+    old.reminders.set(robin, KEY, when);
+    old.time.now = NINE;
+    const run = old.reminders.tick();
+    await started.promise;
+
+    // Deleted and added again meanwhile, so the same letter has a new attempt.
+    const next = setup({ file, senders: { outbox: () => [], dm: {
+      canSend: async () => true, find: async () => false,
+      send: async () => { throw Object.assign(new Error(), { unclear: true }); },
+    } } });
+    next.reminders.remove(robin, KEY);
+    next.reminders.set(robin, KEY, when);
+    next.time.now = NINE;
+    await next.reminders.tick();
+    assert.deepEqual(next.status(), ["sending"]);
+
+    if (late === "sent") answer.resolve();
+    else answer.reject(Object.assign(new Error(), { final: true }));
+    await run;
+    assert.deepEqual(next.status(), ["sending"]);
+    assert.equal(next.reminders.totals().sent_dm + next.reminders.totals().failed, 0);
+    old.reminders.close();
+    next.reminders.close();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("waking only when something is due does everything on time", async () => {
+  const s = setup();
+  assert.equal(s.reminders.nextDue(), null);
+  await s.reminders.setEmail(robin, "robin@example.com");
+  assert.equal(s.reminders.nextDue(), s.time.now + 24 * 3600_000);
+  await confirmEmail(s, robin, "robin@example.com");
+  assert.equal(s.reminders.nextDue(), null);
+  await s.reminders.setDm(robin, true);
+  s.reminders.set(robin, KEY, when);
+  assert.equal(s.reminders.nextDue(), NINE);
+
+  let tries = 0;
+  const { send } = s.senders.dm;
+  s.senders.dm.send = async (m) => { if (++tries < 3) throw busy(); return send(m); };
+  s.senders.email.send = async () => { throw Object.assign(new Error(), { unclear: true }); };
+  s.senders.email.find = async () => false;
+  const woke = [];
+  for (let at; (at = s.reminders.nextDue()) !== null; ) {
+    assert.ok(woke.length < 20, "it never settles");
+    s.time.now = Math.max(s.time.now, at);
+    woke.push((s.time.now - NINE) / 60_000);
+    await s.reminders.tick();
+  }
+  // The DM's retries after 1 and 10 minutes, and the email's checks after 10 and 60.
+  assert.deepEqual(woke, [0, 1, 10, 11, 70]);
+  assert.deepEqual(s.status(), ["sent", "unsure"]);
+});
+
+test("a lot at once is spread over several runs", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  const keys = [..."abcdefghijklmnopqrstuvwxyz234567"].flatMap((c) => [`3kabcdefghi2${c}`, `3kabcdefghi3${c}`, `3kabcdefghi4${c}`]);
+  for (const key of keys) s.reminders.set(robin, key, when);
+  s.time.now = NINE;
+  let runs = 0;
+  let before = 0;
+  while (s.reminders.nextDue() !== null) {
+    await s.reminders.tick();
+    assert.ok(s.nudges().length - before <= 50);
+    before = s.nudges().length;
+    assert.ok(++runs < 10);
+  }
+  assert.ok(runs > 1);
+  assert.equal(new Set(s.nudges().map((m) => m.key)).size, keys.length);
+  assert.equal(s.nudges().length, keys.length);
 });
 
 test("a queued retry on one channel stays off after that channel comes back", async () => {

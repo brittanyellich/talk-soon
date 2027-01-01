@@ -1,9 +1,12 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { Readable } from "node:stream";
 import { createApp, createHost } from "./handler.js";
 
 const read = (file) => readFile(new URL(`../${file}`, import.meta.url));
+
+// Starts reading only when asked to. Node then throws away the body of a request
+// we refuse, so the next one on the same connection still gets its answer.
+const bodyOf = (req) => ReadableStream.from((async function* () { yield* req; })());
 
 // Runs one of those on Node, on this computer only.
 const listen = (handle, port) =>
@@ -11,7 +14,7 @@ const listen = (handle, port) =>
     const server = createServer(async (req, res) => {
       let request;
       try {
-        const body = !["GET", "HEAD"].includes(req.method) && { body: Readable.toWeb(req), duplex: "half" };
+        const body = !["GET", "HEAD"].includes(req.method) && { body: bodyOf(req), duplex: "half" };
         request = new Request(new URL(req.url, "http://localhost"), { method: req.method, headers: req.headers, ...body });
       } catch {
         // An address or method that can't be right.
