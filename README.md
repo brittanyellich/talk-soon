@@ -31,6 +31,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
+- `src/ledger.js`: a second database that remembers what was turned off, deleted or sent, so restoring the main one can't undo it. Nothing uses it yet
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
 - `src/cloudflare-login.js`: online, checks that a request came through Cloudflare's login. Not used on this computer
 - `src/agent-tools.js` and `src/mcp.js`: the four agent tools
