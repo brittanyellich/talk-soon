@@ -68,6 +68,7 @@ async function setup(t, channel, make, count = 1) {
       if (!s.allowed || s.allowed !== message.key) s.violations.push(message.key);
       s.allowed = null;
       if (message.key.startsWith("confirm/")) {
+        if (s.confirmation) return s.confirmation();
         s.confirm = message.text.split("/#/confirm/")[1];
         return;
       }
@@ -393,6 +394,31 @@ for (const channel of ["dm", "email"]) {
     assert.equal(new Set(s.accepted()).size, 2);
   });
 
+  for (const minutes of [1, 1440]) {
+    test(channel + ": a " + minutes + " minute wait retains its reason until the exact deadline", async (t) => {
+      const s = await setup(t, channel, reference);
+      const wait = minutes * minute;
+      const reason = "DailyLimit";
+      s.respond = () => { throw Object.assign(slowDown(wait), { code: reason }); };
+      await s.tick(0);
+      await s.restart();
+      const until = due + wait;
+      s.time = until - 1;
+      assert.deepEqual(s.office.waits().map((row) => ({ ...row })), [{ channel, until, reason }]);
+      const [row] = s.office.list(did)[0].deliveries;
+      assert.deepEqual([row.channel, row.status, row.reason], [channel, "pending", reason]);
+      assert.equal(s.office.nextDue(), until);
+      await s.office.tick();
+      assert.equal(s.attempts.length, 1);
+      s.time = until;
+      assert.deepEqual(s.office.waits(), []);
+      delete s.respond;
+      await s.office.tick();
+      assert.equal(s.accepted().length, 1);
+      assert.equal(s.status(), "sent");
+    });
+  }
+
   test(channel + ": invalid waits follow ordinary refusal backoff", async (t) => {
     for (const wait of [0, -1, NaN, Infinity, "600000", null]) {
       const s = await setup(t, channel, reference);
@@ -433,4 +459,23 @@ test("a daily email refusal also pauses confirmation mail after restart", async 
   s.time = due + 60 * minute;
   await confirm();
   assert.ok(s.confirm);
+});
+
+test("a late shorter refusal cannot shorten a longer email pause", async (t) => {
+  const s = await setup(t, "email", reference, 0);
+  const arrived = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  s.confirmation = () => {
+    arrived.resolve();
+    return held.promise;
+  };
+  const first = assert.rejects(s.office.setEmail("did:example:sam", "sam@example.invalid"));
+  await arrived.promise;
+  s.confirmation = () => { throw Object.assign(slowDown(60 * minute), { code: "DailyLimit" }); };
+  await assert.rejects(s.office.setEmail("did:example:alex", "alex@example.invalid"));
+  const until = s.time + 60 * minute;
+  held.reject(slowDown(10 * minute));
+  await first;
+  await s.restart();
+  assert.deepEqual(s.office.waits().map((row) => ({ ...row })), [{ channel: "email", until, reason: "DailyLimit" }]);
 });

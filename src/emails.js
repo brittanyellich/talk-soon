@@ -17,7 +17,8 @@ const ERNEST = image("ernest", art.ERNEST);
 
 const escape = (text) =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-function link(url) {
+// Throws unless it's https, or this computer.
+export function link(url) {
   const { protocol, hostname, href } = new URL(url);
   if (protocol !== "https:" && !(protocol === "http:" && ["localhost", "127.0.0.1"].includes(hostname)))
     throw new Error("Email links must use https");

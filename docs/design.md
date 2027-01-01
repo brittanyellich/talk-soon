@@ -63,6 +63,7 @@ It stores:
 | people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
+| waits | a channel whose service can't send for now, until when, and why |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -76,7 +77,7 @@ One switch stops every DM and email and keeps the person's choices. Everything q
 
 [Other apps can deliver the letters](records.md).
 
-The newest choice wins. If a request to turn something on is still arriving when a newer one turns it off, the older one is refused. The same goes for an email address or a letter's reminder that was just removed.
+The newest choice wins. If a request to turn something on is still arriving when a newer one turns it off, the older one is refused. The same goes for an email address or a letter's reminder that was just removed. If delivery is turned off or the account is deleted while an email address is being changed, any message about the change that hasn't gone out yet is stopped too, even if the person turns delivery on or comes back a moment later.
 
 ### Deleting a Talk Soon account
 
@@ -99,7 +100,8 @@ An outside service can accept a message and then fail to tell us, so no design c
 3. If there's no clear answer, or the app stops partway, we look for the message: right away, 10 minutes later, and an hour after that. For a DM, we look in the app account's own conversation. Cloudflare has no way to look up an email, so those go straight to "not sure" once the looks are used up.
 4. If we find it, it's marked sent. If we don't, it's marked "not sure" and never sent again, because not finding a message doesn't prove it wasn't sent. So a crash at the wrong moment can lose a nudge, but not repeat one. The letter still shows as arrived in the app.
 5. Only a clear refusal is tried again. Each attempt has its own ID, so a late answer can't change a newer one.
-6. After downtime, everything due goes out once, late.
+6. If a service can't send anything for now, such as at its daily limit, everything on that channel waits for as long as the sender says: at least a minute, at most a day. It doesn't use up a try, the reason is saved, and the other channel carries on.
+7. After downtime, everything due goes out once, late.
 
 ### Bluesky DM
 
@@ -129,10 +131,12 @@ What we do with each answer from Cloudflare:
 | Accepted, with a message ID | Sent |
 | A rate or daily limit, or our account or domain isn't ready | Not sent. The error says how long to wait |
 | The address is blocked or refused, or the email isn't valid | Failed, and not tried again |
+| We couldn't put the email together, so nothing was handed over | Not sent, and tried again later |
 | Anything else, or no answer in 30 seconds | "Not sure", and never sent again |
 
 - Cloudflare's "Drop suppressed recipients" setting must stay off. With it on, an email to a blocked address might look like it was sent.
 - A site that isn't the live one has to say which address it may email. The sender refuses every other one.
+- With email on, the app won't start unless its own address is https, or this computer.
 
 Before real emails go out, each one needs an unsubscribe link that works without signing in. Like confirming, opening it should only show a button. For now the link goes to Settings.
 

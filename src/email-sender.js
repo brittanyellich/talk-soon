@@ -45,6 +45,13 @@ function explain(code) {
   return problem("No clear answer");
 }
 
+// For a problem before anything is handed over, so it clearly wasn't sent. One
+// that already says what happened stays as it is.
+const notSent = (error) =>
+  error?.stopped || error?.refused || error?.final || error?.status
+    ? error
+    : problem("Nothing was sent", { refused: true, code: "NotReady" });
+
 // `binding` is Cloudflare's. `allowed(address)` says whether this site may email
 // an address at all: anywhere but the live site, that's only our own.
 export function createEmailSender({ binding, allowed, timeout = 30_000 }) {
@@ -54,20 +61,26 @@ export function createEmailSender({ binding, allowed, timeout = 30_000 }) {
   return {
     // `email` comes from emails.js.
     async send({ to, email, askLedger, stillAllowed }) {
-      if (allowed(to) !== true) throw problem("Not allowed here", { final: true, code: "NotAllowedHere" });
-      const [, name, address] = email.from.match(/^(.+) <(.+)>$/);
-      const message = {
-        to,
-        from: { email: address, name },
-        subject: email.subject,
-        html: email.html,
-        text: email.text,
-        ...(email.headers && { headers: { ...email.headers } }),
-        attachments: email.images.map(({ cid, name: filename, type, content }) =>
-          ({ content, filename, type, disposition: "inline", contentId: cid })),
-      };
-      await askLedger();
-      if (!stillAllowed()) throw problem("Stopped", { stopped: true });
+      let message;
+      try {
+        if (allowed(to) !== true) throw problem("Not allowed here", { final: true, code: "NotAllowedHere" });
+        const [, name, address] = email.from.match(/^(.+) <(.+)>$/);
+        message = {
+          to,
+          from: { email: address, name },
+          subject: email.subject,
+          html: email.html,
+          text: email.text,
+          ...(email.headers && { headers: { ...email.headers } }),
+          attachments: email.images.map(({ cid, name: filename, type, content }) =>
+            ({ content, filename, type, disposition: "inline", contentId: cid })),
+        };
+        await askLedger();
+        if (!stillAllowed()) throw problem("Stopped", { stopped: true });
+      } catch (error) {
+        throw notSent(error);
+      }
+      // From here on, only a clear answer counts as not sent.
       let timer;
       let result;
       try {

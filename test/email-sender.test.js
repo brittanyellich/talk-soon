@@ -90,10 +90,30 @@ test("the ledger is asked last, and nothing waits between the final check and se
 
 test("nothing is sent if the ledger or the last check says no", async () => {
   const { binding, send } = start();
-  const no = new Error("made-up");
-  assert.equal(await caught(send({ askLedger: async () => { throw no; } })), no);
+  for (const no of [Object.assign(new Error("made-up"), { stopped: true }), Object.assign(new Error("made-up"), { status: 503 })])
+    assert.equal(await caught(send({ askLedger: async () => { throw no; } })), no);
   assert.deepEqual(flags(await caught(send({ stillAllowed: () => false }))), { ...UNCLEAR, stopped: true });
   assert.equal(binding.sent.length, 0);
+});
+
+test("any problem before the email is handed over means it wasn't sent", async () => {
+  const broken = () => { throw new Error(`made-up ${ADDRESS}`); };
+  const NOT_SENT = { ...UNCLEAR, refused: true, code: "NotReady" };
+  for (const more of [{ email: undefined }, { email: { ...email, from: "nobody" } }, { email: { ...email, images: null } },
+    { askLedger: async () => broken() }, { askLedger: async () => { throw undefined; } }, { stillAllowed: broken }]) {
+    const { binding, send } = start();
+    const error = await caught(send(more));
+    assert.deepEqual(flags(error), NOT_SENT);
+    assert.ok(!error.message.includes("@"));
+    assert.equal(binding.sent.length, 0);
+  }
+  const { binding, send } = start({ allowed: broken });
+  assert.deepEqual(flags(await caught(send())), NOT_SENT);
+  assert.equal(binding.sent.length, 0);
+  // Handed over, so this one may have gone out.
+  const after = start();
+  after.binding.answer = broken;
+  assert.deepEqual(flags(await caught(after.send())), UNCLEAR);
 });
 
 test("a site that may only email one address sends nowhere else, and doesn't ask the ledger", async () => {
@@ -181,7 +201,7 @@ const NINE = Date.parse("2027-06-30T16:00:00Z");
 const KEYS = ["3kabcdefghij2", "3kabcdefghij3", "3kabcdefghij4"];
 const SETTINGS = "http://localhost:1/#/settings/reminders";
 
-function app() {
+function app({ appUrl = "http://localhost:1" } = {}) {
   const time = { now: Date.parse("2026-12-31T20:00:00Z") };
   const now = () => time.now;
   const binding = fakeBinding();
@@ -189,7 +209,7 @@ function app() {
   const { ledger } = openLocalLedger({ now });
   const log = [];
   const reminders = createReminders({
-    db, now, ledger, appUrl: "http://localhost:1", log: (line) => log.push(line),
+    db, now, ledger, appUrl, log: (line) => log.push(line),
     senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
   });
   const sent = () => binding.sent.map(([m]) => m);
@@ -306,4 +326,160 @@ test("only the newest confirmation goes out, and none after the account is delet
     await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status: 409, message: /changed while/ });
     assert.ok(s.sent().every((m) => m.to !== ADDRESS));
   }
+});
+
+// Does something while the ledger is being asked for the nth time.
+function whileAsked(s, nth, meanwhile) {
+  const { switches } = s.ledger;
+  let asked = 0;
+  s.ledger.switches = async () => {
+    if (++asked === nth) await meanwhile(s.reminders);
+    return switches();
+  };
+}
+const offAndOn = async (r) => {
+  await r.setDelivery(robin, false);
+  await r.setDelivery(robin, true);
+};
+const deletedAndBack = async (r) => {
+  await r.forget(robin);
+  await r.setDelivery(robin, true);
+};
+
+test("turning delivery off or deleting the account ends an address change, even if it's undone", async () => {
+  for (const meanwhile of [(r) => r.setDelivery(robin, false), offAndOn, (r) => r.forget(robin), deletedAndBack]) {
+    // With no old address, while the confirmation waits.
+    const s = app();
+    whileAsked(s, 1, meanwhile);
+    await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status: 409, message: /changed while/ });
+    assert.equal(s.sent().length, 0);
+    // With one, while the message to it waits, then while the confirmation does.
+    for (const nth of [1, 2]) {
+      const t = app();
+      await t.confirm(robin, ADDRESS);
+      const before = t.sent().length;
+      whileAsked(t, nth, meanwhile);
+      await assert.rejects(t.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+      assert.deepEqual(t.sent().slice(before).map((m) => m.to), nth === 1 ? [] : [ADDRESS]);
+    }
+  }
+});
+
+test("an address change that's stopped before it's saved leaves the old address alone", async () => {
+  const s = app();
+  await s.confirm(robin, ADDRESS);
+  const before = s.sent().length;
+  const changing = s.reminders.setEmail(robin, "new@example.com");
+  const turning = offAndOn(s.reminders);
+  await assert.rejects(changing, { status: 409 });
+  await turning;
+  assert.deepEqual([s.reminders.settings(robin).email, s.reminders.settings(robin).emailConfirmed], [ADDRESS, true]);
+  assert.equal(s.sent().length, before);
+});
+
+test("removing the new address stops its confirmation, and the old one is still told", async () => {
+  const s = app();
+  await s.confirm(robin, ADDRESS);
+  const before = s.sent().length;
+  whileAsked(s, 1, (r) => r.removeEmail(robin));
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+  assert.deepEqual(s.sent().slice(before).map((m) => m.to), [ADDRESS]);
+});
+
+test("an old address isn't told once a deletion from before the change is saved", async () => {
+  const s = app();
+  await s.confirm(robin, ADDRESS);
+  const before = s.sent().length;
+  // The ledger has the deletion, but its answer comes back late.
+  const { record } = s.ledger;
+  let answer;
+  const late = new Promise((resolve) => { answer = resolve; });
+  s.ledger.record = async (input) => {
+    const result = await record(input);
+    if (input.kind === "account") await late;
+    return result;
+  };
+  const deleting = s.reminders.forget(robin);
+  await new Promise(setImmediate);
+  whileAsked(s, 1, async () => {
+    answer();
+    await deleting;
+  });
+  await s.reminders.setEmail(robin, "new@example.com").catch(() => {});
+  assert.ok(s.sent().slice(before).every((m) => m.to !== ADDRESS));
+});
+
+test("an \"off\" from before an address change, saved during it, stops its emails", async () => {
+  const s = app();
+  await s.confirm(robin, ADDRESS);
+  const before = s.sent().length;
+  const { record } = s.ledger;
+  let answer;
+  const late = new Promise((resolve) => { answer = resolve; });
+  s.ledger.record = async (input) => {
+    const result = await record(input);
+    if (input.kind === "delivery") await late;
+    return result;
+  };
+  const turning = s.reminders.setDelivery(robin, false);
+  await new Promise(setImmediate);
+  whileAsked(s, 1, async () => {
+    answer();
+    await turning;
+  });
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+  assert.equal(s.sent().length, before);
+});
+
+test("a deletion stops the emails as soon as it's asked for", async () => {
+  const s = app();
+  await s.confirm(robin, ADDRESS);
+  const before = s.sent().length;
+  const { record } = s.ledger;
+  let answer;
+  const late = new Promise((resolve) => { answer = resolve; });
+  s.ledger.record = async (input) => {
+    if (input.kind === "account") await late;
+    return record(input);
+  };
+  let deleting;
+  whileAsked(s, 1, (r) => { deleting = r.forget(robin); });
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+  assert.equal(s.sent().length, before);
+  answer();
+  await deleting;
+  assert.equal(s.reminders.settings(robin).chosen, false);
+});
+
+test("with email on, a wrong site address stops the app from starting", () => {
+  for (const appUrl of ["http://wrong.example", "talksoon.at", "", undefined])
+    assert.throws(() => createReminders({
+      db: openDatabase(), now: () => NINE, ledger: openLocalLedger({ now: () => NINE }).ledger, appUrl,
+      senders: { email: createEmailSender({ binding: fakeBinding(), allowed: () => true }) },
+    }), /https|Invalid URL/);
+  for (const appUrl of ["https://talksoon.at", "http://localhost:1", "http://127.0.0.1:1"]) app({ appUrl });
+});
+
+test("an email that can't be put together counts as not sent, and goes out once it can", async () => {
+  // The address is fine when the app starts, then breaks.
+  let site = "http://localhost:1";
+  const s = app({ appUrl: { toString: () => site } });
+  await s.confirm(robin, ADDRESS);
+  await s.reminders.set(robin, KEYS[0], when);
+  const before = s.sent().length;
+  s.time.now = NINE;
+  site = "http://wrong.example";
+  await s.reminders.tick();
+  const { status, reason, tries } = s.row(KEYS[0]);
+  assert.deepEqual([status, reason, tries], ["pending", "NotReady", 1]);
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 503, message: /can't send emails right now/ });
+  assert.equal(s.reminders.settings(robin).email, ADDRESS); // Nothing changed.
+  assert.equal(s.sent().length, before);
+  site = "http://localhost:1";
+  for (let i = 0; i < 3; i++) {
+    s.time.now += HOUR;
+    await s.reminders.tick();
+  }
+  assert.equal(reminded(s).length, 1);
+  assert.equal(s.row(KEYS[0]).status, "sent");
 });
