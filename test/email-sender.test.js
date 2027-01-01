@@ -395,7 +395,7 @@ test("removing the new address stops its confirmation, and the old one is still 
   assert.deepEqual(s.sent().slice(before).map((m) => m.to), [ADDRESS]);
 });
 
-test("an old address isn't told once a deletion from before the change is saved", async () => {
+test("an address change during a deletion is refused, and nobody is emailed", async () => {
   const s = app();
   await s.confirm(robin, ADDRESS);
   const before = s.sent().length;
@@ -410,12 +410,11 @@ test("an old address isn't told once a deletion from before the change is saved"
   };
   const deleting = s.reminders.forget(robin);
   await new Promise(setImmediate);
-  whileAsked(s, 1, async () => {
-    answer();
-    await deleting;
-  });
-  await s.reminders.setEmail(robin, "new@example.com").catch(() => {});
-  assert.ok(s.sent().slice(before).every((m) => m.to !== ADDRESS));
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+  answer();
+  await deleting;
+  assert.equal(s.sent().length, before);
+  assert.deepEqual(s.db.all("SELECT * FROM people"), []);
 });
 
 test("an \"off\" from before an address change, saved during it, stops its emails", async () => {
