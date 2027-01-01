@@ -80,7 +80,7 @@ const guard = (request, hosts, origin, anyOrigin = false) => {
 
 // `hosts` is the list of addresses this answers at. What goes wrong becomes an
 // answer too.
-const answering = (handler, headers) => async (request, hosts) => {
+export const answering = (handler, headers) => async (request, hosts) => {
   try {
     return await handler(request, hosts);
   } catch (error) {
@@ -92,7 +92,7 @@ const answering = (handler, headers) => async (request, hosts) => {
         error: error.code ?? "Error",
         message: error.status ? error.message : "Something went wrong.",
       },
-      headers,
+      { ...headers, ...(error.retryAfter && { "retry-after": String(error.retryAfter) }) },
     );
   }
 };
@@ -117,8 +117,9 @@ export function createHost({ host, signIn, origin }) {
 // `read` gives what's in one of our own files. `allows` says whether we answer a
 // request at all. `adminOpen` says whether Admin is open now: online it's closed
 // on most days, and if this isn't given, it's always closed.
-// `dmAccount` is our own account, if this site sends DMs.
-export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, dmAccount }) {
+// `dmAccount` is our own account, if this site sends DMs. `limits` counts
+// requests by account.
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, dmAccount, limits }) {
   const documents = { ...signIn.documents, ...dmAccount?.documents };
   const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // The logo from the app's page, linking home from another page.
@@ -291,6 +292,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       const did = signIn.caller(request);
       return reply(200, await reminders.during(did, async ({ stopped }) => {
         const input = await body(request);
+        // Before checking a proof, because that asks another server.
+        await limits?.account(did, request.method, path, input);
         await signIn.prove?.(request, did, path, input);
         if (undoneBy(route, input).some((what) => stopped.has(what)))
           throw Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
@@ -301,6 +304,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(request);
     if (admin) {
       const input = await body(request);
+      await limits?.account(admin, request.method, path, input);
       await signIn.prove?.(request, admin, path, input);
       // Again, in case Admin closed while that was arriving.
       const stillAdmin = () => adminOf(request) === admin;
