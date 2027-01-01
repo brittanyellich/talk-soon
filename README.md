@@ -27,6 +27,17 @@ The first version online won't be able to send reminders. To see the app that wa
 
 `npm test` runs the tests. Before the first time, run `npm ci --ignore-scripts`. `npm run reset` clears the made-up data; stop the app first.
 
+### On Cloudflare's runtime
+
+The app will run on Cloudflare. Some tests also run on its runtime, `workerd`, with made-up data and no internet: every request goes to a stand-in. Run `node scripts/build-cloudflare-tests.js`, then start these in two windows:
+
+```
+node test/cloudflare/stand-in.js
+npx workerd serve --experimental test/cloudflare/redirects.capnp
+```
+
+`node test/cloudflare/ask.js` prints the results. `redirects` checks that nothing we send follows a redirect, so run it again whenever the compatibility date or `workerd` changes. `shared-tests.capnp` runs the database and reminder tests.
+
 ## How it fits together
 
 - `src/shared/names.js`: the record name prefix, in one place
@@ -43,6 +54,7 @@ The first version online won't be able to send reminders. To see the app that wa
 - `src/rename.js`: carries over letters saved under the first placeholder name
 - `src/reminders.js`: who to nudge, when and how
 - `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
+- `src/cloudflare-database.js`: the same database on Cloudflare. Only tests use it so far
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
 - `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in. `npm run real` uses it in place of the made-up one. So far it has only been tested with made-up accounts
