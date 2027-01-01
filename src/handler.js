@@ -170,6 +170,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     "GET /api/reminders": (did) => ({
       reachable: reminders.reachable(did),
       reminders: reminders.list(did),
+      room: reminders.room(did),
     }),
     "PUT /api/reminder": async (did, { letter, opensOn, timeZone }) => {
       await reminders.set(did, letter, { opensOn, timeZone });

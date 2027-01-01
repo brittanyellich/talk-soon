@@ -63,6 +63,8 @@ It stores:
 | people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. When the address was given. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
+| waits | a channel whose service can't send for now, until when, and why |
+| sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -99,7 +101,8 @@ An outside service can accept a message and then fail to tell us, so no design c
 3. If there's no clear answer, or the app stops partway, we look for the message: right away, 10 minutes later, and an hour after that. For a DM, we look in the app account's own conversation. Cloudflare has no way to look up an email, so those go straight to "not sure" once the looks are used up.
 4. If we find it, it's marked sent. If we don't, it's marked "not sure" and never sent again, because not finding a message doesn't prove it wasn't sent. So a crash at the wrong moment can lose a nudge, but not repeat one. The letter still shows as arrived in the app.
 5. Only a clear refusal is tried again. Each attempt has its own ID, so a late answer can't change a newer one.
-6. After downtime, everything due goes out once, late.
+6. If a service can't send anything for now, such as at its daily limit, everything on that channel waits for as long as the sender says: at least a minute, at most a day. It doesn't use up a try, the reason is saved, and the other channel carries on.
+7. After downtime, everything due goes out once, late.
 
 ### Bluesky DM
 
@@ -163,6 +166,16 @@ If the ledger doesn't answer, or the person is changing their settings at that m
 They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and 100 a day for the whole site. The site never uses more than half of the email service's daily limit, if we've set what that is. A try counts even if the email doesn't go out.
 
 We keep the time, and keyed hashes of the account and the address, for a day. Deleting an account doesn't remove them, or deleting and coming back would reset the limits.
+
+### Limits on reminders
+
+"A day" here is always the last 24 hours, so there's no rush at midnight.
+
+- **Each person:** 20 a day, DMs and emails together. The rest of theirs waits until there's room, without using up a try or a place in the run, so nobody else waits for them. Confirmation emails and the note to an old address have their own limits, above.
+- **The whole site:** 300 DMs a day, or whatever `dmsPerDay` says. If that's missing or makes no sense, it's 300. At the limit, every DM waits, the same as when Bluesky says it can't send.
+- **Waiting letters:** 500 for each account. The next one is saved in the person's own account as usual, but gets no reminder. The app gives reminders to the soonest letters first, and adds the rest on a later visit, once there's room.
+
+A reminder counts from just before it's handed over, so one that may have gone out counts, even after a crash. One that was clearly refused doesn't. Deleting an account doesn't remove these counts, or deleting and coming back would reset the limits.
 
 ## Agents
 

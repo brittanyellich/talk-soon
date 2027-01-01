@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { runTool } from "../src/agent-tools.js";
+import { createFakeHost } from "../src/fake-host.js";
+import { createSendLimits } from "../src/limits.js";
+import { openLocalLedger } from "../src/local-ledger.js";
+import { openDatabase } from "../src/node-database.js";
+import { PEOPLE } from "../src/people.js";
+import { createReminders } from "../src/reminders.js";
+import { createFakeSenders } from "../src/senders.js";
+import { createLetters } from "../src/shared/letters.js";
+
+// How many reminders go out in a day, and how many letters can wait for one.
+const robin = "did:example:robin";
+const sam = "did:example:sam";
+const when = { opensOn: "2027-06-30", timeZone: "America/Los_Angeles" };
+const NINE = Date.parse("2027-06-30T16:00:00Z");
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const LETTERS = "abcdefghijklmnopqrstuvwxyz234567";
+const key = (n) => `3kabcdefgh${LETTERS[n >> 10]}${LETTERS[(n >> 5) & 31]}${LETTERS[n & 31]}`;
+const hash = (label, value) => createHash("sha256").update(`${label} ${value}`).digest("hex");
+
+function setup({ dmsPerDay } = {}) {
+  const s = { now: Date.parse("2026-12-31T20:00:00Z"), db: openDatabase(), problem: null };
+  const now = () => s.now;
+  const fakes = createFakeSenders({ people: [robin, sam].map((did) => ({ did, dms: "all" })), now });
+  const sender = (channel) => ({
+    ...fakes[channel],
+    async send(message) {
+      if (!s.problem) return fakes[channel].send(message);
+      if (!s.problem.early) await message.askLedger();
+      throw s.problem;
+    },
+    find: async (...input) => !s.lost && fakes[channel].find(...input),
+  });
+  const { ledger } = openLocalLedger({ now });
+  const senders = { dm: sender("dm"), email: sender("email") };
+  // Running it again is the same as a restart.
+  s.start = () => (s.reminders = createReminders({ db: s.db, now, ledger, senders, appUrl: "http://localhost:1", keyed: hash, dmsPerDay }));
+  s.start();
+  const went = (to) => fakes.outbox().filter((m) => !/^(confirm|changed)\//.test(m.key) && (!to || m.key.startsWith(`${to}/`)));
+  return Object.assign(s, {
+    ledger, went,
+    sent: (to) => went(to).length,
+    async email(did, address) {
+      await s.reminders.setEmail(did, address);
+      s.reminders.confirmEmail(fakes.outbox().at(-1).text.split("/#/confirm/")[1]);
+    },
+    async add(did, from, to, day = when) {
+      for (let n = from; n < to; n++) await s.reminders.set(did, key(n), day);
+    },
+    async at(time) {
+      s.now = time;
+      for (let i = 0; i < 30 && s.reminders.nextDue() <= s.now && s.reminders.nextDue() !== null; i++) await s.reminders.tick();
+    },
+    tries: () => s.db.all("SELECT DISTINCT tries FROM deliveries WHERE status = 'pending'").map((r) => r.tries),
+  });
+}
+const refused = (more) => Object.assign(new Error("No"), { refused: true, code: "Busy", ...more });
+
+test("one person gets at most 20 in a day, DMs and emails together, and the rest wait", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.email(robin, "robin@example.com");
+  await s.add(robin, 0, 25);
+  await s.at(NINE);
+  assert.equal(s.sent(), 20);
+  assert.deepEqual(s.tries(), [0]);
+  assert.equal(s.reminders.nextDue(), NINE + DAY);
+
+  s.start();
+  await s.at(NINE + DAY - 1);
+  assert.equal(s.sent(), 20, "still counted after a restart");
+  await s.at(NINE + DAY);
+  assert.equal(s.sent(), 40);
+  await s.at(NINE + 2 * DAY);
+  assert.equal(s.sent(), 50);
+  assert.equal(new Set(s.went().map((m) => m.key)).size, 50);
+  assert.equal(s.reminders.nextDue(), null);
+});
+
+test("someone over their limit doesn't keep anyone else waiting", async () => {
+  const s = setup();
+  for (const did of [robin, sam]) await s.reminders.setDm(did, true);
+  await s.add(robin, 0, 300);
+  await s.add(sam, 300, 301);
+  s.now = NINE;
+  await s.reminders.tick(); // Just one run.
+  assert.deepEqual([s.sent(robin), s.sent(sam)], [20, 1]);
+  assert.deepEqual(s.reminders.waits(), []);
+});
+
+test("there's room again a day after each one, not all at midnight", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 15);
+  await s.add(robin, 15, 30, { ...when, timeZone: "Pacific/Honolulu" }); // Three hours later.
+  await s.at(NINE);
+  await s.at(NINE + 3 * HOUR);
+  assert.equal(s.sent(), 20);
+  await s.at(NINE + DAY - 1);
+  assert.equal(s.sent(), 20);
+  await s.at(NINE + DAY);
+  assert.equal(s.sent(), 30);
+});
+
+test("one that may have gone out counts, and one that clearly didn't doesn't", async () => {
+  const counted = (s) => s.db.get("SELECT count(*) AS n FROM sent_reminders").n;
+  for (const [problem, n] of [[new Error("No clear answer"), 1], [refused(), 0], [refused({ early: true }), 0],
+    [refused({ refused: false, final: true }), 0], [refused({ refused: false, stopped: true }), 0], [refused({ wait: HOUR }), 0]]) {
+    const s = setup();
+    await s.reminders.setDm(robin, true);
+    await s.add(robin, 0, 1);
+    s.now = NINE;
+    Object.assign(s, { problem, lost: true });
+    await s.reminders.tick();
+    assert.equal(counted(s), n, JSON.stringify(problem));
+  }
+  // It counts from before it's handed over, in case everything stops there.
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 1);
+  s.now = NINE;
+  let during;
+  const { claim } = s.ledger;
+  s.ledger.claim = (input) => {
+    during = counted(s);
+    return claim(input);
+  };
+  await s.reminders.tick();
+  assert.equal(during, 1);
+});
+
+test("the whole site's DMs stop at the limit, and emails carry on", async () => {
+  const s = setup({ dmsPerDay: 3 });
+  for (const did of [robin, sam]) await s.reminders.setDm(did, true);
+  await s.email(sam, "sam@example.com");
+  await s.add(robin, 0, 4);
+  await s.add(sam, 4, 6);
+  await s.at(NINE);
+  const by = (channel) => s.went().filter((m) => m.channel === channel).length;
+  assert.deepEqual([by("dm"), by("email")], [3, 2]);
+  assert.deepEqual(s.reminders.waits(), [{ channel: "dm", until: NINE + DAY, reason: "OurDailyLimit" }]);
+  assert.equal(s.reminders.nextDue(), NINE + DAY);
+  assert.deepEqual(s.tries(), [0]);
+  s.start();
+  await s.at(NINE + DAY - 1);
+  assert.equal(by("dm"), 3);
+  await s.at(NINE + DAY);
+  assert.deepEqual([by("dm"), s.reminders.nextDue()], [6, null]);
+});
+
+test("without a sensible limit for DMs, it's 300", () => {
+  for (const [dmsPerDay, most] of [[1, 1], [500, 500], ...[undefined, null, 0, -1, 1.5, NaN, Infinity, "500", ""].map((v) => [v, 300])]) {
+    const db = openDatabase();
+    createReminders({ db, now: () => NINE, ledger: {}, appUrl: "http://localhost:1" });
+    const limits = createSendLimits({ db, now: () => NINE, hash, dmsPerDay });
+    for (let n = 0; n < most; n++) {
+      assert.equal(limits.channelFree("dm"), 0, `${dmsPerDay}`);
+      limits.count({ did: `did:example:p${n}`, channel: "dm", attempt: `${n}` });
+      limits.count({ did: `did:example:p${n}`, channel: "email", attempt: `email ${n}` });
+    }
+    assert.equal(limits.channelFree("dm"), NINE + DAY, `${dmsPerDay}`);
+    assert.equal(limits.channelFree("email"), 0);
+  }
+});
+
+test("deleting the account doesn't reset the limit, and nothing says whose it was", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 20);
+  await s.at(NINE);
+  await s.reminders.forget(robin);
+  assert.equal(JSON.stringify(s.db.all("SELECT * FROM sent_reminders")).includes("robin"), false);
+  s.now += MINUTE;
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 20, 21, { ...when, opensOn: "2027-07-01" });
+  await s.at(NINE + DAY - 1);
+  assert.equal(s.sent(), 20);
+  await s.at(NINE + DAY);
+  assert.equal(s.sent(), 21);
+  s.now += DAY;
+  await s.reminders.tick();
+  assert.deepEqual(s.db.all("SELECT * FROM sent_reminders"), [], "deleted after a day");
+  await s.add(robin, 21, 22, { ...when, opensOn: "2027-07-08" });
+  await s.at(NINE + 8 * DAY);
+  assert.equal(s.db.all("SELECT * FROM sent_reminders").length, 1);
+  s.reminders.clear();
+  assert.deepEqual(s.db.all("SELECT * FROM sent_reminders"), []);
+});
+
+test("500 letters can wait for a reminder, and the next is refused", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.reminders.setDm(sam, true);
+  assert.equal(s.reminders.room(robin), 500);
+  await s.add(robin, 0, 499);
+  const full = { status: 409, code: "TooManyReminders", message: /500 letters waiting/ };
+  // Both at once, and there's only room for one.
+  const both = await Promise.allSettled([499, 500].map((n) => s.reminders.set(robin, key(n), when)));
+  assert.deepEqual(both.map((r) => r.status), ["fulfilled", "rejected"]);
+  assert.equal(s.reminders.room(robin), 0);
+  await assert.rejects(s.reminders.set(robin, key(500), when), full);
+  await assert.rejects(s.reminders.turn(robin, key(500), { on: true, ...when }), full);
+
+  // Everything that doesn't need more room still works.
+  const later = { ...when, opensOn: "2027-08-01" };
+  await s.reminders.set(robin, key(0), later);
+  assert.equal(s.reminders.list(robin).find((r) => r.letter === key(0)).opensOn, "2027-08-01");
+  await s.reminders.turn(robin, key(0), { on: true, ...later });
+  await s.reminders.set(robin, key(600), { ...when, opensOn: "2026-01-01" });
+  await s.reminders.turn(robin, key(500), { on: false, ...when });
+  await s.reminders.set(sam, key(700), when);
+  assert.equal(s.reminders.room(robin), 0);
+
+  await s.reminders.turn(robin, key(1), { on: false, ...when });
+  await s.reminders.turn(robin, key(500), { on: true, ...when });
+  await assert.rejects(s.reminders.turn(robin, key(1), { on: true, ...when }), full);
+  await s.reminders.remove(robin, key(2));
+  await s.reminders.set(robin, key(501), when);
+  assert.equal(s.reminders.room(robin), 0);
+});
+
+test("the last place can't be taken twice while the ledger is saving a date", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 1);
+  // Turned back on, then forgotten here, so only the ledger's part is left.
+  await s.reminders.turn(robin, key(0), { on: false, ...when });
+  await s.reminders.turn(robin, key(0), { on: true, ...when });
+  await s.reminders.setDm(robin, false);
+  await s.reminders.setDm(robin, true);
+  assert.deepEqual(s.reminders.list(robin), []);
+  await s.add(robin, 1, 500);
+  const { record } = s.ledger;
+  s.ledger.record = async (input) => {
+    s.ledger.record = record;
+    await s.add(robin, 500, 501);
+    return record(input);
+  };
+  await assert.rejects(s.reminders.set(robin, key(0), when), { code: "TooManyReminders" });
+  assert.equal(s.reminders.list(robin).filter((r) => !r.done).length, 500);
+  await s.reminders.remove(robin, key(1));
+  await s.reminders.set(robin, key(0), when);
+  assert.equal(s.reminders.list(robin).some((r) => r.letter === key(0) && !r.done), true);
+});
+
+test("a letter from an agent is still saved when there's no room for its reminder", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 500);
+  const host = createFakeHost({ people: PEOPLE });
+  const call = async (_, name, more) => host.call(robin, name, more);
+  // An agent can only add to letters that are already there.
+  await createLetters({ did: robin, call }).seal({ text: "Made-up first", ...when, now: s.now });
+  const input = { id: "00000000-0000-4000-8000-000000000000", text: "Made-up hello", opens_on: when.opensOn, time_zone: when.timeZone };
+  const { value } = await runTool({
+    name: "create_letter", did: robin, reminders: s.reminders, now: s.now, appUrl: "http://localhost:1", input, call,
+  });
+  assert.equal(value.saved, "new");
+  assert.equal(value.reminder, "No reminder is set for this letter.");
+});

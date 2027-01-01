@@ -241,10 +241,13 @@ const envelope = (letter, tag = "a") => {
 // reminder: it may have been left behind by a host move. One whose date we can't
 // read doesn't, because the date we'd use may be wrong.
 async function matchReminders({ api }, list) {
-  const { reminders, reachable } = await api("GET", "/api/reminders");
+  const { reminders, reachable, room } = await api("GET", "/api/reminders");
+  let left = room;
   const byKey = new Map(reminders.map((r) => [r.letter, r]));
   // With no way to nudge someone, our server doesn't need their dates.
-  for (const letter of reachable ? list : []) {
+  // There's a most we can keep, so the soonest letters get a reminder first. The
+  // rest get theirs on a later visit, once there's room.
+  for (const letter of reachable ? [...list].sort(byOpeningDay) : []) {
     const r = byKey.get(letter.key);
     if (isReady(letter) || r?.done) continue;
     if (!letter.opensOn) {
@@ -253,11 +256,17 @@ async function matchReminders({ api }, list) {
       continue;
     }
     if (r?.opensOn === letter.opensOn && r.timeZone === letter.timeZone) continue;
-    await api("PUT", "/api/reminder", {
-      letter: letter.key,
-      opensOn: letter.opensOn,
-      timeZone: letter.timeZone,
-    });
+    if (!r && left-- <= 0) continue;
+    try {
+      await api("PUT", "/api/reminder", {
+        letter: letter.key,
+        opensOn: letter.opensOn,
+        timeZone: letter.timeZone,
+      });
+    } catch (error) {
+      if (error.code !== "TooManyReminders") throw error;
+      left = 0; // Another tab took the last one.
+    }
   }
   const here = new Set(list.map((l) => l.key));
   return {
@@ -680,8 +689,9 @@ async function writePage(person, choice) {
           opensOn: letter.opensOn,
           timeZone: letter.timeZone,
         });
-      } catch {
-        if (canRemind) note += " We couldn't set the reminder yet. We'll try again next time you visit.";
+      } catch (error) {
+        if (error.code === "TooManyReminders") note += ` ${error.message} We'll add one for this letter on a later visit, once there's room.`;
+        else if (canRemind) note += " We couldn't set the reminder yet. We'll try again next time you visit.";
       }
       if (can.email && saved.email && !saved.emailConfirmed) note += " Check your email to confirm your address.";
       await session.refresh();

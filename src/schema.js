@@ -64,6 +64,9 @@ export const STEPS = [
    -- How an attempt went, until the ledger has it too.
    ALTER TABLE deliveries ADD COLUMN outcome TEXT;
    ALTER TABLE deliveries ADD COLUMN retry_at INTEGER;`,
+  `-- A way of sending whose service can't send anything for now, and why.
+   CREATE TABLE waits (
+     channel TEXT PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL) STRICT;`,
   `-- What's in the unsubscribe link of every email to this address. It goes when
    -- the address does.
    ALTER TABLE people ADD COLUMN unsubscribe TEXT;
@@ -77,6 +80,13 @@ export const STEPS = [
    CREATE INDEX confirmation_emails_sent ON confirmation_emails (sent);`,
   `-- When this address was given. Not when it was confirmed, or last in the ledger.
    ALTER TABLE people ADD COLUMN email_since INTEGER;`,
+  `-- Every reminder that went out or may have, for the daily limits. Only a keyed
+   -- hash of the account, and only for a day.
+   CREATE TABLE sent_reminders (
+     attempt TEXT PRIMARY KEY, person TEXT NOT NULL, channel TEXT NOT NULL,
+     sent INTEGER NOT NULL) STRICT;
+   CREATE INDEX sent_reminders_person ON sent_reminders (person, sent);
+   CREATE INDEX sent_reminders_channel ON sent_reminders (channel, sent);`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

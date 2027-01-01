@@ -715,9 +715,13 @@ test("waking only when something is due does everything on time", async () => {
 
 test("a lot at once is spread over several runs", async () => {
   const s = setup();
-  await s.reminders.setDm(robin, true);
+  // Few enough each that nobody reaches the daily limit.
   const keys = [..."abcdefghijklmnopqrstuvwxyz234567"].flatMap((c) => [`3kabcdefghi2${c}`, `3kabcdefghi3${c}`, `3kabcdefghi4${c}`]);
-  for (const key of keys) await s.reminders.set(robin, key, when);
+  for (const [i, key] of keys.entries()) {
+    const did = `did:example:p${i % 8}`;
+    if (i < 8) await confirmEmail(s, did, `p${i}@example.com`);
+    await s.reminders.set(did, key, when);
+  }
   s.time.now = NINE;
   let runs = 0;
   let before = 0;

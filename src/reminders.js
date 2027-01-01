@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { goneForGood } from "./bounces.js";
 import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
-import { countConfirmation, tidyConfirmations } from "./limits.js";
+import { MOST_WAITING, countConfirmation, createSendLimits, tidyConfirmations } from "./limits.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 import { UNSUBSCRIBE } from "./unsubscribe.js";
@@ -20,6 +20,9 @@ const CHECKS = 10;
 // doesn't answer.
 const PAUSED = 10 * MINUTE;
 const DISAGREED = 60 * MINUTE;
+// A sender can say that its service can't send anything for a while, and how long
+// to wait. Whatever it says, we try again within a day.
+const LONGEST_WAIT = 24 * 60 * MINUTE;
 const RECHECK = 48 * 60 * MINUTE;
 const CONFIRM_FOR = 24 * 60 * MINUTE;
 export const TEST_DELAY = 5 * MINUTE;
@@ -31,9 +34,10 @@ const DONE = `done = 1, opens_on = '', time_zone = '',
 const hash = (token) => createHash("sha256").update(token).digest("hex");
 
 export class ReminderError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    if (code) this.code = code;
   }
 }
 
@@ -46,7 +50,8 @@ export class ReminderError extends Error {
 // `ledger` has to agree before anything is sent. See choices.js.
 //
 // `keyed(label, value)` gives a keyed hash, and always the same one. The limits
-// on confirmation emails use it. `emailsPerDay` is the email service's limit.
+// on sending use it. `emailsPerDay` is the email service's limit, and `dmsPerDay`
+// is the most DMs this site sends in a day.
 export function createReminders({
   db,
   now,
@@ -55,6 +60,7 @@ export function createReminders({
   appUrl,
   keyed,
   emailsPerDay,
+  dmsPerDay,
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -64,7 +70,7 @@ export function createReminders({
     } catch {}
   };
   // Better not to start than to find out when a letter is due.
-  if (email && new URL(emails.link(`${appUrl}/`)).protocol === "https:" && !keyed) throw new Error("Emails need a key for their limits");
+  if ((dm || email) && new URL(emails.link(`${appUrl}/`)).protocol === "https:" && !keyed) throw new Error("Sending needs a key for its limits");
   if (!keyed) {
     const key = randomBytes(32); // On one computer, it's fine to start again.
     keyed = (label, value) => createHmac("sha256", key).update(`${label}\n${value}`).digest("hex");
@@ -77,6 +83,7 @@ export function createReminders({
   prepareSchema(db);
   const { together } = db;
   const choices = createChoices({ db, now, ledger });
+  const limits = createSendLimits({ db, now, hash: keyed, dmsPerDay });
   const q = (sql) => ({
     get: (...values) => db.get(sql, ...values),
     all: (...values) => db.all(sql, ...values),
@@ -253,6 +260,12 @@ export function createReminders({
          done = excluded.done WHERE test = 0`).run(
       did, letter, late ? "" : opensOn, late ? "" : timeZone, late ? 0 : at, late ? 1 : 0, ...version);
   };
+  const room = (did) =>
+    Math.max(0, MOST_WAITING - q("SELECT count(*) AS n FROM reminders WHERE did = ? AND done = 0 AND test = 0").get(did).n);
+  // One that's already waiting, or whose moment has passed, doesn't need room.
+  const fits = (did, letter, when) => room(did) > 0 || nudgeAt(when) <= now() ||
+    !!q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND done = 0").get(did, letter);
+  const full = () => new ReminderError(409, `You already have ${MOST_WAITING} letters waiting with reminders, and that's the most we can keep.`, "TooManyReminders");
   // For a letter that's getting a new day after its old one came. Ends whatever
   // is left from the old day. False if the reminder already went out, or may have.
   const endOldDay = (did, letter) => {
@@ -279,7 +292,7 @@ export function createReminders({
     // What the ledger said: nothing yet, "no answer", "yes", or why not.
     const asked = { answer: null, before: null };
     const stillAllowed = () =>
-      asked.answer === "yes" && all() === asked.before && addressOf(row) === to &&
+      asked.answer === "yes" && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to &&
       !!q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel = ?
            AND attempt = ? AND status = 'sending'`).get(row.did, row.letter, row.channel, row.attempt);
     const stop = () => Object.assign(new Error("Stopped"), { stopped: true });
@@ -301,10 +314,12 @@ export function createReminders({
       },
     };
   };
-  // Back in the queue, as if it hadn't been tried.
-  const waitFor = (row, time) => {
+  const uncount = (row) =>
     q("UPDATE deliveries SET tries = tries - 1 WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?")
       .run(row.did, row.letter, row.channel, row.attempt);
+  // Back in the queue, as if it hadn't been tried.
+  const waitFor = (row, time) => {
+    uncount(row);
     finish(row, "pending", null, now() + time);
   };
   // What to do about an attempt the ledger didn't allow, or that stopped itself.
@@ -313,8 +328,7 @@ export function createReminders({
     // With a yes, something changed meanwhile. If it was turned off, that's the
     // end of it. If a choice was only saved again, it can have another try.
     if (answer === "yes" || answer === "no answer") {
-      q("UPDATE deliveries SET tries = tries - 1 WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?")
-        .run(row.did, row.letter, row.channel, row.attempt);
+      uncount(row);
       return report(row, "pending", null, now() + PAUSED);
     }
     if (answer === "paused" || answer === "closed") return waitFor(row, PAUSED);
@@ -332,6 +346,19 @@ export function createReminders({
       waitFor(row, PAUSED);
     }
   }
+  // A service can be unable to send anything for a while: it has a daily limit,
+  // say, or our account is suspended. That isn't about one reminder, so the whole
+  // channel waits and no try is used up. True if the problem was one of those.
+  const hold = (channel, { refused, wait, code }) => {
+    if (!refused || !Number.isFinite(wait) || wait <= 0) return false;
+    const until = now() + Math.min(Math.max(wait, MINUTE), LONGEST_WAIT);
+    q(`INSERT INTO waits (channel, until, reason) VALUES (?, ?, ?)
+       ON CONFLICT (channel) DO UPDATE SET until = excluded.until, reason = excluded.reason
+       WHERE excluded.until > waits.until`).run(channel, until, code ?? "Failed");
+    note(`${channel}: waiting until ${new Date(until).toISOString()} (${code ?? "Failed"})`);
+    return true;
+  };
+  const isWaiting = (channel) => !!q("SELECT 1 FROM waits WHERE channel = ? AND until > ?").get(channel, now());
   const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
 
   // Attempts the ledger hasn't heard the result of, then ones with no clear
@@ -373,6 +400,7 @@ export function createReminders({
     together(() => {
       dropUnconfirmed();
       tidyConfirmations(db, now());
+      limits.tidy();
       for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -389,8 +417,27 @@ export function createReminders({
         q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ?`).run(r.did, r.letter);
       }
     });
-    for (const waiting of q(`SELECT * FROM deliveries WHERE status = 'pending'
-      AND next_try <= ? ORDER BY next_try LIMIT ?`).all(now(), SENDS)) {
+    for (let tried = 0; tried < SENDS;) {
+      // One at a time, because each can change what's next: the service can't
+      // send, say, or a person has had their most for a day.
+      const waiting = q(`SELECT * FROM deliveries WHERE status = 'pending'
+        AND next_try <= ? AND channel NOT IN (SELECT channel FROM waits WHERE until > ?)
+        ORDER BY next_try LIMIT 1`).get(now(), now());
+      if (!waiting) break;
+      // None of these use up a try, or a place in this run.
+      const personFree = limits.personFree(waiting.did);
+      if (personFree > now()) {
+        // All of theirs at once, rather than finding out again for each.
+        q("UPDATE deliveries SET next_try = ? WHERE did = ? AND status = 'pending' AND next_try < ?")
+          .run(personFree, waiting.did, personFree);
+        continue;
+      }
+      const channelFree = limits.channelFree(waiting.channel);
+      if (channelFree > now()) {
+        hold(waiting.channel, { refused: true, wait: channelFree - now(), code: "OurDailyLimit" });
+        continue;
+      }
+      tried++;
       const row = q(`UPDATE deliveries SET status = 'sending', tries = tries + 1,
           attempt = ?, checks = 0, next_try = ?
         WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending' RETURNING *`)
@@ -401,6 +448,7 @@ export function createReminders({
         finish(row, "off");
         continue;
       }
+      if (row.channel !== "pretend") limits.count(row);
       const { asked, askLedger, stillAllowed } = permission(row, to);
       let sent = false;
       let problem;
@@ -438,6 +486,7 @@ export function createReminders({
       // it stopped before handing anything over. After any other error it may
       // have gone out, so leave it for settle() to check.
       if (!problem.refused && !problem.final && !problem.stopped) continue;
+      limits.undo(row);
       if (problem.stopped) {
         await notAllowed(row, asked.answer);
         continue;
@@ -446,6 +495,12 @@ export function createReminders({
       const reason = problem.code ?? "Failed";
       // Refused before the ledger was asked, so there's nothing to tell it.
       const end = asked.answer === null ? finish : report;
+      if (!problem.final && hold(row.channel, problem)) {
+        // Still due, so it goes as soon as the channel's wait is over.
+        uncount(row);
+        await end(row, "pending", reason, now());
+        continue;
+      }
       if (problem.final || wait === undefined) await end(row, "failed", reason);
       else await end(row, "pending", reason, now() + wait);
       note(`${row.channel}: couldn't send one (${reason})`);
@@ -524,12 +579,18 @@ export function createReminders({
   ].filter(({ did, kind }) => !choices.get(did, undefined, kind));
   // `add` is for a letter with no reminder here. Without it, a reminder that was
   // taken away meanwhile stays away.
-  const changeDate = (did, letter, when, version, add = false) => {
+  const changeDate = async (did, letter, when, version, add = false) => {
+    let refused = false;
     const thing = { did, item: letter, kind: "date", value: when, version };
-    return change(thing, (at) => {
+    await change(thing, (at) => {
       if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, letter)) makes.date(thing)(at);
-      else if (add && wanted(did)) save(did, letter, when, version);
+      else if (add && wanted(did)) {
+        // Others may have been added while the ledger was saving this.
+        refused = !fits(did, letter, when);
+        if (!refused) save(did, letter, when, version);
+      }
     });
+    if (refused) throw full();
   };
   // Straight away, before the ledger knows: whatever is on its way out isn't
   // tried again, even if the same thing is turned back on a moment later.
@@ -540,16 +601,22 @@ export function createReminders({
   const cantEmail = () => new ReminderError(503, "We can't send emails right now. Try again later.");
   // For an email that isn't a reminder, so the ledger has nothing to claim. But
   // sending has to be on. `allowed` is checked right before it goes.
-  const sendNow = ({ allowed, ...message }) => {
+  const sendNow = async ({ allowed, ...message }) => {
+    if (isWaiting("email")) throw cantEmail();
     let sending = false;
-    return email.send({
-      ...message,
-      async askLedger() {
-        sending = (await choices.ask("switches")).sending.on === true;
-        if (!sending) throw cantEmail();
-      },
-      stillAllowed: () => sending && allowed(),
-    });
+    try {
+      await email.send({
+        ...message,
+        async askLedger() {
+          sending = (await choices.ask("switches")).sending.on === true;
+          if (!sending) throw cantEmail();
+        },
+        stillAllowed: () => sending && !isWaiting("email") && allowed(),
+      });
+    } catch (problem) {
+      // Something else may have found out first, while this one was waiting.
+      throw hold("email", problem) || (problem?.stopped && isWaiting("email")) ? cantEmail() : problem;
+    }
   };
   const changedMeanwhile = () => new ReminderError(409, "Your settings changed while we were checking. Try again.");
 
@@ -684,6 +751,8 @@ export function createReminders({
       const p = person(did);
       if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);
+      // Before anything changes, so they keep the address they have.
+      if (isWaiting("email")) throw cantEmail();
       return during(did, async (request) => {
         const token = randomBytes(32).toString("base64url");
         const confirmUrl = `${appUrl}/#/confirm/${token}`;
@@ -824,6 +893,9 @@ export function createReminders({
       if (problem) throw problem;
     },
 
+    // How many more letters this person can have a reminder waiting for.
+    room,
+
     list: (did) =>
       q("SELECT letter, opens_on, time_zone, done, test FROM reminders WHERE did = ?")
         .all(did)
@@ -846,6 +918,7 @@ export function createReminders({
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.done || old?.test || !wanted(did)) return;
       if (old && old.opens_on === opensOn && old.time_zone === timeZone) return;
+      if (!old && !fits(did, letter, when)) throw full();
       const before = choices.get(did, letter, "reminder");
       // Brand new, so nobody has changed anything about it.
       if (!old && !before && !choices.get(did, letter, "date")) return save(did, letter, when, version);
@@ -869,6 +942,7 @@ export function createReminders({
       const [version, dateVersion] = await choices.versions();
       const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
+      if (on && !fits(did, letter, when)) throw full();
       if (!on) q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
       const done = await change({ did, item: letter, kind: "reminder", value: on ? "on" : "off", version }, () => {
         // A letter with no reminder yet gets a finished one, so it isn't added later.
@@ -913,13 +987,17 @@ export function createReminders({
       running = mine;
       await mine;
     },
+    // Which channels are waiting for their service, until when, and why.
+    waits: () => q("SELECT channel, until, reason FROM waits WHERE until > ? ORDER BY channel").all(now()).map((w) => ({ ...w })),
     // When something next needs doing, or null. May be in the past. This uses
     // the saved times, so it's only right if tick() also runs once a day: that
     // works out the next 48 hours again, in case time zone rules changed.
     nextDue: () =>
       q(`SELECT min(at) AS at FROM (
            SELECT min(send_at) AS at FROM reminders WHERE done = 0 AND NOT ${UNRESOLVED}
-           UNION ALL SELECT min(next_try) FROM deliveries WHERE status IN ('pending', 'sending', 'stopping', 'reporting')
+           UNION ALL SELECT min(next_try) FROM deliveries WHERE status IN ('sending', 'stopping', 'reporting')
+           UNION ALL SELECT min(max(next_try, coalesce((SELECT until FROM waits WHERE waits.channel = deliveries.channel), 0)))
+             FROM deliveries WHERE status = 'pending'
            UNION ALL SELECT min(token_ends) FROM people WHERE confirmed = 0)`).get().at,
     start: async () => {
       await choices.ready();
@@ -927,7 +1005,7 @@ export function createReminders({
     },
     // Once a day, before tick(): settles changes that were interrupted.
     settleChanges: () => choices.repair({ things, missing, settle: settleChange }),
-    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails;"),
+    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),
     close: () => db.close(),
   };
 }

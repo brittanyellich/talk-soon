@@ -299,3 +299,17 @@ test("until the database and the ledger agree, only our own files are answered",
   for (const path of ["/api/settings", "/api/admin", "/mcp", "/api/nothing"]) assert.equal((await fetch(`${base}${path}`)).status, 503, path);
   for (const path of ["/", "/app.js"]) assert.equal((await fetch(`${base}${path}`)).status, 200, path);
 });
+
+test("the page learns how much room is left, and why there was none", async (t) => {
+  const call = await start(t);
+  const did = PEOPLE[0].did;
+  const when = { opensOn: "2099-06-30", timeZone: "UTC" };
+  const key = (n) => `3kabcdefgh${[n >> 10, (n >> 5) & 31, n & 31].map((i) => "abcdefghijklmnopqrstuvwxyz234567"[i]).join("")}`;
+  await call("PUT", "/api/dm", did, { on: true });
+  for (let n = 0; n < 499; n++) await call.reminders.set(did, key(n), when);
+  assert.equal((await call("GET", "/api/reminders", did)).body.room, 1);
+  await call.reminders.set(did, key(499), when);
+  const { status, body } = await call("PUT", "/api/reminder", did, { letter: key(500), ...when });
+  assert.deepEqual([status, body.error], [409, "TooManyReminders"]);
+  assert.equal((await call("GET", "/api/reminders", did)).body.room, 0);
+});

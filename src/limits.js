@@ -147,3 +147,32 @@ export function countConfirmation(db, { did, email, now, hash, emailsPerDay, dms
 // For the daily tidy. Deleting an account leaves these alone, or deleting and
 // signing up again would reset the limits.
 export const tidyConfirmations = (db, now) => db.run("DELETE FROM confirmation_emails WHERE sent <= ?", now - DAY);
+
+// The most reminders to one person in any 24 hours, DMs and emails together.
+const EACH_PERSON = 20;
+// The most DMs from the whole site in any 24 hours, if the setting is missing or
+// makes no sense.
+const EVERYONES_DMS = 300;
+// The most letters one person can have a reminder waiting for.
+export const MOST_WAITING = 500;
+
+// Counts reminders as they're about to go out, so one that may have gone out
+// counts too, even after a crash. `undo` is for one that clearly didn't.
+export function createSendLimits({ db, now, hash, dmsPerDay }) {
+  const dms = Number.isSafeInteger(dmsPerDay) && dmsPerDay > 0 ? dmsPerDay : EVERYONES_DMS;
+  const person = (did) => hash("reminder/person", did);
+  // When there's room again, or 0 if there is now.
+  const free = (column, value, most) => {
+    const filling = db.get(`SELECT sent FROM sent_reminders WHERE ${column} = ? AND sent > ?
+      ORDER BY sent DESC LIMIT 1 OFFSET ${most - 1}`, value, now() - DAY);
+    return filling ? filling.sent + DAY : 0;
+  };
+  return {
+    personFree: (did) => free("person", person(did), EACH_PERSON),
+    channelFree: (channel) => channel === "dm" ? free("channel", channel, dms) : 0,
+    count: ({ did, channel, attempt }) =>
+      db.run("INSERT INTO sent_reminders (attempt, person, channel, sent) VALUES (?, ?, ?, ?)", attempt, person(did), channel, now()),
+    undo: ({ attempt }) => db.run("DELETE FROM sent_reminders WHERE attempt = ?", attempt),
+    tidy: () => db.run("DELETE FROM sent_reminders WHERE sent <= ?", now() - DAY),
+  };
+}

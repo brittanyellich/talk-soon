@@ -393,9 +393,12 @@ test("a change that's allowed stops a reminder that's on its way, before the led
 });
 
 test("a real site needs a key for the limits", () => {
-  const make = (appUrl) => createReminders({
+  const email = createEmailSender({ binding: { send() {} }, allowed: () => true });
+  const make = (appUrl, senders = { email }) => createReminders({
     db: openDatabase(), now: Date.now, ledger: openLocalLedger({ now: Date.now }).ledger, appUrl,
-    senders: { email: createEmailSender({ binding: { send() {} }, allowed: () => true }) } });
-  assert.throws(() => make(SITE), /need a key/);
+    senders });
+  assert.throws(() => make(SITE), /needs a key/);
+  assert.throws(() => make(SITE, { dm: {} }), /needs a key/);
+  make(SITE, {});
   make("http://localhost:1");
 });
