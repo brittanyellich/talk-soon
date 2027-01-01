@@ -355,6 +355,7 @@ test("a key that's used again starts over", () => {
   swap(NEW_KEY, KEY);
   swap(KEY, NEW_KEY);
   s.open(NEW_KEY, KEY);
+  assert.equal(s.ledger.report().oldKeys[0].lastWent, null);
   const canGo = () => (s.ledger.tidy(), s.ledger.report().oldKeys.map((k) => k.canGo));
   assert.deepEqual(canGo(), [false]);
   s.now += 61 * DAY - 1;

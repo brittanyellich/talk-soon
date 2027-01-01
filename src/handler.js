@@ -1,6 +1,7 @@
 import { createAgentGuide } from "./agent-guide.js";
 import { onlyThisComputer } from "./cloudflare-login.js";
 import { answer } from "./mcp.js";
+import { pageFor } from "./page.js";
 
 // Everything our server answers, as functions that take a web Request and give
 // a Response. Nothing here knows what it runs on: server.js connects it to Node.
@@ -119,6 +120,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
   // The logo from the app's page, linking home from another page.
   const brand = async () =>
     /<a class="brand"[^]*?<\/a>/.exec(new TextDecoder().decode(await read("public/index.html")))[0].replace('href="#/"', 'href="/"');
+  const page = async () => pageFor(new TextDecoder().decode(await read("public/index.html")), reminders.canSend);
   // Checked on every request. Gives the admin's DID, or nothing.
   const adminOf = (request) => {
     try {
@@ -199,7 +201,9 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     return ["account", ...(turnsOn[route] || [])];
   };
   const adminRoutes = {
-    "GET /api/admin": (did) => ({ totals: reminders.totals(), tests: reminders.tests(did) }),
+    "GET /api/admin": (did) => ({
+      totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
+    }),
     "POST /api/admin/test": (did, { letter, timeZone }) => {
       reminders.addTest(did, letter, timeZone);
       return {};
@@ -279,7 +283,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const file = files.get(path);
     const [type, content] = written
       ? await written()
-      : [TYPES[/\.\w+$/.exec(file)[0]], await read(file)];
+      : [TYPES[/\.\w+$/.exec(file)[0]], await (file === "public/index.html" ? page() : read(file))];
     return new Response(content, { headers: {
       "content-type": type,
       "cache-control": "no-store",

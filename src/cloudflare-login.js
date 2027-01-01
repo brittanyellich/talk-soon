@@ -8,6 +8,7 @@ import { refuseRedirects } from "./shared/requests.js";
 const HEADER = "cf-access-jwt-assertion";
 const HOUR = 60 * 60_000;
 const MINUTE = 60_000;
+const PAUSE = 5000; // After failing to get the keys, before asking again.
 const SLACK = 5; // Seconds. The two clocks can differ.
 
 // `locked` sites have a login for everything except these paths.
@@ -33,18 +34,33 @@ export function createCloudflareLogin({ site, team, adminLogin, siteLogin, fetch
   // Cloudflare replaces its keys every few weeks, or sooner if asked.
   let keys = new Map();
   let fetchedAt = -Infinity;
+  let failed = false;
+  let triedAt = -Infinity;
+  async function fetchKeys() {
+    const res = await send(`${issuer}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(5000) });
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      throw new Error("No keys");
+    }
+    const found = (await res.json()).keys.filter((k) => k.kty === "RSA" && typeof k.kid === "string");
+    return new Map(found.map(({ kid, kty, n, e }) => [kid, { kty, n, e }]));
+  }
   // Requests never wait for each other's answer here: on Cloudflare, one can't
   // use another's connection.
   async function keyFor(id) {
     const age = now() - fetchedAt;
     if (age >= HOUR || (!keys.has(id) && age >= MINUTE)) {
-      const res = await send(`${issuer}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(5000) });
-      if (res.status !== 200) {
-        await res.body?.cancel();
-        throw new Error("No keys");
+      // After a failure, one request at a time tries again. The rest are refused.
+      if (failed && now() - triedAt < PAUSE) throw new Error("No keys");
+      triedAt = now();
+      try {
+        keys = await fetchKeys();
+      } catch (error) {
+        failed = true;
+        triedAt = now();
+        throw error;
       }
-      const found = (await res.json()).keys.filter((k) => k.kty === "RSA" && typeof k.kid === "string");
-      keys = new Map(found.map(({ kid, kty, n, e }) => [kid, { kty, n, e }]));
+      failed = false;
       fetchedAt = now();
     }
     return keys.get(id);

@@ -29,10 +29,14 @@ export class ReminderError extends Error {
 }
 
 // Knows who to nudge, how, when, and which letter. Never given letter text.
+//
+// `senders` holds the ways this site can send: `dm`, `email`, both or neither.
+// One that isn't there is off. Nobody can turn it on, and what's due ends
+// without being sent. What people chose before stays, in case it comes back.
 export function createReminders({
   db,
   now,
-  senders,
+  senders: { dm, email } = {},
   appUrl,
   log = () => {},
 }) {
@@ -42,6 +46,11 @@ export function createReminders({
       log(text);
     } catch {}
   };
+  const canSend = { dm: !!dm, email: !!email };
+  // A site that can't send still has Admin's test letters. They go to this,
+  // which does nothing, so they can't reach anyone.
+  const pretend = !dm && !email && { send: async () => {}, find: async () => true };
+  const senders = { ...(dm && { dm }), ...(email && { email }), ...(pretend && { pretend }) };
   prepareSchema(db);
   const { together } = db;
   const q = (sql) => ({
@@ -63,14 +72,17 @@ export function createReminders({
   };
   // Where to send, or null if the person has turned this off.
   const addressOf = ({ did, channel }) => {
+    if (channel === "pretend") return did;
     const p = person(did);
     if (!p?.delivery) return null;
     if (channel === "dm") return p.dm ? did : null;
     return p.confirmed ? p.email : null;
   };
-  // Whether there's any way to nudge this person. If not, the server has no
+  // Whether this person chose any way to be nudged. If not, the server has no
   // reason to know about their letters.
-  const reachable = (did) => CHANNELS.some((channel) => addressOf({ did, channel }));
+  const wanted = (did) => CHANNELS.some((channel) => addressOf({ did, channel }));
+  // Whether one of those works here.
+  const reachable = (did) => CHANNELS.some((channel) => senders[channel] && addressOf({ did, channel }));
   // Run after any change to someone's choices. Stops what they turned off, for
   // good: turning it back on later doesn't revive a nudge from before. If
   // nothing is left on, it also forgets the letters still waiting. The app adds
@@ -84,9 +96,10 @@ export function createReminders({
       q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND channel = ? AND status = 'sending'")
         .run(did, channel);
     }
-    if (reachable(did)) return;
+    if (wanted(did)) return;
     q("DELETE FROM reminders WHERE did = ? AND done = 0 AND test = 0").run(did);
-    q(`UPDATE reminders SET ${DONE} WHERE did = ? AND done = 0`).run(did);
+    // Pretend ones don't depend on what they chose.
+    if (!pretend) q(`UPDATE reminders SET ${DONE} WHERE did = ? AND done = 0`).run(did);
   };
   // An address nobody confirmed may be a stranger's. Don't keep it.
   const dropUnconfirmed = () =>
@@ -170,7 +183,7 @@ export function createReminders({
       AND next_try <= ? ORDER BY next_try LIMIT ?`).all(now(), CHECKS)) {
       let found = false;
       try {
-        found = await senders[row.channel].find(keyOf(row));
+        found = await senders[row.channel]?.find(keyOf(row));
       } catch {}
       const wait = CHECK_AGAIN[row.checks];
       if (found === true) finish(row, "sent");
@@ -197,7 +210,9 @@ export function createReminders({
         if (at !== r.send_at)
           q("UPDATE reminders SET send_at = ? WHERE did = ? AND letter = ?").run(at, r.did, r.letter);
         if (at > now()) continue;
-        for (const channel of CHANNELS.filter((channel) => addressOf({ did: r.did, channel })))
+        const channels = pretend && r.test ? ["pretend"]
+          : CHANNELS.filter((channel) => senders[channel] && addressOf({ did: r.did, channel }));
+        for (const channel of channels)
           q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try, test)
              VALUES (?, ?, ?, 'pending', 0, ?)`).run(r.did, r.letter, channel, r.test);
         q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ?`).run(r.did, r.letter);
@@ -210,7 +225,7 @@ export function createReminders({
         WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending' RETURNING *`)
         .get(randomBytes(16).toString("hex"), now(), waiting.did, waiting.letter, waiting.channel);
       if (!row) continue;
-      const to = addressOf(row);
+      const to = senders[row.channel] && addressOf(row);
       if (!to) {
         finish(row, "off");
         continue;
@@ -254,6 +269,8 @@ export function createReminders({
 
   let running;
   return {
+    canSend,
+    pretends: !!pretend, // Test letters are only pretend here.
     settings,
     reachable,
     during,
@@ -324,7 +341,7 @@ export function createReminders({
     addTest(did, letter, timeZone) {
       checkLetter(letter);
       if (!isTimeZone(timeZone)) throw new ReminderError(400, "That time zone isn't valid.");
-      if (!reachable(did))
+      if (!pretend && !reachable(did))
         throw new ReminderError(409, "Turn on delivery and a DM or confirmed email first, or there's nothing to test.");
       const at = now() + TEST_DELAY;
       q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, test)
@@ -353,9 +370,10 @@ export function createReminders({
 
     async setDm(did, on) {
       if (typeof on !== "boolean") throw new ReminderError(400, "Choose on or off.");
+      if (on && !dm) throw new ReminderError(409, "Talk Soon can't send Bluesky DMs yet.");
       if (!on) stopped(did, "dm");
       return during(did, async (request) => {
-        if (on && !(await senders.dm.canSend(did)))
+        if (on && !(await dm.canSend(did)))
           throw new ReminderError(
             409,
             "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",
@@ -372,8 +390,9 @@ export function createReminders({
       });
     },
 
-    async setEmail(did, email) {
-      const value = typeof email === "string" ? email.trim() : "";
+    async setEmail(did, address) {
+      if (!email) throw new ReminderError(409, "Talk Soon can't send emails yet.");
+      const value = typeof address === "string" ? address.trim() : "";
       if (value.length > 254 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(value))
         throw new ReminderError(400, "That doesn't look like an email address.");
       const p = person(did);
@@ -387,7 +406,7 @@ export function createReminders({
           did, value, hash(token), now() + CONFIRM_FOR);
         tidy(did);
       });
-      await senders.email.send({
+      await email.send({
         key: `confirm/${hash(token)}`,
         to: value,
         text: `Confirm this address for Talk Soon reminders: ${appUrl}/#/confirm/${token}`,
@@ -396,6 +415,7 @@ export function createReminders({
     },
 
     confirmEmail(token) {
+      if (!email) throw new ReminderError(409, "Talk Soon can't send emails yet.");
       const done =
         typeof token === "string" &&
         q(`UPDATE people SET confirmed = 1, token = NULL, token_ends = NULL
@@ -432,7 +452,7 @@ export function createReminders({
       if (!isDate(opensOn) || !isTimeZone(timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
-      if (old?.done || old?.test || !reachable(did)) return;
+      if (old?.done || old?.test || !wanted(did)) return;
       if (old && old.opens_on === opensOn && old.time_zone === timeZone) return;
       save(did, letter, { opensOn, timeZone });
     },
@@ -444,7 +464,7 @@ export function createReminders({
       if (!isDate(when.opensOn) || !isTimeZone(when.timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
       if (!on) stopped(did, letter);
-      if (!reachable(did) || nudgeAt(when) <= now()) return;
+      if (!wanted(did) || nudgeAt(when) <= now()) return;
       together(() => {
         save(did, letter, when);
         if (!on) q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ? AND test = 0`).run(did, letter);

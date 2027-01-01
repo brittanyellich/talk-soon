@@ -113,7 +113,8 @@ export async function runTool({ name, input, did, call, reminders, now, appUrl }
       return {
         saved: isNew ? "new" : "already_saved",
         ...outside(letter, now),
-        reminder: waiting ? "The person will get a reminder on the day."
+        reminder: !reminders.canSend.dm && !reminders.canSend.email ? "No reminder will be sent. Talk Soon can't send reminders yet."
+          : waiting && reminders.reachable(did) ? "The person will get a reminder on the day."
           : reminders.reachable(did) ? "No reminder is set for this letter."
           : "No reminder will be sent. The person can turn reminders on in Talk Soon.",
         link: `${appUrl}/#/letter/${letter.key}`,

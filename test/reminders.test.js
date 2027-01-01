@@ -817,3 +817,148 @@ test("opening an older database clears dates it no longer needs", async () => {
   s.reminders.close();
   rmSync(dir, { recursive: true });
 });
+
+// A site with some or none of the ways to send. Opens the same database twice:
+// first with everything, then as the site it is now.
+function setupMissing(t, { keep = [], before }) {
+  const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  return (async () => {
+    const file = join(dir, "r.db");
+    const first = setup({ file });
+    await before?.(first);
+    first.reminders.close();
+    const all = createFakeSenders({ people: PEOPLE, now: () => first.time.now });
+    const logged = [];
+    const open = (channels) => createReminders({
+      db: openDatabase(file), now: () => first.time.now, appUrl: "http://localhost:1", log: (line) => logged.push(line),
+      senders: Object.fromEntries(channels.map((channel) => [channel, all[channel]])),
+    });
+    const s = { file, time: first.time, all, open, logged, reminders: open(keep) };
+    t.after(() => s.reminders.close());
+    return s;
+  })();
+}
+const everythingOn = async (s) => {
+  await s.reminders.setDm(robin, true);
+  await confirmEmail(s, robin, "robin@example.com");
+  s.reminders.setDelivery(robin, true);
+  s.reminders.set(robin, KEY, when);
+};
+
+test("with no way to send, everything on and a reminder due, nothing leaves and nothing is tried again", async (t) => {
+  const s = await setupMissing(t, { before: everythingOn });
+  assert.deepEqual(s.reminders.canSend, { dm: false, email: false });
+  assert.equal(s.reminders.reachable(robin), false);
+  s.time.now = NINE;
+  for (let i = 0; i < 5; i++) {
+    await s.reminders.tick();
+    s.time.now += 1e9;
+  }
+  const [{ done, deliveries }] = s.reminders.list(robin);
+  assert.deepEqual([done, deliveries, s.reminders.nextDue()], [true, [], null]);
+  const { sent_dm, sent_email, failed, unsure } = s.reminders.totals();
+  assert.deepEqual([sent_dm, sent_email, failed, unsure], [0, 0, 0, 0]);
+  assert.deepEqual([s.all.outbox(), s.logged], [[], []]);
+
+  // It isn't sent late if sending comes back.
+  s.reminders.close();
+  s.reminders = s.open(["dm", "email"]);
+  await s.reminders.tick();
+  assert.equal(s.all.outbox().length, 0);
+});
+
+test("a retry left from before ends, and one with no clear answer stays unsure", async (t) => {
+  const s = await setupMissing(t, {
+    async before(first) {
+      await first.reminders.setDm(robin, true);
+      await confirmEmail(first, robin, "robin@example.com");
+      first.reminders.set(robin, KEY, when);
+      first.time.now = NINE;
+      first.senders.dm.send = async () => { throw Object.assign(new Error(), { refused: true }); };
+      first.senders.email.send = async () => { throw new Error("no answer"); };
+      first.senders.email.find = async () => false;
+      await first.reminders.tick();
+      assert.deepEqual(first.status(), ["pending", "sending"]);
+    },
+  });
+  for (let i = 0; i < 5; i++) {
+    s.time.now += 1e9;
+    await s.reminders.tick();
+  }
+  assert.deepEqual(s.reminders.list(robin)[0].deliveries.map((d) => d.status), ["off", "unsure"]);
+  assert.deepEqual([s.all.outbox(), s.reminders.nextDue()], [[], null]);
+});
+
+test("with no way to send, turning on is refused, and turning off and deleting work", async (t) => {
+  const s = await setupMissing(t, { before: everythingOn });
+  const { reminders } = s;
+  await assert.rejects(reminders.setDm(sam, true), { status: 409, message: /can't send Bluesky DMs yet/ });
+  await assert.rejects(reminders.setEmail(sam, "sam@example.com"), { status: 409, message: /can't send emails yet/ });
+  assert.throws(() => reminders.confirmEmail("x"), { status: 409 });
+  assert.equal(reminders.settings(sam).chosen, false);
+
+  // Choices from before are kept, and a changed date still counts.
+  assert.deepEqual([reminders.settings(robin).dm, reminders.settings(robin).email], [true, "robin@example.com"]);
+  reminders.set(robin, KEY, { ...when, opensOn: "2028-01-01" });
+  assert.equal(reminders.list(robin)[0].opensOn, "2028-01-01");
+  assert.equal((await reminders.setDm(robin, false)).dm, false);
+  assert.equal(reminders.removeEmail(robin).email, null);
+  assert.deepEqual(reminders.list(robin), []);
+  assert.equal(reminders.setDelivery(robin, false).delivery, false);
+  reminders.forget(robin);
+  assert.equal(reminders.settings(robin).chosen, false);
+});
+
+test("with one way missing, the other still sends", async (t) => {
+  const s = await setupMissing(t, { keep: ["email"], before: everythingOn });
+  assert.equal(s.reminders.reachable(robin), true);
+  await assert.rejects(s.reminders.setDm(sam, true), { status: 409 });
+  s.time.now = NINE;
+  await s.reminders.tick();
+  assert.deepEqual(s.all.outbox().map((m) => m.channel), ["email"]);
+});
+
+test("a test letter on a site that can't send is only pretend, whatever is turned on", async (t) => {
+  for (const before of [undefined, everythingOn, (s) => s.reminders.setDelivery(robin, false)]) {
+    const s = await setupMissing(t, { before });
+    s.reminders.addTest(robin, "3kabcdefghij3", "UTC");
+    // Neither a changed setting nor a restart stops it.
+    await s.reminders.setDm(robin, false);
+    s.reminders.close();
+    s.reminders = s.open([]);
+    s.time.now += TEST_DELAY;
+    await s.reminders.tick();
+    const [{ done, deliveries }] = s.reminders.tests(robin);
+    assert.deepEqual([done, deliveries.map((d) => ({ ...d }))], [true, [{ channel: "pretend", status: "sent", reason: null }]]);
+    assert.equal(s.all.outbox().length, 0);
+    assert.deepEqual([s.reminders.totals().sent_dm, s.reminders.totals().sent_email], [0, 0]);
+  }
+});
+
+test("a pretend reminder left over when sending is added goes nowhere", async (t) => {
+  const s = await setupMissing(t, { before: (first) => first.reminders.setDm(robin, true) });
+  s.reminders.close();
+  const db = openDatabase(s.file);
+  db.run(`INSERT INTO deliveries (did, letter, channel, status, next_try, test)
+    VALUES (?, '3kabcdefghij3', 'pretend', 'pending', 0, 1)`, robin);
+  db.close();
+  s.reminders = s.open(["dm", "email"]);
+  await s.reminders.tick();
+  assert.equal(s.all.outbox().length, 0);
+  assert.equal(s.reminders.nextDue(), null);
+});
+
+test("a site with any real way to send has no pretend one", async (t) => {
+  for (const keep of [["dm"], ["email"], ["dm", "email"]]) {
+    const s = await setupMissing(t, { keep });
+    assert.equal(s.reminders.pretends, false);
+    assert.throws(() => s.reminders.addTest(robin, "3kabcdefghij3", "UTC"), { status: 409 });
+  }
+  const s = await setupMissing(t, { keep: ["dm"], before: everythingOn });
+  s.reminders.addTest(robin, "3kabcdefghij3", "UTC");
+  s.time.now += TEST_DELAY;
+  await s.reminders.tick();
+  assert.deepEqual(s.reminders.tests(robin)[0].deliveries.map((d) => d.channel), ["dm"]);
+  assert.deepEqual(s.all.outbox().map((m) => m.channel), ["dm"]);
+});

@@ -27,12 +27,12 @@ const guide = createAgentGuide({ connection: {
   refresh: "made up for this test",
 } });
 
-async function start(t, { space = true } = {}) {
+async function start(t, { space = true, canSend = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
   const time = { now: Date.parse("2026-12-31T20:00:00Z") };
   const now = () => time.now;
   const host = createFakeHost({ people: PEOPLE });
-  const senders = createFakeSenders({ people: PEOPLE, now });
+  const senders = canSend ? createFakeSenders({ people: PEOPLE, now }) : {};
   const logged = [];
   const log = (...parts) => logged.push(parts.join(" "));
   const reminders = createReminders({ db: openDatabase(join(dir, "r.db")), now, senders, appUrl: "http://localhost:1", log });
@@ -148,6 +148,12 @@ test("a retry finds the first letter; changed words or date are refused", async 
   assert.equal((await s.use(token, "create_letter", letter)).saved, "already_saved");
   assert.equal(s.reminders.totals().sealed_agent, 1);
   assert.equal((await s.letters().list()).length, 1);
+});
+
+test("an agent isn't told a reminder will come, or can be turned on, when the site can't send", async (t) => {
+  const s = await start(t, { canSend: false });
+  const { reminder } = await s.use(await s.connect(), "create_letter", draft());
+  assert.equal(reminder, "No reminder will be sent. Talk Soon can't send reminders yet.");
 });
 
 test("the reply about a reminder is about that letter", async (t) => {
