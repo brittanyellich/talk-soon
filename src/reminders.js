@@ -55,6 +55,7 @@ export function createReminders({
   appUrl,
   keyed,
   emailsPerDay,
+  sendingDomain,
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -799,7 +800,9 @@ export function createReminders({
     // One event from Cloudflare about an email that was sent. Safe to get twice,
     // late or out of order. If it throws, it needs to be given again later.
     async emailEvent(event) {
-      const gone = goneForGood(event);
+      // Better that it's given to us again than ignored for good.
+      if (!sendingDomain) throw new Error("The sending domain isn't set");
+      const gone = goneForGood(event, sendingDomain);
       if (!gone) return;
       await choices.ready();
       // Not if it was added again since: that event is about the time before. At
