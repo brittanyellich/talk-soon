@@ -50,6 +50,7 @@ function setup({ dmsPerDay } = {}) {
     async send(message) {
       if (!s.emailUnclear || message.key.startsWith("confirm/")) return fakes.email.send(message);
       await message.askLedger();
+      if (s.emailUnclear === "failed") throw Object.assign(new Error("Refused"), { final: true, code: "E_MADE_UP" });
       throw new Error("No clear answer");
     },
   };
@@ -446,6 +447,7 @@ test("after an address bounces and a restart, only a DM that's still wanted and 
     "DMs turned off and on": { before: true, turned: true },
     "already emailed": {},
     "may have been emailed": { unclear: true },
+    "the email failed": { unclear: "failed", back: true },
   })) {
     const s = setup();
     await s.add("a");
