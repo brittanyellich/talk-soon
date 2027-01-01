@@ -158,7 +158,7 @@ rpc:at.talksoon.signIn?aud=did:web:talksoon.at%23talksoon
 If any of it isn't granted, the sign-in is ended and the person is told why.
 
 **Signing in**
-1. Our server looks up the handle and checks the person is invited. This happens before they're sent anywhere.
+1. Our server looks up the handle and checks the person is invited. This happens before they're sent anywhere. Someone who isn't invited gets the same answer as a handle that doesn't exist or whose host doesn't reply.
 2. The browser goes to their account host and comes back. The browser holds the sign-in, and our server never sees it. A page to return to is only followed if it's one of ours.
 3. The browser asks the host for a token made out to our server, and swaps it for a cookie that lasts 12 hours. When that runs out, the browser does this again by itself.
 
@@ -168,7 +168,9 @@ If any of it isn't granted, the sign-in is ended and the person is told why.
 
 **A new token is needed**, not just the cookie, to change an email address, turn delivery on or delete the account. Turning things off never needs one.
 
-**Looking up accounts** means asking addresses that someone else chose. Only public names are asked, redirects aren't followed, answers are kept small and it gives up after 5 seconds. It still trusts DNS, so a public name that points somewhere private isn't caught here.
+**Looking up accounts** means asking addresses that someone else chose. Only public names are asked, answers are kept small and it gives up after 5 seconds. It still trusts DNS, so a public name that points somewhere private isn't caught here.
+
+**Redirects are never followed.** Every request our server sends goes through `src/shared/requests.js`, which makes a redirected request fail. A test fails if any other server file sends one itself.
 
 **Signing out** clears the page first, then ends our session and the sign-in at the host. A host may say yes without doing it, so the browser checks that the old sign-in is refused, and says so if it isn't.
 
