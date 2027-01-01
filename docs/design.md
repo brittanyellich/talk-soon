@@ -112,11 +112,11 @@ This deletes everything the server holds about the person. A request that was al
 
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, Cloudflare's login sits in front of both, and our server checks it on every request, as well as the sign-in and the list. Anyone else gets the same "Not found" as for an address that doesn't exist. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, and for anyone who isn't an admin, the answer is the same "Not found" as for an address that doesn't exist. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 
-The admin can send themselves a letter that arrives in 5 minutes. It uses the same queue and senders as every other letter. Only the server knows it's a test and its exact time, so the record format doesn't change. Test letters are labelled and left out of the totals.
+The admin can send themselves a letter that arrives in 5 minutes. It uses the same queue and senders as every other letter. Removing one there can only ever remove that admin's own test letter. Only the server knows it's a test and its exact time, so the record format doesn't change. Test letters are labelled and left out of the totals.
 
 ### One nudge
 

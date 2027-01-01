@@ -9,7 +9,7 @@ const main = $("main");
 const ways = document.documentElement.dataset.reminders?.split(" ") ?? ["dm", "email"];
 const can = { dm: ways.includes("dm"), email: ways.includes("email") };
 const canRemind = can.dm || can.email;
-// Admin has an address of its own, because the login in front of it can't cover
+// Admin has an address of its own, because the server can't close
 // one with a "#". From there, the menu leads back to the rest of the app.
 const onAdmin = location.pathname === "/admin";
 if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
@@ -979,9 +979,45 @@ const arrivesIn = (at) => {
   return `${left} ${session.clockNote(clockTime)}`.trim();
 };
 
+// The switches for everyone. Turning one off always works. `saved` is false
+// while the second database may not have heard about it.
+const SWITCH = {
+  sending: ["All sending", "No DMs or emails go out. Reminders wait until it's on again.", "Reminders go out on their day."],
+  dms: ["Bluesky DMs", "No DMs go out. Emails aren't affected.", "DMs go out whenever all sending is on."],
+};
+function switchList({ api, switches }) {
+  const error = errorLine();
+  const list = el("ul", { class: "tests" });
+  const flip = (name, on) => act(error, async () => {
+    await api("PUT", "/api/admin/switch", { name, on });
+    // Asked for again, in case something else changed it meanwhile.
+    const { switches } = await api("GET", "/api/admin");
+    show(switches);
+    document.getElementById(`switch-${name}`)?.focus();
+    const isOn = switches[name].on;
+    if (on && !isOn) error.textContent = "It didn't turn on, so it's still off. Try again in a moment.";
+    else say(`${SWITCH[name][0]}: ${isOn ? "on" : "off"}.`);
+  });
+  const row = ([name, { on, saved, forced }]) => el("li", {},
+    el("strong", {}, `${SWITCH[name][0]}: ${on ? "on" : "off"}`),
+    el("p", {}, SWITCH[name][on ? 2 : 1]),
+    !on && !saved && el("p", {}, "It's off here, but not fully saved yet. We'll keep trying."),
+    forced
+      ? el("p", {}, "FORCE_OFF is set in Cloudflare, so it can't be turned on here.")
+      : el("button", { id: `switch-${name}`, class: "quiet", type: "button", "aria-label": `Turn ${on ? "off" : "on"}: ${SWITCH[name][0]}`, onclick: flip(name, !on) }, on ? "Turn off" : "Turn on"));
+  const show = (items) => list.replaceChildren(...Object.entries(items).map(row));
+  show(switches);
+  return [
+    el("h2", {}, "Sending"),
+    list,
+    el("p", { class: "soft" }, "Turning one off can't call back a message that's already with Bluesky or the email service."),
+    error,
+  ];
+}
+
 async function adminPage({ api, letters, render }) {
   const mine = turn;
-  const { totals, tests, pretend } = await api("GET", "/api/admin");
+  const { totals, tests, pretend, switches } = await api("GET", "/api/admin");
   const error = errorLine();
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
@@ -1007,6 +1043,8 @@ async function adminPage({ api, letters, render }) {
   }, 5000);
   return [
     el("h1", {}, "Admin"),
+    ...switchList({ api, switches }),
+    el("h2", {}, "Totals"),
     el("table", {}, el("tbody", {},
       number("People with saved choices", totals.people),
       number("Letters sealed in the browser", totals.sealed_browser),
@@ -1162,7 +1200,7 @@ async function render() {
     nodes = [
       el("h1", {}, "That didn't work"),
       el("p", { class: "error", role: "alert" }, error.message),
-      // Loading Admin again asks for its login again, if that has ended.
+      // Admin is closed online on most days. Loading it again shows if it is.
       el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again"),
     ];
   }

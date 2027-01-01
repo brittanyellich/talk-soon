@@ -679,6 +679,15 @@ export function createReminders({
       q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, test, made_restore, made_count)
          VALUES (?, ?, ?, ?, ?, 1, ?, ?)`).run(did, letter, localDate(at, timeZone), timeZone, at, ...version);
     },
+    // Only ever a test letter of their own. For anything else, it changes
+    // nothing and gives false.
+    removeTest: (did, letter) =>
+      together(() => {
+        if (typeof letter !== "string" || !q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND test = 1").get(did, letter)) return false;
+        stopped(did, letter);
+        takeAway(did, letter);
+        return true;
+      }),
     tests: (did) =>
       q("SELECT letter, send_at, done FROM reminders WHERE did = ? AND test = 1 ORDER BY send_at DESC")
         .all(did)

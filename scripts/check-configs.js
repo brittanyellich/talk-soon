@@ -1,10 +1,10 @@
-// The rules for the three wrangler files and release-kind.
+// The rules for wrangler.live.jsonc and release-kind.
 //
-//   node scripts/check-configs.js                     what CI checks
-//   node scripts/check-configs.js --deploy practice   also refuses placeholders
+//   node scripts/check-configs.js                 what CI checks
+//   node scripts/check-configs.js --deploy live   also refuses placeholders
 //
 // A setting that isn't listed here fails, so changing one means changing both
-// its file and this one. Problems name a setting but never show its value.
+// the file and this one. Problems name a setting but never show its value.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,72 +12,55 @@ import { isDeepStrictEqual } from "node:util";
 import { readAdmins } from "../src/admins.js";
 
 const DAY = 24 * 60 * 60 * 1000;
-// `locked` sites have a login for the whole site, and email only one address.
-// `sends` is whether a site can send emails and DMs at all.
-const SITES = {
-  practice: { name: "talk-soon-practice", host: "talksoon.at", counts: "719301", locked: true, sends: false },
-  live: { name: "talk-soon", host: "talksoon.at", counts: "719302", locked: false, sends: true },
-  staging: { name: "talk-soon-staging", host: "staging.talksoon.at", counts: "719303", locked: true, sends: true },
-};
-const fileFor = (site) => `wrangler.${site}.jsonc`;
+const FILE = "wrangler.live.jsonc";
 const RESTORE = ["RESTORE_TO", "RESTORE_ID"];
 
 // Our server has to refuse redirects, which needs at least this date.
 const OLDEST_DATE = "2026-12-22";
 
+const limit = (name, id, limit) => ({ name, namespace_id: id, simple: { limit, period: 60 } });
+const database = { type: "durable-object", storage: "sqlite" };
 // Everything except compatibility_date and vars.
-function settings({ name, counts, locked, sends }) {
-  const limit = (name, number, limit) => ({ name, namespace_id: counts + number, simple: { limit, period: 60 } });
-  const database = { type: "durable-object", storage: "sqlite" };
-  return {
-    name,
-    main: "dist/worker.js",
-    compatibility_flags: ["nodejs_compat", "global_fetch_strictly_public"],
-    workers_dev: false,
-    preview_urls: false,
-    assets: { directory: "dist/public", binding: "ASSETS", run_worker_first: true, html_handling: "none" },
-    durable_objects: {
-      bindings: [
-        { name: "OFFICE", class_name: "Office" },
-        { name: "LEDGER", class_name: "Ledger" },
-      ],
-      code_update_strategy: { mode: "immediate" },
-    },
-    exports: { Office: database, Ledger: database },
-    triggers: { crons: ["17 9 * * *"] },
-    ...(sends && { send_email: [{ name: "EMAIL", allowed_sender_addresses: ["hello@talksoon.at"] }] }),
-    ratelimits: [
-      limit("SIGN_IN_STARTS", "01", 10),
-      limit("SIGN_IN_FINISHES", "02", 20),
-      limit("ACCOUNT_REQUESTS", "03", 300),
-      limit("ALL_REQUESTS", "04", 600),
+const SETTINGS = {
+  name: "talk-soon",
+  main: "dist/worker.js",
+  compatibility_flags: ["nodejs_compat", "global_fetch_strictly_public"],
+  workers_dev: false,
+  preview_urls: false,
+  assets: { directory: "dist/public", binding: "ASSETS", run_worker_first: true, html_handling: "none" },
+  durable_objects: {
+    bindings: [
+      { name: "OFFICE", class_name: "Office" },
+      { name: "LEDGER", class_name: "Ledger" },
     ],
-    version_metadata: { binding: "VERSION" },
-    logpush: false,
-    observability: {
-      redact_query_string: true,
-      logs: { enabled: true, invocation_logs: false, persist: true },
-      traces: { enabled: false },
-    },
-    secrets: {
-      required: [
-        "LEDGER_KEY",
-        ...(sends ? ["DM_CLIENT_KEY", "DM_SESSION_KEY"] : []),
-        "INVITED_DIDS",
-        ...(sends && locked ? ["ONLY_SEND_TO_EMAIL"] : []),
-      ],
-    },
-  };
-}
+    code_update_strategy: { mode: "immediate" },
+  },
+  exports: { Office: database, Ledger: database },
+  triggers: { crons: ["17 9 * * *"] },
+  send_email: [{ name: "EMAIL", allowed_sender_addresses: ["hello@talksoon.at"] }],
+  ratelimits: [
+    limit("SIGN_IN_STARTS", "71930201", 10),
+    limit("SIGN_IN_FINISHES", "71930202", 20),
+    limit("ACCOUNT_REQUESTS", "71930203", 300),
+    limit("ALL_REQUESTS", "71930204", 600),
+  ],
+  version_metadata: { binding: "VERSION" },
+  logpush: false,
+  observability: {
+    redact_query_string: true,
+    logs: { enabled: true, invocation_logs: false, persist: true },
+    traces: { enabled: false },
+  },
+  secrets: { required: ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS"] },
+};
 
-const fixedVars = (site) => ({
-  SITE: site,
-  ORIGIN: `https://${SITES[site].host}`,
-  SERVICE_DID: `did:web:${SITES[site].host}`,
-  OPEN_TO_EVERYONE: "no",
-});
+const FIXED = {
+  ORIGIN: "https://talksoon.at",
+  SERVICE_DID: "did:web:talksoon.at",
+};
+// Set in Cloudflare's dashboard only. A deploy must never set either of them.
+const DASHBOARD = ["FORCE_OFF", "ADMIN_OPEN_ON"];
 
-const isLoginId = (value) => /^[0-9a-f]{64}$/.test(value);
 const didCount = (value) => {
   try {
     return readAdmins(value).size;
@@ -87,17 +70,9 @@ const didCount = (value) => {
 };
 // The settings that start as placeholders, and what a real value looks like.
 const IDS = {
-  // Messages from staging go to everyone here, so it can only be one person.
   ADMIN_DIDS: (value) => didCount(value) === 1,
   DM_ACCOUNT_DID: (value) => didCount(value) === 1,
-  LOGIN_TEAM: (value) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(value),
-  ADMIN_LOGIN: isLoginId,
-  SITE_LOGIN: isLoginId,
 };
-const usesId = (site, key) =>
-  key === "SITE_LOGIN" ? SITES[site].locked : key === "DM_ACCOUNT_DID" ? SITES[site].sends : Object.hasOwn(IDS, key);
-// Every key any site has. None of them can be a plain setting, even where it isn't used.
-const KEYS = new Set(Object.values(SITES).flatMap((site) => settings({ ...site, sends: true }).secrets.required));
 const isPlaceholder = (value) => /^<[^<>]+>$/.test(value);
 
 // JSON with comments. Strings are matched first, so "https://" isn't a comment.
@@ -106,87 +81,54 @@ export const parse = (text) =>
 
 // `files` maps each file name to its text. Returns a list of problems.
 export function checkConfigs(files, { deploy, main = false, now = Date.now() } = {}) {
-  if (deploy !== undefined && !Object.hasOwn(SITES, deploy)) return [`There's no site called "${deploy}".`];
+  if (deploy !== undefined && deploy !== "live") return [`There's no site called "${deploy}".`];
   const problems = [];
-  const configs = {};
-
+  const problem = (text) => problems.push(`${FILE}: ${text}`);
   for (const name of Object.keys(files))
-    if (/^wrangler\..*(json|jsonc|toml)$/.test(name) && !Object.keys(SITES).some((site) => fileFor(site) === name))
-      problems.push(`${name}: only the three known files are allowed`);
+    if (/^wrangler\..*(json|jsonc|toml)$/.test(name) && name !== FILE) problems.push(`${name}: only ${FILE} is allowed`);
 
-  for (const site of Object.keys(SITES)) {
-    const file = fileFor(site);
-    const problem = (text) => problems.push(`${file}: ${text}`);
-    let config;
-    try {
-      config = parse(files[file]);
-    } catch {
-      problem("missing, or not valid JSON");
-      continue;
-    }
-    const { compatibility_date: date, vars, ...rest } = config ?? {};
-    const expected = settings(SITES[site]);
-    for (const key of new Set([...Object.keys(expected), ...Object.keys(rest)]))
-      if (!Object.hasOwn(expected, key)) problem(`"${key}" isn't an allowed setting`);
-      else if (!isDeepStrictEqual(rest[key], expected[key])) problem(`"${key}" isn't what the rules expect`);
-
-    if (!/^\d{4}-\d\d-\d\d$/.test(date) || date < OLDEST_DATE)
-      problem(`"compatibility_date" has to be ${OLDEST_DATE} or later`);
-
-    if (typeof vars !== "object" || vars === null) {
-      problem(`"vars" is missing`);
-      continue;
-    }
-    configs[site] = { date, vars };
-    const fixed = fixedVars(site);
-    for (const [key, value] of Object.entries(fixed))
-      if (vars[key] !== value) problem(`${key} isn't what the rules expect`);
-    for (const [key, isReal] of Object.entries(IDS)) {
-      if (!usesId(site, key)) continue;
-      const value = vars[key];
-      if (typeof value !== "string") problem(`${key} is missing`);
-      else if (isPlaceholder(value)) {
-        if (site === deploy) problem(`${key} is still a placeholder`);
-      } else if (!isReal(value)) problem(`${key} isn't in the right form`);
-    }
-    // Deploying a plain setting with the same name as a key deletes the key.
-    for (const key of Object.keys(vars))
-      if (KEYS.has(key)) problem(`${key} is a key, so it can't be a plain setting`);
-      else if (!Object.hasOwn(fixed, key) && !RESTORE.includes(key) && !usesId(site, key))
-        problem(`${key} isn't an allowed plain setting`);
-    if (isLoginId(vars.SITE_LOGIN) && vars.SITE_LOGIN === vars.ADMIN_LOGIN)
-      problem("the two logins have the same ID");
+  let config;
+  try {
+    config = parse(files[FILE]);
+  } catch {
+    problem("missing, or not valid JSON");
+    return problems;
   }
+  const { compatibility_date: date, vars, ...rest } = config ?? {};
+  for (const key of new Set([...Object.keys(SETTINGS), ...Object.keys(rest)]))
+    if (!Object.hasOwn(SETTINGS, key)) problem(`"${key}" isn't an allowed setting`);
+    else if (!isDeepStrictEqual(rest[key], SETTINGS[key])) problem(`"${key}" isn't what the rules expect`);
 
-  compareSites(configs, problems);
-  checkRelease(files["release-kind"], configs, { deploy, main, now }, problems);
+  if (!/^\d{4}-\d\d-\d\d$/.test(date) || date < OLDEST_DATE)
+    problem(`"compatibility_date" has to be ${OLDEST_DATE} or later`);
+
+  if (typeof vars !== "object" || vars === null) {
+    problem(`"vars" is missing`);
+    return problems;
+  }
+  for (const [key, value] of Object.entries(FIXED))
+    if (vars[key] !== value) problem(`${key} isn't what the rules expect`);
+  for (const [key, isReal] of Object.entries(IDS)) {
+    const value = vars[key];
+    if (typeof value !== "string") problem(`${key} is missing`);
+    else if (isPlaceholder(value)) {
+      if (deploy) problem(`${key} is still a placeholder`);
+    } else if (!isReal(value)) problem(`${key} isn't in the right form`);
+  }
+  // Deploying a plain setting with the same name as a key deletes the key.
+  for (const key of Object.keys(vars))
+    if (SETTINGS.secrets.required.includes(key)) problem(`${key} is a key, so it can't be a plain setting`);
+    else if (DASHBOARD.includes(key)) problem(`${key} is only set in the dashboard`);
+    else if (![FIXED, IDS].some((known) => Object.hasOwn(known, key)) && !RESTORE.includes(key)) problem(`${key} isn't an allowed plain setting`);
+
+  checkRelease(files["release-kind"], vars, { main, now }, problems);
   return problems;
 }
 
-function compareSites(configs, problems) {
-  const { practice, live, staging } = configs;
-  const same = (a, b, key) => {
-    if (configs[a] && configs[b] && usesId(a, key) && usesId(b, key) && configs[a].vars[key] !== configs[b].vars[key])
-      problems.push(`${key} isn't the same in every file that shares it`);
-  };
-  for (const key of ["ADMIN_DIDS", "DM_ACCOUNT_DID", "LOGIN_TEAM"]) {
-    same("practice", "live", key);
-    same("live", "staging", key);
-  }
-  // One permanent login for one address.
-  same("practice", "live", "ADMIN_LOGIN");
-  for (const key of ["ADMIN_LOGIN", "SITE_LOGIN"])
-    if (practice && staging && isLoginId(staging.vars[key]) && staging.vars[key] === practice.vars[key])
-      problems.push(`${key} has to be different for staging`);
-  if (new Set([practice, live, staging].filter(Boolean).map((site) => site.date)).size > 1)
-    problems.push(`"compatibility_date" isn't the same in every file`);
-}
-
-function checkRelease(text, configs, { deploy, main, now }, problems) {
+function checkRelease(text, vars, { main, now }, problems) {
   const kind = text?.trim();
-  const using = Object.keys(configs).filter((site) => RESTORE.some((key) => Object.hasOwn(configs[site].vars, key)));
   if (kind === "normal") {
-    if (using.length) problems.push("release-kind: a normal release can't have restore settings");
+    if (RESTORE.some((key) => Object.hasOwn(vars, key))) problems.push("release-kind: a normal release can't have restore settings");
     return;
   }
   if (kind !== "restore") {
@@ -194,21 +136,15 @@ function checkRelease(text, configs, { deploy, main, now }, problems) {
     return;
   }
   if (main) problems.push("release-kind: main has to stay normal");
-  if (using.length !== 1) {
-    problems.push("release-kind: a restore needs its settings in exactly one file");
-    return;
-  }
-  const [site] = using;
-  const { RESTORE_TO: to, RESTORE_ID: id } = configs[site].vars;
-  if (deploy && deploy !== site) problems.push("release-kind: this restore is for a different site");
+  const { RESTORE_TO: to, RESTORE_ID: id } = vars;
   const time = typeof to === "string" ? Date.parse(to) : NaN;
   // Comparing it with its own ISO form refuses dates like February 30.
   if (Number.isNaN(time) || new Date(time).toISOString().replace(".000Z", "Z") !== to)
-    problems.push(`${fileFor(site)}: RESTORE_TO has to look like 2027-01-31T09:00:00Z`);
+    problems.push(`${FILE}: RESTORE_TO has to look like 2027-01-31T09:00:00Z`);
   else if (time >= now || time < now - 30 * DAY)
-    problems.push(`${fileFor(site)}: RESTORE_TO has to be in the last 30 days`);
+    problems.push(`${FILE}: RESTORE_TO has to be in the last 30 days`);
   if (typeof id !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(id))
-    problems.push(`${fileFor(site)}: RESTORE_ID has to be 8 to 64 letters, numbers or hyphens`);
+    problems.push(`${FILE}: RESTORE_ID has to be 8 to 64 letters, numbers or hyphens`);
 }
 
 export function readFiles(folder) {
@@ -222,7 +158,7 @@ export const isForMain = (env) => env.GITHUB_REF === "refs/heads/main" || env.GI
 if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.length && !(args.length === 2 && args[0] === "--deploy")) {
-    console.error("Usage: node scripts/check-configs.js [--deploy practice|live|staging]");
+    console.error("Usage: node scripts/check-configs.js [--deploy live]");
     process.exit(2);
   }
   const problems = checkConfigs(readFiles(fileURLToPath(new URL("..", import.meta.url))), {
@@ -231,5 +167,5 @@ if (import.meta.main) {
   });
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exit(1);
-  console.log(args[1] ? `The ${args[1]} config is ready to deploy.` : "The configs follow the rules.");
+  console.log(args[1] ? `The config is ready to deploy.` : "The config follows the rules.");
 }

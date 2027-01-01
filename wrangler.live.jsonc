@@ -1,5 +1,5 @@
 // The live site.
-// scripts/check-configs.js has the rules for all three files.
+// scripts/check-configs.js has the rules for this file.
 {
   "name": "talk-soon",
   "main": "dist/worker.js",
@@ -22,7 +22,7 @@
   },
   "triggers": { "crons": ["17 9 * * *"] },
   "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hello@talksoon.at"] }],
-  // Each site needs its own numbers. Workers that use the same one share a count.
+  // Workers that use the same number share a count, so no other Worker can use these.
   "ratelimits": [
     { "name": "SIGN_IN_STARTS", "namespace_id": "71930201", "simple": { "limit": 10, "period": 60 } },
     { "name": "SIGN_IN_FINISHES", "namespace_id": "71930202", "simple": { "limit": 20, "period": 60 } },
@@ -36,16 +36,13 @@
     "logs": { "enabled": true, "invocation_logs": false, "persist": true },
     "traces": { "enabled": false }
   },
+  // FORCE_OFF and ADMIN_OPEN_ON are only set in the dashboard, never here.
   // None of these is secret. Anything in <angle brackets> is filled in before a deploy.
   "vars": {
-    "SITE": "live",
     "ORIGIN": "https://talksoon.at",
     "SERVICE_DID": "did:web:talksoon.at",
     "ADMIN_DIDS": "<admin DIDs>",
-    "OPEN_TO_EVERYONE": "no",
-    "DM_ACCOUNT_DID": "<sending account DID>",
-    "LOGIN_TEAM": "<Cloudflare team name>",
-    "ADMIN_LOGIN": "<Admin login ID>"
+    "DM_ACCOUNT_DID": "<sending account DID>"
   },
   // Only the names. The values are never in a file.
   "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS"] }
