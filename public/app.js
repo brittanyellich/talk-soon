@@ -1050,6 +1050,7 @@ const WAITING = {
   CantOpen: "the account's saved sign-in can't be opened. Connect it again",
   NoAnswer: "the account's host didn't answer",
   SlowDown: "we were asked to slow down",
+  OurDailyLimit: "we've sent as many as we allow in a day",
 };
 // The Bluesky account our DMs come from.
 function dmAccountPart({ api, account }) {

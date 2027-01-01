@@ -310,3 +310,9 @@ test("if nothing says what to answer, only this computer gets an answer", async 
   for (const host of ["localhost:4310", "127.0.0.1:4310"])
     for (const path of ["/", "/admin", "/api/admin"]) assert.equal((await s.send("GET", path, { host })).status, 200, `${host}${path}`);
 });
+
+test("Admin has words for our own daily limit, not just its code", () => {
+  const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const code = source("src/reminders.js").match(/channelFree - now\(\), code: "(\w+)"/)[1];
+  assert.match(source("public/app.js").match(/const WAITING = \{[^}]+\}/)[0], new RegExp(`\\b${code}: "`));
+});
