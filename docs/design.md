@@ -213,7 +213,7 @@ Cloudflare tells us later if an email couldn't be delivered. We delete the addre
 - **the mailbox doesn't exist,** or
 - **the person marked one of our emails as spam.**
 
-Only events about our own sending domain count, the one in the address we send from. Other apps in the same Cloudflare account can send email too.
+Only events about our own sending domain count, the one in the address we send from. Other apps in the same Cloudflare account can send email too. An event from anywhere else is ignored, and the log says so without saying more.
 
 If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again, or from the very same moment, changes nothing either.
 

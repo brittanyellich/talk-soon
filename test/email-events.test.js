@@ -81,6 +81,26 @@ test("the domain is the one we send from, and no other counts", async (t) => {
   await worker.queue({ messages: [m] }, s.env);
   assert.equal(s.address(), ADDRESS);
   assert.deepEqual(m.did, ["ack"]);
+  // Said in the log, but not whose it was, what it said or where it came from.
+  assert.deepEqual(s.logs, ["email: ignored an event that isn't from our sending domain"]);
+});
+
+test("the last try, 13 hours later, keeps an address that was added again", async (t) => {
+  const s = await setup(t);
+  const event = complaint(s.now);
+  s.broken = true;
+  const first = message(event);
+  await worker.queue({ messages: [first] }, s.env);
+  assert.deepEqual(first.did, [60]);
+  s.broken = false;
+  s.db.run("UPDATE people SET email_since = ? WHERE did = ?", s.now + MINUTE, ROBIN);
+  s.now += (13 * 60 + 1) * MINUTE;
+  s.alarm = null; // Lost.
+  const last = message(event, 4);
+  await worker.queue({ messages: [last] }, s.env);
+  assert.equal(s.address(), ADDRESS);
+  assert.deepEqual(last.did, ["ack"]);
+  assert.equal(s.alarm, s.now);
 });
 
 test("it comes back later if the ledger doesn't answer, and the address isn't logged", async (t) => {

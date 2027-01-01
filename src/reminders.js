@@ -956,6 +956,8 @@ export function createReminders({
     async emailEvent(event) {
       // Better that it's given to us again than ignored for good.
       if (!sendingDomain) throw new Error("The sending domain isn't set");
+      // If we had our own domain wrong, every event would be ignored. This shows it.
+      if (event?.source?.domain !== sendingDomain) note("email: ignored an event that isn't from our sending domain");
       const gone = goneForGood(event, sendingDomain);
       if (!gone) return;
       await choices.ready();
