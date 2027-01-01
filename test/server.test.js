@@ -216,6 +216,28 @@ test("the home page can be read without running the app", async (t) => {
   for (const [link] of links) assert.match(link, / hidden>$/);
 });
 
+test("anyone can read the privacy page, and it's linked from every page and from signing in", async (t) => {
+  const { base } = await start(t);
+  const html = await (await fetch(`${base}/`)).text();
+  const words = /<template id="privacy">([^]*?)<\/template>/.exec(html)[1];
+  assert.match(words, /<h1>Privacy and contact<\/h1>/);
+  assert.match(words, /Write to hello@talksoon\.at/);
+  // Written for the people who read it, so nothing unfinished or for us is left in.
+  assert.doesNotMatch(words, /\[|\*\*|<!--/);
+  assert.deepEqual([...words.matchAll(/href="([^"]*)"/g)].map(([, link]) => link), ["https://www.cloudflare.com/privacypolicy/"]);
+  assert.match(/<footer>[^]*<\/footer>/.exec(html)[0], /<a href="#\/privacy">Privacy and contact<\/a>/);
+  const app = await (await fetch(`${base}/app.js`)).text();
+  assert.match(/function signInPage\(\)[^]*?\n}/.exec(app)[0], /href: "#\/privacy"/);
+  assert.match(/const signInFirst = .*/.exec(app)[0], /"privacy"/);
+  assert.match(app, /privacy: privacyPage,/);
+});
+
+test("until app.js has loaded, the page says so and how to try again", async (t) => {
+  const { base } = await start(t);
+  const html = await (await fetch(`${base}/`)).text();
+  assert.match(/<main id="main"[^]*?<\/main>/.exec(html)[0], /<p>Loading… If this takes a while, reload the page\.<\/p>/);
+});
+
 test("without the made-up parts, there are no test controls and nobody can pretend to be someone", async (t) => {
   const reminders = createReminders({ startOn: true, ledger: openLocalLedger({ now: Date.now }).ledger,
     db: openDatabase(), now: Date.now, senders: createFakeSenders({ people: PEOPLE, now: Date.now }), appUrl: "http://localhost:1" });

@@ -22,6 +22,7 @@ To prove who is calling, the browser sends the reminder server a short-lived ser
 | `#/letter/<key>` | One letter. Reminders link here, and it asks before opening. |
 | `#/settings` | Who's signed in, appearance, reminders, data and, once agents can connect online, connected agents. Each has its own address, such as `#/settings/data`. |
 | `#/about` | What this is, and who can read letters |
+| `#/privacy` | Privacy and contact. The footer and the sign-in page link here. |
 
 The older addresses `#/past`, `#/reminders` and `#/agents` still work.
 
@@ -29,7 +30,7 @@ The older addresses `#/past`, `#/reminders` and `#/agents` still work.
 
 Colors are CSS variables in `public/style.css`, each with a light and a dark value. `public/start.js` runs before the page is drawn and applies someone's own choice of light or dark, kept only in their browser. Shared pieces are `.mail` (the airmail banner), `.art` (a picture from `post.webp`), `.mark` (the postmark), `.label` and `.link`.
 
-The home page is at `#/`, and the logo opens it. Someone who's signed in and visits with no page in the address goes to their letters instead. Its words are in `public/index.html`, so search engines and link previews can read them without running the app. `public/start.js` hides it before drawing if it isn't the page they'll see. Only About and confirming an email work signed out. Any other address shows the sign-in page without changing the address, so signing in leads to the page they wanted. **Sign in** in the menu is `#/sign-in`, which leads to their letters. A stamp picked on the home page travels the same way, as `#/write/5y`.
+The home page is at `#/`, and the logo opens it. Someone who's signed in and visits with no page in the address goes to their letters instead. Its words are in `public/index.html`, so search engines and link previews can read them without running the app. `public/start.js` hides it before drawing if it isn't the page they'll see. The privacy page's words are there too. Only About, the privacy page and confirming an email work signed out. Any other address shows the sign-in page without changing the address, so signing in leads to the page they wanted. **Sign in** in the menu is `#/sign-in`, which leads to their letters. A stamp picked on the home page travels the same way, as `#/write/5y`.
 
 ## Records
 
