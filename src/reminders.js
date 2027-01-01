@@ -769,7 +769,10 @@ export function createReminders({
       q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND channel = ? AND status = 'sending'").run(did, channel);
     }
   };
-  const cantEmail = () => new ReminderError(503, "We can't send emails right now. Try again later.");
+  // An admin paused this, or null. The page says what people can do meanwhile.
+  const whenPaused = (channel) => switches.mark(channel) !== null ? null
+    : new ReminderError(503, switches.mark("email") === null ? "Reminders are paused right now." : "Bluesky DMs are paused right now.", "Paused");
+  const cantEmail = () => whenPaused("email") ?? new ReminderError(503, "We can't send emails right now. Try again later.");
   // For an email that isn't a reminder, so the ledger has nothing to claim. But
   // sending has to be on. `allowed` is checked right before it goes.
   // `counted` is its row in the limits.
@@ -924,7 +927,7 @@ export function createReminders({
             // One person's check only stops everyone's DMs if we're asked to slow
             // down. Other problems may be about them. The next DM finds out.
             if (problem?.code === "SlowDown") hold("dm", problem);
-            throw new ReminderError(503, "We can't check your Bluesky chat settings right now. Try again later.");
+            throw whenPaused("dm") ?? new ReminderError(503, "We can't check your Bluesky chat settings right now. Try again later.");
           }
         if (!canSend)
           throw new ReminderError(

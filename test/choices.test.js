@@ -3,12 +3,13 @@ import test from "node:test";
 import { saveChoices } from "../src/shared/choices.js";
 
 // A made-up server with one person's settings. `broken` has the requests that fail.
-function setup({ dm = false, email = null, chosen = true, can = { dm: true, email: true }, broken = [] } = {}) {
+function setup({ dm = false, email = null, chosen = true, can = { dm: true, email: true }, broken = [], paused = {} } = {}) {
   const s = { server: { chosen, delivery: true, dm, email, emailConfirmed: !!email }, asked: [] };
   const api = async (method, path, input) => {
     const name = `${method} ${path}${input?.on === undefined ? "" : input.on ? " on" : " off"}`;
     s.asked.push(name);
     if (broken.includes(name)) throw new Error("Made-up problem.");
+    if (paused[name]) throw Object.assign(new Error(paused[name]), { code: "Paused" });
     if (path === "/api/dm") Object.assign(s.server, { dm: input.on, chosen: true });
     if (path === "/api/email") Object.assign(s.server, { email: input?.email ?? null, chosen: true });
     return { ...s.server };
@@ -94,4 +95,19 @@ test("a choice this site can't send is kept", async () => {
   const s = setup({ dm: true, email: ADDRESS, can: {} });
   await s.save({ dm: false, email: false });
   assert.deepEqual([s.server.dm, s.server.email], [true, ADDRESS]);
+});
+
+test("while reminders are paused, it says so once, and what they can do", async () => {
+  const text = "Reminders are paused right now.";
+  const ifPaused = "You can seal this letter without one.";
+  const s = setup({ paused: { "PUT /api/dm on": text, "PUT /api/email": text } });
+  assert.equal((await s.save({ dm: true, email: ADDRESS }, { ifPaused })).problem, `${text} ${ifPaused}`);
+  assert.equal((await s.save({ dm: true, email: false })).problem, `${text} Try again later.`);
+  // With no reminder, nothing is in the way.
+  assert.equal((await s.save({ dm: false, email: false }, { ifPaused })).problem, null);
+  // Other problems are still named, and what was saved is too.
+  const dms = setup({ paused: { "PUT /api/dm on": "Bluesky DMs are paused right now." } });
+  assert.equal((await dms.save({ dm: true, email: ADDRESS }, { ifPaused })).problem, `Your email address is saved. Bluesky DMs are paused right now. ${ifPaused}`);
+  const both = setup({ broken: ["PUT /api/email"], paused: { "PUT /api/dm on": text } });
+  assert.equal((await both.save({ dm: true, email: ADDRESS })).problem, `We couldn't save your email address. Made-up problem. ${text} Try again later.`);
 });

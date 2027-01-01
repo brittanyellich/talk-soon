@@ -169,6 +169,29 @@ test("a new site has everything off, whatever it's given", async (t) => {
   assert.deepEqual([s.internet.tries, s.emails.length], [0, 0]);
 });
 
+test("choosing reminders while they're paused says that they are", async (t) => {
+  const s = await setup(t);
+  const call = await ready(s);
+  const choose = async (path, input) => {
+    const { status, body } = await call("PUT", path, input);
+    return [status, body];
+  };
+  const paused = (message) => [503, { error: "Paused", message }];
+  await ok(call("PUT", "/api/dm", { on: false }));
+  await turn(call, "dms", false);
+  assert.deepEqual(await choose("/api/dm", { on: true }), paused("Bluesky DMs are paused right now."));
+  await turn(call, "sending", false);
+  assert.deepEqual(await choose("/api/dm", { on: true }), paused("Reminders are paused right now."));
+  await ok(call("DELETE", "/api/email"));
+  assert.deepEqual(await choose("/api/email", { email: ADDRESS }), paused("Reminders are paused right now."));
+  // Turning off always works, and so does turning on once it's back.
+  await ok(call("PUT", "/api/dm", { on: false }));
+  await turn(call, "sending", true);
+  await turn(call, "dms", true);
+  s.now += 11 * MINUTE;
+  await ok(call("PUT", "/api/dm", { on: true }));
+});
+
 test("turning a switch on, or connecting the account, wakes up what was waiting", async (t) => {
   const s = await setup(t);
   const call = await ready(s);

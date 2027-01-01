@@ -17,7 +17,7 @@ const [robin, sam] = PEOPLE.map((p) => p.did);
 const KEY = "3kabcdefghij2";
 const NINE = Date.parse("2027-06-30T16:00:00Z");
 const when = { opensOn: "2027-06-30", timeZone: "America/Los_Angeles" };
-const BUSY = { status: 503, message: /can't send emails right now/ };
+const BUSY = { status: 503, code: "Paused", message: "Reminders are paused right now." };
 
 async function setup(t, { startOn = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
@@ -128,7 +128,7 @@ test("a pause stops a confirmation email that's on its way, and new ones don't s
       await s.reminders.setSwitch("sending", false);
       if (resume) await s.reminders.setSwitch("sending", true);
     });
-    await assert.rejects(s.reminders.setEmail(robin, `robin-${resume}@example.com`), BUSY);
+    await assert.rejects(s.reminders.setEmail(robin, `robin-${resume}@example.com`), resume ? { status: 503, message: /can't send emails right now/ } : BUSY);
     assert.equal(s.went("email"), 0);
     await s.reminders.setSwitch("sending", true);
   }

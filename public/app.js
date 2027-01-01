@@ -628,11 +628,11 @@ function reminderChoices({ api }, settings) {
       can.email && el("div", {}, el("label", { class: "check" }, email, "Email"), box),
       neither),
     // `resend` sends an unconfirmed address a new link.
-    async save({ resend = false } = {}) {
+    async save({ resend = false, ifPaused } = {}) {
       const on = { dm: dm.checked, email: email.checked };
       const to = address.value.trim();
       if (on.email && !to) throw new Error("Add an email address, or turn email off.");
-      const saved = await saveChoices({ api, can, now, resend, want: { dm: on.dm, email: on.email && to } });
+      const saved = await saveChoices({ api, can, now, resend, ifPaused, want: { dm: on.dm, email: on.email && to } });
       now = saved.settings;
       // Their ticks stay as they are, so they can try again.
       if (saved.problem) throw new Error(saved.problem);
@@ -682,7 +682,7 @@ async function writePage(person, choice) {
     el("h1", {}, "Dear future me"),
     el("form", { noValidate: true, onsubmit: act(error, async () => {
       if (!text.value.trim()) throw new Error("Write something first.");
-      const saved = await how.save();
+      const saved = await how.save({ ifPaused: "You can seal this letter without one and turn it on later in Settings." });
       const letter = await letters.seal({
         text: text.value,
         opensOn: date.value(),

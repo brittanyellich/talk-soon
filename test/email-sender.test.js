@@ -313,7 +313,7 @@ test("someone is told what happened when a confirmation can't be sent", async ()
   const before = s.sent().length;
   await s.reminders.setSwitch("sending", false);
   s.work();
-  await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status: 503, message: /can't send emails right now/ });
+  await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status: 503, code: "Paused", message: "Reminders are paused right now." });
   assert.equal(s.sent().length, before);
   assert.ok(!s.log.join().includes("@"));
 });
