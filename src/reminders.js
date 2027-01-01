@@ -10,6 +10,7 @@ import { createSwitches } from "./switches.js";
 import { UNSUBSCRIBE } from "./unsubscribe.js";
 
 const MINUTE = 60_000;
+const LOOK_FOR_DELETION = 7 * 24 * 60 * MINUTE; // By then one that was late has arrived.
 const RETRY_AFTER = [1, 10, 60, 360].map((n) => n * MINUTE);
 // When there's no clear answer, look for the message right away, then after
 // each of these, counted from when the last look was due. If it never turns up, it stays "unsure" and isn't sent again:
@@ -63,8 +64,10 @@ export class ReminderError extends Error {
 // replaced. `emailsPerDay` is the email service's limit, and `dmsPerDay`
 // is the most DMs this site sends in a day.
 // For `forceOff` and `startOn`, see switches.js.
-// `canReach(channel, to)` says whether this site may send to a DID or an address
-// at all. Online, it has to be given.
+// `canReach(channel, to, did)` says whether this site may send to a DID or an address
+// at all. `did` is whose message it is. Online, it has to be given.
+// `deleted(did)` runs in the same step as a deletion someone asked for, unless
+// they've chosen something newer since.
 export function createReminders({
   db,
   now,
@@ -79,6 +82,7 @@ export function createReminders({
   forceOff,
   startOn,
   canReach,
+  deleted = () => {},
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -95,9 +99,9 @@ export function createReminders({
     canReach = () => true;
   }
   // If it can't be checked, the answer is no.
-  const reaches = (channel, to) => {
+  const reaches = (channel, to, did) => {
     try {
-      return channel === "pretend" || canReach(channel, to) === true;
+      return channel === "pretend" || canReach(channel, to, did) === true;
     } catch {
       return false;
     }
@@ -386,7 +390,7 @@ export function createReminders({
     // What the ledger said: nothing yet, "no answer", "yes", or why not.
     const asked = { answer: null, before: null };
     const stillAllowed = () =>
-      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to && reaches(row.channel, to) &&
+      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to && reaches(row.channel, to, row.did) &&
       !!q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel = ?
            AND attempt = ? AND status = 'sending'`).get(row.did, row.letter, row.channel, row.attempt);
     const stop = () => Object.assign(new Error("Stopped"), { stopped: true });
@@ -601,7 +605,7 @@ export function createReminders({
         continue;
       }
       // It waits, so a mistake in the list can't lose a reminder.
-      if (!reaches(row.channel, to)) {
+      if (!reaches(row.channel, to, row.did)) {
         uncount(row);
         finish(row, "pending", "NotOnTheList", now() + PAUSED);
         continue;
@@ -624,6 +628,7 @@ export function createReminders({
         await senders[row.channel].send({
           key: keyOf(row),
           to,
+          did: row.did,
           askLedger,
           // The last thing before it's handed over.
           stillAllowed: () => stillAllowed() && (limits.handingOver(row), true),
@@ -689,6 +694,11 @@ export function createReminders({
     if (!kept("delivery")) q("UPDATE people SET delivery = 1 WHERE did = ?").run(did);
     for (const kind of ["dm", "address"]) if (!kept(kind)) makes[kind]({ did, value: "off" })();
   };
+  // An address we refused can leave its choice behind, and an empty row in people.
+  // Neither counts.
+  const hasSomething = (did) =>
+    !!q(`SELECT 1 FROM people WHERE did = ? AND (email IS NOT NULL OR did IN (SELECT did FROM choices WHERE kind IN ('delivery', 'dm')))
+      UNION SELECT 1 FROM reminders WHERE did = ? UNION SELECT 1 FROM agents WHERE did = ?`).get(did, did, did);
   // How each kind of change is made here, whether a person asked for it or the
   // daily job is settling one. Each gives a function that takes the version.
   const makes = {
@@ -733,14 +743,23 @@ export function createReminders({
     agent: ({ did, item }) => () => q("DELETE FROM agents WHERE did = ? AND id = ?").run(did, item),
     account: ({ did }) => (version) => {
       stopped(did, "deleted");
+      // The daily job can find a deletion again that was already done. They may have
+      // signed in since, and that stays.
+      const isDone = versionsIn(deletions(did)).some((done) => compareVersions(done, version) >= 0);
       deleteOlder(did, version);
+      q("DELETE FROM leaving WHERE did = ? AND (restore, count) <= (?, ?)").run(did, ...version);
+      if (isDone) return;
+      if (!hasSomething(did)) return deleted(did);
+      // What's here is newer. It may be an address we're about to refuse: see setEmail.
+      for (const request of waiting) if (request.did === did) request.mayLeave = true;
     },
   };
   const settleChange = (thing) => makes[thing.kind](thing);
   const change = (thing, apply = settleChange(thing)) => choices.change({ ...thing, apply });
   // Everything here that the ledger could know about.
+  // Cloudflare's database can join five lists at most.
   const things = () => [
-    ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices WHERE kind <> 'reread' UNION SELECT did FROM agents").all()
+    ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices WHERE kind <> 'reread' UNION SELECT did FROM agents UNION SELECT did FROM leaving").all()
       .flatMap(({ did }) => ["account", "delivery", "dm", "address"].map((kind) => ({ did, kind }))),
     ...q("SELECT did, letter AS item FROM reminders WHERE test = 0 UNION SELECT did, item FROM choices WHERE kind IN ('reminder', 'date')").all()
       .flatMap(({ did, item }) => ["reminder", "date"].map((kind) => ({ did, item, kind }))),
@@ -789,7 +808,7 @@ export function createReminders({
   // `counted` is its row in the limits.
   const sendNow = async ({ allowed, counted, ...message }) => {
     const mark = switches.mark("email");
-    if (isWaiting("email") || !mark || !reaches("email", message.to)) throw cantEmail();
+    if (isWaiting("email") || !mark || !reaches("email", message.to, message.did)) throw cantEmail();
     let sending = false;
     try {
       await email.send({
@@ -798,7 +817,7 @@ export function createReminders({
           sending = (await switches.check()).sending.on === true;
           if (!sending) throw cantEmail();
         },
-        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to) && allowed() &&
+        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to, message.did) && allowed() &&
           (countedNow(db, counted, now()), true),
       });
     } catch (problem) {
@@ -836,12 +855,21 @@ export function createReminders({
       stopped(did, "account");
       deleting.set(did, (deleting.get(did) ?? 0) + 1);
       try {
-        await change({ did, kind: "account", value: "deleted", version: await choices.version() });
+        const version = await choices.version();
+        q(`INSERT INTO leaving (did, restore, count, saved) VALUES (?, ?, ?, ?) ON CONFLICT (did) DO UPDATE
+          SET restore = excluded.restore, count = excluded.count, saved = excluded.saved
+          WHERE (excluded.restore, excluded.count) > (leaving.restore, leaving.count)`).run(did, ...version, now());
+        await change({ did, kind: "account", value: "deleted", version });
       } finally {
         const others = deleting.get(did) - 1;
         if (others) deleting.set(did, others);
         else deleting.delete(did);
       }
+    },
+
+    // They've signed in, so an older deletion doesn't end that.
+    signedIn(did) {
+      for (const request of waiting) if (request.did === did) request.mayLeave = false;
     },
 
     // Returns the token once. After that nobody can see it again.
@@ -969,7 +997,7 @@ export function createReminders({
       const value = typeof address === "string" ? address.trim() : "";
       if (value.length > 254 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(value))
         throw new ReminderError(400, "That doesn't look like an email address.");
-      if (!reaches("email", value)) throw new ReminderError(409, "Talk Soon is still being tested, so it can't email that address yet.");
+      if (!reaches("email", value, did)) throw new ReminderError(409, "Talk Soon isn't open to everyone right now, so it can't email that address.");
       const p = person(did);
       if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);
@@ -1027,6 +1055,7 @@ export function createReminders({
             await sendNow({
               key: `changed/${hash(token)}`,
               to: before,
+              did,
               counted: counted.note,
               allowed: () => !ended(),
               email: designs.changed,
@@ -1039,6 +1068,7 @@ export function createReminders({
           await sendNow({
             key: `confirm/${hash(token)}`,
             to: value,
+            did,
             counted: counted.confirmation,
             allowed: () => !ended("email") && person(did).token === hash(token), // Only the newest link.
             email: designs.confirm,
@@ -1054,6 +1084,8 @@ export function createReminders({
               together(() => {
                 makes.address({ did })();
                 q("DELETE FROM people WHERE did = ? AND dm = 0 AND delivery = 1").run(did); // Nothing else was chosen.
+                // Only the address kept them here, unless they've signed in again.
+                if (request.mayLeave && !hasSomething(did)) deleted(did);
               });
             throw changedMeanwhile();
           }
@@ -1258,6 +1290,9 @@ export function createReminders({
       if (!SWITCHES.includes(name) || typeof on !== "boolean") throw new ReminderError(400, "Choose a switch, and on or off.");
       return switches.set(name, on, choices.ready);
     },
+    // Messages we've started to send and don't know the end of yet. Ones that are
+    // only waiting for their turn, or to be tried again, aren't counted.
+    unfinished: () => q("SELECT count(*) AS n FROM deliveries WHERE status IN ('sending', 'stopping', 'reporting')").get().n,
     switches: switches.all,
     switchNumber: switches.number,
     // Whether the switches let this go out now. The ledger still has to agree.
@@ -1295,6 +1330,15 @@ export function createReminders({
     settleChanges: async () => {
       const { count } = q("SELECT count FROM office").get();
       await choices.repair({ things, missing, settle: settleChange });
+      // Someone asked to leave, and we never heard back. The ledger may still get it
+      // late, so `repair` looks every day for a week. After that it didn't happen:
+      // they were told it didn't work, so their account stays. If the ledger doesn't
+      // answer, or got it just now, this stays for the next time.
+      for (const { did, restore, count } of q("SELECT * FROM leaving WHERE saved <= ?").all(now() - LOOK_FOR_DELETION)) {
+        const entry = await choices.ask("look", { did, kind: "account" });
+        if (!entry || compareVersions(entry.version, [restore, count]) < 0)
+          q("DELETE FROM leaving WHERE did = ? AND restore = ? AND count = ?").run(did, restore, count);
+      }
       // An address we refused because the account was deleted. Only its version is
       // left, and nothing else about them, so the deletion is made to cover it.
       const left = `SELECT did, restore, count FROM choices WHERE kind = 'address' AND value = 'changed' AND did NOT IN
@@ -1307,11 +1351,14 @@ export function createReminders({
         // they're asking for something right now, the next run does it.
         const same = q(`${left} AND did = ? AND restore = ? AND count = ?`).get(did, old.restore, old.count);
         if (!same || [...waiting].some((request) => request.did === did)) continue;
+        // Nobody asked for this one, so it can't undo a newer sign-in. Noted first,
+        // or the daily job couldn't tell if it has to finish this.
+        choices.mark(deletedAs(did), "", version);
         await change({ did, kind: "account", value: "deleted", version }, (version) => deleteOlder(did, version));
       }
       q("UPDATE reminders SET moving = NULL WHERE moving <= ?").run(count);
     },
-    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),
+    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM leaving; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),
     close: () => db.close(),
   };
 }

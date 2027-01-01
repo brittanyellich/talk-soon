@@ -18,8 +18,9 @@ export function createSessions({ db, now, service, identity }) {
 
   // Gives the person's DID and handle, or refuses. Never says why. `expect` can
   // refuse whoever the token says it's from. That comes before looking them up,
-  // so a stranger can't make us fetch an address they chose.
-  async function check(token, expect = () => {}) {
+  // so a stranger can't make us fetch an address they chose. `allow` can refuse them
+  // once we know it's them, before anything is saved.
+  async function check(token, expect = () => {}, allow = () => {}) {
     let head, body, parts;
     try {
       parts = token.split(".");
@@ -45,6 +46,7 @@ export function createSessions({ db, now, service, identity }) {
     } catch {
       throw refuse();
     }
+    allow(body.iss);
     tidy();
     const first = db.get("INSERT INTO used_tokens (id, ends) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING 1",
       hash(`${body.iss}\n${body.jti}`), body.exp * 1000 + 60_000);

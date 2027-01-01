@@ -858,7 +858,7 @@ function setTheme(theme) {
 const whatWeKeep = ({ agentPage, reminders }) => [
   ...(reminders ? [
     ["Your account ID and reminder choices", "Until you delete your Talk Soon account. If something goes wrong on our side, your account ID stays until the deletion is finished."],
-    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if we learn that it doesn't work, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
+    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if its mailbox doesn't exist, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
     ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent. If you change a letter's date or turn its reminder back on, we keep a separate copy of the date and time zone for about a month after that, or longer if something goes wrong."],
     ["When a DM failed", "A day, in case the problem was ours and we can try again."],
     ["The random ID of a letter you deleted, or whose date we can't read", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],
@@ -1138,6 +1138,15 @@ function dmAccountPart({ api, account }) {
   ];
 }
 
+// Who can use the site now. See src/opening.js.
+const OPENING = {
+  yes: "Talk Soon is open to everyone.",
+  "no new people": "No new people can join. Anyone who has already signed in still can.",
+  missing: "Talk Soon isn't open yet. Only people on the invite list can sign in.",
+  unknown: "We don't recognise the opening setting, so only people on the invite list can sign in.",
+};
+const unfinishedSends = (n) => n === 1 ? "1 send is unfinished." : `${n || "No"} sends are unfinished.`;
+
 async function adminPage({ api, letters, render, say }) {
   const mine = turn;
   const answer = connecting;
@@ -1146,7 +1155,7 @@ async function adminPage({ api, letters, render, say }) {
     const problem = await api("POST", "/api/admin/dm-account/finish", answer).then(() => null, (failed) => failed);
     say(problem ? problem.message : "The Bluesky account is connected.");
   }
-  const { totals, tests, pretend, switches, waits, dmAccount } = await api("GET", "/api/admin");
+  const { totals, tests, pretend, switches, waits, dmAccount, opening, unfinished } = await api("GET", "/api/admin");
   const error = errorLine();
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
@@ -1163,16 +1172,21 @@ async function adminPage({ api, letters, render, say }) {
       await render();
     }) }, "Delete test letter"))));
   showTests(tests);
+  const sends = el("p", {}, unfinishedSends(unfinished));
   const watch = setInterval(async () => {
     if (mine !== turn) return clearInterval(watch);
     // Leave the list alone while a keyboard user is in it.
     if (list.contains(document.activeElement)) return;
     const next = await api("GET", "/api/admin").catch(() => null);
-    if (next && mine === turn) showTests(next.tests);
+    if (!next || mine !== turn) return;
+    showTests(next.tests);
+    sends.textContent = unfinishedSends(next.unfinished);
   }, 5000);
   return [
     el("h1", {}, "Admin"),
+    opening && el("p", {}, OPENING[opening]),
     ...switchList({ api, switches }),
+    sends,
     waits.length > 0 && el("ul", {}, waits.map(({ channel, until, reason }) =>
       el("li", {}, `${CHANNEL[channel]}s are waiting until ${moment(until)}: ${whyWaiting(reason)}.`))),
     ...(dmAccount ? dmAccountPart({ api, account: dmAccount }) : []),

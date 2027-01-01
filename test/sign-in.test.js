@@ -4,6 +4,7 @@ import { P256Keypair, Secp256k1Keypair } from "@atproto/crypto";
 import { createIdentity } from "../src/identity.js";
 import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
+import { createOpening } from "../src/opening.js";
 import { createRealSignIn } from "../src/real-sign-in.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
@@ -39,7 +40,8 @@ async function setup(t, { ledger } = {}) {
     const seconds = Math.floor(now / 1000);
     return sign(key, { iss: did, aud: SERVICE, lxm: SIGN_IN_METHOD, iat: seconds, exp: seconds + 60, jti: `made-up-id-${"0".repeat(10)}${++id}`, ...change }, head);
   };
-  return { db, reminders, sessions, identity, clock, keys, token, later: (ms) => (now += ms) };
+  const opening = (more) => createOpening({ db, now: clock.now, people: new Set(), keyed: (label, did) => `${label} ${did}`, ...more });
+  return { db, reminders, sessions, opening, identity, clock, keys, token, later: (ms) => (now += ms) };
 }
 
 test("a sign-in token works once, for either kind of key", async () => {
@@ -158,13 +160,13 @@ test("changes that need a new proof", () => {
 
 // The address has to be known first, so each test has its own port.
 let port = 4390;
-async function app(t, { invited = new Set([ROBIN, SAM]), admins = new Set([SAM]), ledger, dmAccount, limits = { request() {}, account() {} } } = {}) {
+async function app(t, { invited = new Set([ROBIN, SAM]), setting, admins = new Set([SAM]), ledger, dmAccount, limits = { request() {}, account() {} } } = {}) {
   const parts = await setup(t, { ledger });
   const origin = `http://127.0.0.1:${++port}`;
   const server = await startApp({
     reminders: parts.reminders, admins, clock: parts.clock, port, dmAccount,
     ...(limits && { limits }), // Most of these sign in more often than people do.
-    signIn: createRealSignIn({ origin, service: SERVICE, identity: parts.identity, invited, sessions: parts.sessions }),
+    signIn: createRealSignIn({ origin, service: SERVICE, identity: parts.identity, opening: parts.opening({ people: invited, setting }), sessions: parts.sessions }),
   });
   t.after(() => server.close());
   const call = async (method, path, { as, cookie, input, headers = {} } = {}) => {
@@ -218,8 +220,12 @@ test("only invited people can sign in, and an invitation can be taken back", asy
   assert.deepEqual((await call("POST", "/api/sign-in", { input: { who: "robin.test" } })).body, { did: ROBIN });
   assert.equal((await call("POST", "/api/session", { input: { token: await token(SAM) } })).status, 403);
   const robin = await signIn(ROBIN);
+  invited.add(SAM); // An admin.
+  const sam = await signIn(SAM);
+  assert.equal((await call("GET", "/api/admin", { as: SAM, cookie: sam })).status, 200);
   invited.clear();
-  assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie: robin })).status, 403);
+  assert.equal((await call("GET", "/api/admin", { as: SAM, cookie: sam })).status, 404);
+  assert.equal((await call("PUT", "/api/delivery", { as: ROBIN, cookie: robin, input: { on: true } })).status, 403);
 });
 
 test("everyone who isn't invited gets exactly the same answer, whether or not they exist", async (t) => {
@@ -243,12 +249,17 @@ test("everyone who isn't invited gets exactly the same answer, whether or not th
   identity.find = real.find;
   const first = await refused("/api/sign-in", { who: "stranger.example.com" });
   assert.equal(first.status, 403);
-  assert.equal(JSON.parse(first.body).error, "NotInvited");
+  assert.equal(JSON.parse(first.body).error, "NotOpen");
   for (const who of [
     "nobody.example.com", ...["broken", "moved", "silent", "endless", "nonsense"].map((name) => `${name}.example.com`),
     stranger, "did:plc:" + "d5".repeat(12), "did:web:nobody.example.com", "did:plc:short", "did:key:zMadeUp",
-    "not a handle", "localhost", "10.0.0.1", "", undefined, null, 7, {}, ["robin.test"],
+    "10.0.0.1", ["robin.test"],
   ]) assert.deepEqual(await refused("/api/sign-in", { who }), first, `${JSON.stringify(who)}`);
+  // What can't be a whole handle isn't looked up, so this says nothing about anyone.
+  const notOne = await refused("/api/sign-in", { who: "robin" });
+  assert.deepEqual([notOne.status, JSON.parse(notOne.body).message], [400, "Type your full handle, like name.bsky.social."]);
+  for (const who of ["sam", "@robin", "not a handle", "localhost", "robin@example.com", "@robin@example.com", "", undefined, null, 7, {}])
+    assert.deepEqual(await refused("/api/sign-in", { who }), notOne, `${JSON.stringify(who)}`);
   // And again after they've been to their host.
   assert.deepEqual(await refused("/api/session", { token: await token(SAM) }), first);
   identity.find = unfound;
@@ -256,11 +267,46 @@ test("everyone who isn't invited gets exactly the same answer, whether or not th
 });
 
 test("once it's open to everyone, a handle we can't find gets its own answer", async () => {
-  const { identity, sessions } = await setup();
-  const { routes } = createRealSignIn({ origin: "https://talksoon.at", service: SERVICE, identity, invited: new Set(), everyone: true, sessions });
+  const { identity, sessions, opening } = await setup();
+  const { routes } = createRealSignIn({ origin: "https://talksoon.at", service: SERVICE, identity, opening: opening({ setting: () => "yes" }), sessions });
   const request = new Request("https://talksoon.at/api/sign-in", { method: "POST", headers: { origin: "https://talksoon.at" } });
   assert.deepEqual(await routes["POST /api/sign-in"](request, { who: "sam.test" }), { value: { did: SAM } });
   await assert.rejects(routes["POST /api/sign-in"](request, { who: "typo.test" }), { status: 404, code: "NotFound" });
+});
+
+test("a pasted handle works with what some apps put around it", async (t) => {
+  const { call } = await app(t);
+  for (const who of ["\u2068@robin.test\u2069", "\u202a@robin.test\u202c", "@\u200erobin.test\u200b", " robin.test\n", "\ufeffrobin.test"])
+    assert.deepEqual((await call("POST", "/api/sign-in", { input: { who } })).body, { did: ROBIN }, JSON.stringify(who));
+});
+
+test("when no new people can join, trying handles doesn't say who uses Talk Soon", async (t) => {
+  let now = "yes";
+  const { call, token, signIn, sessions, identity } = await app(t, { invited: new Set(), setting: () => now });
+  const robin = await signIn(ROBIN);
+  now = "no new people";
+  for (const [who, did] of [["robin.test", ROBIN], ["sam.test", SAM]])
+    assert.deepEqual((await call("POST", "/api/sign-in", { input: { who } })).body, { did }, who);
+  assert.equal((await call("POST", "/api/sign-in", { input: { who: "typo.test" } })).status, 404);
+  // A token that isn't really from them gets the same answer, whoever it names.
+  const fake = async (did) => `${(await token(did)).split(".").slice(0, 2).join(".")}.${"A".repeat(86)}`;
+  const answers = await Promise.all([ROBIN, SAM].map(async (did) => call("POST", "/api/session", { input: { token: await fake(did) } })));
+  assert.deepEqual(answers.map(({ status, body }) => [status, body.error]), [[401, "SignInAgain"], [401, "SignInAgain"]]);
+  // Only once we know it's them.
+  const { status, body } = await call("POST", "/api/session", { input: { token: await token(SAM) } });
+  assert.deepEqual([status, body.error], [403, "NotOpen"]);
+  assert.match(body.message, /isn't taking new people/);
+  const robins = () => call("GET", "/api/reminders", { as: ROBIN, cookie: robin });
+  assert.equal((await robins()).status, 200);
+  // Changed while we were looking them up.
+  now = "yes";
+  const { person } = identity;
+  identity.person = async (did) => { now = undefined; return person(did); };
+  const late = await call("POST", "/api/session", { input: { token: await token(SAM) } });
+  assert.deepEqual([late.status, late.cookie], [403, null]);
+  assert.match(late.body.message, /isn't open to everyone/);
+  assert.equal((await robins()).status, 403);
+  assert.equal(sessions.who(robin.split("=")[1]), ROBIN, "it works again once the setting is back");
 });
 
 test("a new address, turning delivery on and deleting need a new proof, for the same person", async (t) => {
@@ -287,8 +333,8 @@ test("a new address, turning delivery on and deleting need a new proof, for the 
 });
 
 test("online, the cookie is locked to our https address and the details are public", async () => {
-  const { sessions, identity, token } = await setup();
-  const online = createRealSignIn({ origin: "https://talksoon.at", service: SERVICE, identity, invited: new Set([ROBIN]), sessions });
+  const { sessions, identity, token, opening } = await setup();
+  const online = createRealSignIn({ origin: "https://talksoon.at", service: SERVICE, identity, opening: opening({ people: new Set([ROBIN]) }), sessions });
   const request = new Request("https://talksoon.at/api/session", { method: "POST", headers: { origin: "https://talksoon.at" } });
   const { headers } = await online.routes["POST /api/session"](request, { token: await token() });
   assert.match(headers["set-cookie"], /^__Host-talksoon=[\w-]{43}; Path=\/; .*; Secure$/);
@@ -299,7 +345,7 @@ test("online, the cookie is locked to our https address and the details are publ
   assert.deepEqual([client_id, redirect_uris, scope], [address, ["https://talksoon.at/"], scopeFor(SERVICE)]);
   assert.equal((await online.routes["GET /api/sign-in"](request)).value.clientId, address);
   for (const origin of ["http://talksoon.at", "http://localhost:4362", "https://talksoon.at/"])
-    assert.throws(() => createRealSignIn({ origin, service: SERVICE, identity, invited: new Set(), sessions }), origin);
+    assert.throws(() => createRealSignIn({ origin, service: SERVICE, identity, opening: opening(), sessions }), origin);
 });
 
 test("looking someone up only goes to public addresses, stays small, and won't be sent elsewhere", async () => {
@@ -420,17 +466,17 @@ test("signing in over and over is refused before anything is looked up", async (
   const { find } = identity;
   identity.find = (who) => (looked++, find(who));
   const start = (headers) => call("POST", "/api/sign-in", { input: { who: "robin.test" }, headers });
-  for (let i = 0; i < 10; i++) assert.equal((await start()).status, 200);
+  for (let i = 0; i < 30; i++) assert.equal((await start()).status, 200);
   // Saying it comes from somewhere else doesn't help.
   for (const headers of [{}, { "cf-connecting-ip": "192.0.2.9" }, { "x-forwarded-for": "192.0.2.9" }]) {
     const { status, body, headers: answer } = await start(headers);
     assert.deepEqual([status, body.error, answer.get("retry-after")], [429, "TooManyTries", "60"]);
   }
-  assert.equal(looked, 10);
+  assert.equal(looked, 30);
 
   // Finishing is counted on its own, and a wrong token counts too.
   const cookie = await signIn(ROBIN);
-  for (let i = 0; i < 19; i++) assert.equal((await call("POST", "/api/session", { input: { token: "made-up" } })).status, 401);
+  for (let i = 0; i < 59; i++) assert.equal((await call("POST", "/api/session", { input: { token: "made-up" } })).status, 401);
   assert.equal((await call("POST", "/api/session", { input: { token: await token() } })).status, 429);
   // Whoever is signed in already can carry on, and sign out.
   assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie })).status, 200);

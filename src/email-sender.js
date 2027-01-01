@@ -52,7 +52,7 @@ const notSent = (error) =>
     ? error
     : problem("Nothing was sent", { refused: true, code: "NotReady" });
 
-// `binding` is Cloudflare's. `allowed(address)` says whether this site may email
+// `binding` is Cloudflare's. `allowed(address, did)` says whether this site may email
 // an address at all: anywhere but the live site, that's only our own.
 export function createEmailSender({ binding, allowed, timeout = 30_000 }) {
   if (typeof binding?.send !== "function") throw new Error("No way to send email");
@@ -60,10 +60,10 @@ export function createEmailSender({ binding, allowed, timeout = 30_000 }) {
 
   return {
     // `email` comes from emails.js.
-    async send({ to, email, askLedger, stillAllowed }) {
+    async send({ to, did, email, askLedger, stillAllowed }) {
       let message;
       try {
-        if (allowed(to) !== true) throw problem("Not allowed here", { final: true, code: "NotAllowedHere" });
+        if (allowed(to, did) !== true) throw problem("Not allowed here", { final: true, code: "NotAllowedHere" });
         const [, name, address] = email.from.match(/^(.+) <(.+)>$/);
         message = {
           to,

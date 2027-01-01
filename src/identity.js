@@ -34,6 +34,10 @@ function didKey({ type, publicKeyMultibase }) {
   return formatDidKey(OLDER[type], multibaseToBytes(publicKeyMultibase));
 }
 
+// What someone typed or pasted, without spaces, the "@", or characters nobody can
+// see. Some apps add those when a handle is copied.
+export const tidyHandle = (typed) => String(typed ?? "").replace(/[\s\p{C}]/gu, "").replace(/^@/, "");
+
 // `localHandles` is an account host on this computer that knows the made-up
 // handles. Only for testing.
 export function createIdentity({ plcUrl = "https://plc.directory", localHandles, fetch }) {
@@ -60,7 +64,7 @@ export function createIdentity({ plcUrl = "https://plc.directory", localHandles,
     document,
     // The DID for what someone typed, or null.
     async find(typed) {
-      const who = String(typed ?? "").trim().replace(/^@/, "");
+      const who = tidyHandle(typed);
       if (isDid(who)) return who;
       const did = await didOf(who.toLowerCase()).catch(() => null);
       return isDid(did) ? did : null;

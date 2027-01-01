@@ -35,7 +35,7 @@ function setup() {
   s.status = () => s.db.all("SELECT channel, status, tries, reason FROM deliveries ORDER BY channel").map((d) => `${d.channel} ${d.status} ${d.tries} ${d.reason}`);
   return s;
 }
-const TESTING = { status: 409, message: /still being tested/ };
+const TESTING = { status: 409, message: /isn't open to everyone/ };
 const BUSY = { status: 503, message: /can't send emails right now/ };
 
 test("only listed addresses and people who can sign in can be reached", () => {

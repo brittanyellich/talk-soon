@@ -24,7 +24,6 @@ const settings = {
   ...JSON.parse(readFileSync(keysFile, "utf8")),
   ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, INVITED_DIDS: ROBIN, DM_ACCOUNT_DID: US,
   ALLOWED_EMAILS: "robin@example.com", EMAILS_PER_DAY: "200",
-  OPEN_TO_EVERYONE: "yes", // Left over by mistake. It changes nothing.
   ADMIN_OPEN_ON: new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }),
   ...(forceOff !== undefined && { FORCE_OFF: forceOff }),
 };
@@ -54,7 +53,7 @@ const site :Workerd.Worker = (
     (name = "OFFICE", durableObjectNamespace = "Office"),
     (name = "LEDGER", durableObjectNamespace = "Ledger"),
     ${service("EMAIL", "Email")},
-    ${["SIGN_IN_STARTS", "SIGN_IN_FINISHES"].map((name) => service(name, "Few")).join(", ")},
+    ${service("SIGN_IN_STARTS", "Thirty")}, ${service("SIGN_IN_FINISHES", "Sixty")}, ${service("DM_CHECKS", "Ten")},
     ${["ACCOUNT_REQUESTS", "ALL_REQUESTS"].map((name) => service(name, "Many")).join(", ")},
     ${Object.entries(settings).map(([name, value]) => `(name = ${text(name)}, text = ${text(value)})`).join(",\n    ")},
   ],

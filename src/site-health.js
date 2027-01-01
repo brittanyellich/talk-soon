@@ -25,11 +25,11 @@ export function createSiteHealth({ host, health, office, now = Date.now }) {
     }
   }
   return async (request) => {
-    const isHealth = request.method === "GET" && new URL(request.url).pathname === "/health" && request.headers.get("host") === host;
+    const isHealth = ["GET", "HEAD"].includes(request.method) && new URL(request.url).pathname === "/health" && request.headers.get("host") === host;
     if (!isHealth) return office(request);
     // Kept for a minute, so many requests can't keep the office busy.
     if (now() >= kept.until) kept = { ...(await howItIs()), until: now() + MINUTE };
-    return new Response(kept.text, {
+    return new Response(request.method === "HEAD" ? null : kept.text, {
       status: kept.status,
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" },
     });

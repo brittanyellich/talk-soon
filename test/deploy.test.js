@@ -29,7 +29,7 @@ const good = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const bad = (stderr = "It broke") => ({ code: 1, stdout: "", stderr });
 
 // `says` changes what a command answers. `answers` are what the person types.
-function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) => text, again = false } = {}) {
+function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) => text, again = false, bindings } = {}) {
   const root = mkdtempSync(join(tmpdir(), "talk-soon-test-"));
   t.after(() => rmSync(root, { recursive: true }));
   const committed = readFileSync(join(ROOT, "wrangler.live.jsonc"), "utf8")
@@ -62,7 +62,7 @@ function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) =>
     s.looked.push([path, token]);
     const answer = cloudflare[path.split("/").filter((part) => part !== "talk-soon").at(-1)] ?? [200];
     if (answer instanceof Error) throw answer;
-    return { status: answer[0], codes: answer.slice(1) };
+    return { status: answer[0], codes: answer.slice(1), ...(bindings && path.endsWith("/settings") && { bindings }) };
   };
   s.check = () => check(shared);
   s.deploy = () => deploy({ ...shared, ask, get, again, newKeys: async () => (s.keys = await makeKeys()) });
@@ -446,6 +446,45 @@ test("what's uploaded is what was checked, even if something changes during the 
       { status: later(good(), good("?? extra.js\n")) }, { status: later(good(), bad()) },
     ]) makesKeys.push((await refuses(t, { again, says }, isChanged)).keys);
     assert.ok(makesKeys.every((keys) => keys === undefined), "no keys were made");
+  }
+});
+
+test("--again leaves OPEN_TO_EVERYONE alone, and says if it's set", async (t) => {
+  const plain = { name: "ADMIN_OPEN_ON", type: "plain_text" };
+  const secret = { name: "OPEN_TO_EVERYONE", type: "secret_text" };
+  for (const [isSet, bindings, note] of [
+    [true, [plain, secret], /^OPEN_TO_EVERYONE is set\. It stays set\./m],
+    [true, undefined, /^OPEN_TO_EVERYONE is set\. It stays set\./m],
+    [false, [plain], /^OPEN_TO_EVERYONE isn't set, so only people on the invite list can sign in\.$/m],
+    [false, [], /^OPEN_TO_EVERYONE isn't set, so/m],
+    [false, undefined, /^OPEN_TO_EVERYONE isn't set as a secret\. We couldn't check if it's there as plain text\./m],
+  ]) {
+    const s = setup(t, { again: true, bindings, says: { list: good(listOf(isSet ? [...KEYS, "OPEN_TO_EVERYONE"] : KEYS)) } });
+    await s.deploy();
+    assert.match(s.shown.find((text) => text.includes("Ready to upload")), note);
+    assert.equal(s.shown.join("\n").match(/^.*OPEN_TO_EVERYONE/gm).length, 1);
+    assert.ok(!s.upload().args.some((arg) => /OPEN|keep/.test(arg)) && s.upload().input === undefined);
+  }
+});
+
+test("--again stops if OPEN_TO_EVERYONE would be removed", async (t) => {
+  for (const type of ["plain_text", "json"]) {
+    const { after, questions } = await refuses(t, { again: true, bindings: [{ name: "OPEN_TO_EVERYONE", type }] }, /^OPEN_TO_EVERYONE isn't saved as a Secret.*add it again as a Secret/);
+    assert.deepEqual([after, questions], [ALL.slice(0, 5), ["token hidden", "account"]]);
+  }
+});
+
+test("looking at the settings keeps only names and types, and only if they're clear", async (t) => {
+  let result;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ success: true, errors: [], result }));
+  const settings = () => look("/accounts/a/workers/scripts/talk-soon/settings", TOKEN);
+  const list = [{ name: "OPEN_TO_EVERYONE", type: "plain_text", text: "made-up value" }, { name: "LEDGER_KEY", type: "secret_text" }];
+  result = { bindings: list, other: "made-up value" };
+  assert.deepEqual(await settings(), { status: 200, codes: [], bindings: [{ name: "OPEN_TO_EVERYONE", type: "plain_text" }, { name: "LEDGER_KEY", type: "secret_text" }] });
+  assert.deepEqual(await look("/accounts/a/workers/scripts/talk-soon/bindings", TOKEN), { status: 200, codes: [] });
+  for (const odd of [undefined, null, {}, [], { bindings: null }, { bindings: { a: 1 } }, { bindings: [null] }, { bindings: [...list, { name: "A" }] }, { bindings: [{ type: "plain_text" }] }, { bindings: "made-up value" }]) {
+    result = odd;
+    assert.deepEqual(await settings(), { status: 200, codes: [] }, JSON.stringify(odd));
   }
 });
 

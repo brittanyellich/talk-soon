@@ -10,7 +10,9 @@ const upTo = (most, counts = new Map()) =>
       return { success: count <= most };
     }
   };
-export const Few = upTo(10);
+export const Ten = upTo(10);
+export const Thirty = upTo(30);
+export const Sixty = upTo(60);
 export const Many = upTo(10_000);
 export class Email extends WorkerEntrypoint {
   async send({ to, from, subject, text }) {

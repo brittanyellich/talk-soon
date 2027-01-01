@@ -17,13 +17,16 @@ const READS = {
 };
 
 // Asks Cloudflare one thing, and changes nothing. Answers the status, and the
-// numbers of any errors.
+// numbers of any errors. For the settings, also the name and type of each one, if
+// it says. Plain ones come with what they're set to, so nothing else is kept.
 export async function look(path, token) {
   const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
     headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(30_000),
   });
   const body = await res.json().catch(() => ({}));
-  return { status: res.status, codes: (Array.isArray(body?.errors) ? body.errors : []).map((error) => error?.code).filter(Number.isInteger) };
+  const list = path.endsWith("/settings") && res.status === 200 ? body?.result?.bindings : undefined;
+  const isClear = Array.isArray(list) && list.every((one) => typeof one?.name === "string" && typeof one.type === "string");
+  return { status: res.status, ...(isClear && { bindings: list.map(({ name, type }) => ({ name, type })) }), codes: (Array.isArray(body?.errors) ? body.errors : []).map((error) => error?.code).filter(Number.isInteger) };
 }
 
 // Checks the token by itself first, and goes no further if that fails. So a
