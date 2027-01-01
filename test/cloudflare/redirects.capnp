@@ -10,6 +10,6 @@ const config :Workerd.Config = (
 const site :Workerd.Worker = (
   modules = [(name = "worker.js", esModule = embed "../../dist/tests/redirects.js")],
   compatibilityDate = "2026-12-31",
-  compatibilityFlags = ["nodejs_compat", "global_fetch_strictly_public"],
+  compatibilityFlags = ["global_fetch_strictly_public"],
   globalOutbound = "outside",
 );

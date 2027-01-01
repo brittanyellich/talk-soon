@@ -6,6 +6,7 @@ import { createFakeHost } from "./fake-host.js";
 import { openDatabase } from "./node-database.js";
 import { ADMIN, PEOPLE } from "./people.js";
 import { createPretendSignIn, testRoutes } from "./pretend.js";
+import { openLocalLedger } from "./local-ledger.js";
 import { createReminders } from "./reminders.js";
 import { createFakeSenders } from "./senders.js";
 import { startApp, startHost } from "./server.js";
@@ -17,7 +18,7 @@ const PORT = Number(process.env.PORT ?? 4310);
 const HOST_PORT = PORT + 1;
 const appUrl = `http://localhost:${PORT}`;
 const hostUrl = `http://localhost:${HOST_PORT}`;
-const FILES = ["host.json", "outbox.json", "clock.json", "reminders.db", "reminders.db-journal"];
+const FILES = ["host.json", "outbox.json", "clock.json", "reminders.db", "reminders.db-journal", "ledger.db", "ledger.db-journal"];
 
 if (process.argv.includes("--reset")) {
   for (const name of FILES) rmSync(`${DATA}/${name}`, { force: true });
@@ -47,7 +48,9 @@ const senders = createFakeSenders({
 });
 // Shows the app as it is on a site with no way to send reminders.
 const cannotSend = process.argv.includes("--cannot-send");
+const { ledger, clear: clearLedger } = openLocalLedger({ file: `${DATA}/ledger.db`, now: clock.now });
 const reminders = createReminders({
+  ledger,
   db: openDatabase(`${DATA}/reminders.db`),
   now: clock.now,
   senders: cannotSend ? {} : senders,
@@ -91,6 +94,7 @@ const test = {
     host.clear();
     senders.clear();
     reminders.clear();
+    clearLedger();
     clock.reset();
     asleep = false;
     return state();
@@ -107,6 +111,8 @@ try {
   process.exit(1);
 }
 await reminders.start();
+// Online this happens once a day. Here it also finishes what an older copy left.
+await reminders.settleChanges();
 setInterval(() => wake().catch((e) => console.error(`reminders: ${e.name}`)), 2000);
 console.log(`Talk Soon is running at ${appUrl}
 Everything here is made up. Nothing is sent. Press Ctrl+C to stop.`);

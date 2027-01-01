@@ -105,7 +105,7 @@ export async function runTool({ name, input, did, call, reminders, now, appUrl }
         // Saving takes a moment. A newer "off" or a deletion wins.
         const undone = ["account", sealed.letter.key].some((what) => request.stopped.has(what));
         // Also on a retry, in case the first try stopped before this.
-        if (!undone && !isOpened(sealed.letter)) reminders.set(did, sealed.letter.key, { opensOn, timeZone });
+        if (!undone && !isOpened(sealed.letter)) await reminders.set(did, sealed.letter.key, { opensOn, timeZone });
         return sealed;
       });
       if (isNew) reminders.countSealed("agent");

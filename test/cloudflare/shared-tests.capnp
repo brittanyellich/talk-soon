@@ -12,9 +12,11 @@ const config :Workerd.Config = (
 const site :Workerd.Worker = (
   modules = [(name = "worker.js", esModule = embed "../../dist/tests/shared-tests.js")],
   compatibilityDate = "2026-12-31",
-  compatibilityFlags = ["nodejs_compat", "global_fetch_strictly_public"],
+  compatibilityFlags = ["global_fetch_strictly_public"],
   globalOutbound = "outside",
-  durableObjectNamespaces = [(className = "Tests", uniqueKey = "tests", enableSql = true)],
+  durableObjectNamespaces = [
+    (className = "Tests", uniqueKey = "tests", enableSql = true),
+    (className = "TestLedger", uniqueKey = "ledgers", enableSql = true)],
   durableObjectStorage = (localDisk = "databases"),
-  bindings = [(name = "TESTS", durableObjectNamespace = "Tests")],
+  bindings = [(name = "TESTS", durableObjectNamespace = "Tests"), (name = "LEDGERS", durableObjectNamespace = "TestLedger")],
 );

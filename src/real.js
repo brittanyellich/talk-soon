@@ -6,6 +6,7 @@ import { readAdmins } from "./admins.js";
 import { createIdentity } from "./identity.js";
 import { openDatabase } from "./node-database.js";
 import { createRealSignIn } from "./real-sign-in.js";
+import { openLocalLedger } from "./local-ledger.js";
 import { createReminders } from "./reminders.js";
 import { createFakeSenders } from "./senders.js";
 import { startApp } from "./server.js";
@@ -22,7 +23,7 @@ const now = Date.now;
 const db = openDatabase(`${DATA}/reminders.db`);
 const senders = createFakeSenders({
   file: `${DATA}/outbox.json`, people: [...invited].map((did) => ({ did, dms: "all" })), now });
-const reminders = createReminders({ db, now, senders, appUrl: origin });
+const reminders = createReminders({ db, now, ledger: openLocalLedger({ file: `${DATA}/ledger.db`, now }).ledger, senders, appUrl: origin });
 const identity = createIdentity({ plcUrl, localHandles });
 const sessions = createSessions({ db, now, service: SERVICE, identity });
 await startApp({

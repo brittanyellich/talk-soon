@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createAgentGuide } from "../src/agent-guide.js";
 import { createFakeHost } from "../src/fake-host.js";
+import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
 import { createPretendSignIn } from "../src/pretend.js";
@@ -35,7 +36,7 @@ async function start(t, { space = true, canSend = true } = {}) {
   const senders = canSend ? createFakeSenders({ people: PEOPLE, now }) : {};
   const logged = [];
   const log = (...parts) => logged.push(parts.join(" "));
-  const reminders = createReminders({ db: openDatabase(join(dir, "r.db")), now, senders, appUrl: "http://localhost:1", log });
+  const reminders = createReminders({ ledger: openLocalLedger({ now }).ledger, db: openDatabase(join(dir, "r.db")), now, senders, appUrl: "http://localhost:1", log });
   // Tests swap this to make the account host misbehave.
   const s = { time, host, senders, reminders, logged, dir, callHost: host.call };
   const server = await startApp({
@@ -120,7 +121,7 @@ test("sealing by agent: saved in the account, counted as an agent's, with the us
   assert.match(reminder, /will get a reminder/);
   assert.equal((await s.letters().envelope(key)).opensOn, "2027-06-30");
   assert.deepEqual(s.reminders.list(robin).map((r) => r.letter), [key]);
-  s.reminders.setDelivery(robin, false);
+  await s.reminders.setDelivery(robin, false);
   assert.match((await s.use(token, "create_letter", draft())).reminder, /No reminder/);
   const totals = s.reminders.totals();
   assert.deepEqual([totals.sealed_agent, totals.sealed_browser], [3, 0]);
@@ -138,7 +139,7 @@ test("a retry finds the first letter; changed words or date are refused", async 
   for (const change of [{ text: "Other words" }, { opens_on: "2028-01-01" }, { time_zone: "UTC" }])
     assert.match((await s.use(token, "create_letter", { ...letter, ...change })).problem, /already used/);
   // Stopped after saving the letter but before saving the reminder.
-  s.reminders.remove(robin, key);
+  await s.reminders.remove(robin, key);
   // Also from a new connection, with the id in capitals.
   const again = await s.use(await s.connect(), "create_letter", { ...letter, id: letter.id.toUpperCase() });
   assert.equal(again.saved, "already_saved");
@@ -162,7 +163,7 @@ test("the reply about a reminder is about that letter", async (t) => {
   await s.reminders.setDm(robin, true);
   const letter = draft();
   const { key } = await s.use(token, "create_letter", letter);
-  s.reminders.turn(robin, key, { on: false, opensOn: letter.opens_on, timeZone: zone });
+  await s.reminders.turn(robin, key, { on: false, opensOn: letter.opens_on, timeZone: zone });
   const again = await s.use(token, "create_letter", letter);
   assert.equal(again.saved, "already_saved");
   assert.equal(again.reminder, "No reminder is set for this letter.");
@@ -177,12 +178,12 @@ test("turning off or deleting something while a letter is being saved wins", asy
     "removed the reminder": () => s.reminders.remove(robin, key),
     "turned off the reminder": () => s.reminders.turn(robin, key, { on: false, opensOn: letter.opens_on, timeZone: zone }),
     "deleted the account, then turned DMs back on": async () => {
-      s.reminders.forget(robin);
+      await s.reminders.forget(robin);
       await s.reminders.setDm(robin, true);
     },
   };
   for (const [what, change] of Object.entries(changes)) {
-    s.reminders.forget(robin);
+    await s.reminders.forget(robin);
     await s.reminders.setDm(robin, true);
     const token = await s.connect();
     s.callHost = async (did, name, input) => {
@@ -231,7 +232,7 @@ test("lists never read or give the words, and split upcoming from past", async (
   const added = await letters.addPast({ text: MARK, deliveredOn: "2020-01-01", writtenOn: "2019-01-01", timeZone: zone, now: s.time.now });
   const test = await letters.sealTest({ text: MARK, arrivesAt: s.time.now + 3e5, timeZone: zone, now: s.time.now });
   await s.reminders.setDm(robin, true);
-  s.reminders.addTest(robin, test.key, zone);
+  await s.reminders.addTest(robin, test.key, zone);
   s.host.requests.length = 0;
   const upcoming = (await s.use(token, "list_future_letters", {})).letters;
   const past = (await s.use(token, "list_past_letters")).letters;
@@ -371,11 +372,11 @@ test("keys from the browser and from agents both work for reminders", async (t) 
   const s = await start(t);
   await s.reminders.setDm(robin, true);
   const when = { opensOn: "2027-06-30", timeZone: zone };
-  s.reminders.set(robin, newKey(s.time.now), when);
-  s.reminders.set(robin, await keyFromId(robin, "a"), when);
+  await s.reminders.set(robin, newKey(s.time.now), when);
+  await s.reminders.set(robin, await keyFromId(robin, "a"), when);
   assert.equal(s.reminders.list(robin).length, 2);
   for (const bad of ["a".repeat(14), "a".repeat(27), "A".repeat(26)])
-    assert.throws(() => s.reminders.set(robin, bad, when), /letter key/);
+    await assert.rejects(s.reminders.set(robin, bad, when), /letter key/);
 });
 
 test("one letter with a date we can't read doesn't stop an agent from listing the rest", async (t) => {

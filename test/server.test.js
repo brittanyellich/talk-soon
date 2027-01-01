@@ -5,6 +5,7 @@ import { request } from "node:http";
 import { connect } from "node:net";
 import test from "node:test";
 import { readAdmins } from "../src/admins.js";
+import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
 import { createPretendSignIn, testRoutes } from "../src/pretend.js";
@@ -15,7 +16,7 @@ import { PRESETS } from "../src/shared/dates.js";
 
 async function start(t, admins = new Set([ADMIN]), pick = (senders) => senders) {
   const senders = pick(createFakeSenders({ people: PEOPLE, now: Date.now }));
-  const reminders = createReminders({ db: openDatabase(), now: Date.now, senders, appUrl: "http://localhost:1" });
+  const reminders = createReminders({ ledger: openLocalLedger({ now: Date.now }).ledger, db: openDatabase(), now: Date.now, senders, appUrl: "http://localhost:1" });
   const server = await startApp({ reminders, signIn: createPretendSignIn(PEOPLE), admins, clock: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
   const base = `http://localhost:${server.address().port}`;
@@ -27,7 +28,7 @@ async function start(t, admins = new Set([ADMIN]), pick = (senders) => senders) 
     });
     return { status: res.status, body: await res.json() };
   };
-  return Object.assign(call, { base });
+  return Object.assign(call, { base, reminders });
 }
 
 test("the admin page answers only the admin, and hides itself from everyone else", async (t) => {
@@ -216,7 +217,7 @@ test("the home page can be read without running the app", async (t) => {
 });
 
 test("without the made-up parts, there are no test controls and nobody can pretend to be someone", async (t) => {
-  const reminders = createReminders({
+  const reminders = createReminders({ ledger: openLocalLedger({ now: Date.now }).ledger,
     db: openDatabase(), now: Date.now, senders: createFakeSenders({ people: PEOPLE, now: Date.now }), appUrl: "http://localhost:1" });
   const refuse = () => { throw Object.assign(new Error("Sign in first."), { status: 401 }); };
   const server = await startApp({
@@ -290,4 +291,11 @@ test("a site that can't send refuses DMs and email, and its admin can still add 
   const { body } = await call("GET", "/api/admin", ADMIN);
   assert.deepEqual([body.pretend, body.tests.length], [true, 1]);
   assert.equal((await (await start(t))("GET", "/api/admin", ADMIN)).body.pretend, false);
+});
+
+test("until the database and the ledger agree, only our own files are answered", async (t) => {
+  const { reminders, base } = await start(t);
+  reminders.ready = async () => { throw Object.assign(new Error("Closed"), { status: 503, code: "TryLater" }); };
+  for (const path of ["/api/settings", "/api/admin", "/mcp", "/api/nothing"]) assert.equal((await fetch(`${base}${path}`)).status, 503, path);
+  for (const path of ["/", "/app.js"]) assert.equal((await fetch(`${base}${path}`)).status, 200, path);
 });

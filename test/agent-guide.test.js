@@ -6,6 +6,7 @@ import test from "node:test";
 import { RULES, createAgentGuide } from "../src/agent-guide.js";
 import { TOOLS } from "../src/agent-tools.js";
 import { createFakeHost } from "../src/fake-host.js";
+import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { PEOPLE } from "../src/people.js";
 import { createPretendSignIn } from "../src/pretend.js";
@@ -27,7 +28,7 @@ const robin = PEOPLE[0].did;
 async function start(t, guide) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
   const now = () => Date.parse("2026-12-31T20:00:00Z");
-  const reminders = createReminders({
+  const reminders = createReminders({ ledger: openLocalLedger({ now }).ledger,
     db: openDatabase(join(dir, "r.db")), now, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
   const server = await startApp({
     reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0,
@@ -41,7 +42,7 @@ async function start(t, guide) {
   const mcp = (query, headers) => fetch(`${base}/mcp${query}`, {
     method: "POST", headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
-  return { base, reminders, get, mcp, token: reminders.addAgent(robin, "Helper").token };
+  return { base, reminders, get, mcp, token: (await reminders.addAgent(robin, "Helper")).token };
 }
 
 test("before the online sign-in exists, nothing says an agent can connect", async (t) => {

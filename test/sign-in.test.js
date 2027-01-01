@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { P256Keypair, Secp256k1Keypair } from "@atproto/crypto";
 import { createIdentity } from "../src/identity.js";
+import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { createRealSignIn } from "../src/real-sign-in.js";
 import { createReminders } from "../src/reminders.js";
@@ -31,7 +32,7 @@ async function setup(t) {
   };
   const db = openDatabase();
   const clock = { now: () => now };
-  const reminders = createReminders({ db, now: clock.now, senders: createFakeSenders({ people: [], now: clock.now }), appUrl: "http://127.0.0.1:1" });
+  const reminders = createReminders({ ledger: openLocalLedger({ now: clock.now }).ledger, db, now: clock.now, senders: createFakeSenders({ people: [], now: clock.now }), appUrl: "http://127.0.0.1:1" });
   const sessions = createSessions({ db, now: clock.now, service: SERVICE, identity });
   let id = 0;
   const token = (did = ROBIN, change = {}, { key = keys[did], head } = {}) => {
