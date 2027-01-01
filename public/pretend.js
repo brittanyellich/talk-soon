@@ -81,7 +81,7 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
         ? el("ol", { class: "outbox", id: "outbox" }, state.outbox.map((m) => {
             const [text, link] = m.text.split(/ (?=http)/);
             return el("li", {}, `${m.channel === "dm" ? "DM" : "Email"} to ${m.to}: ${text} `,
-              el("a", { href: new URL(link).hash }, "Open link"));
+              el("a", { href: `/${new URL(link).hash}` }, "Open link"));
           }))
         : el("p", { class: "soft" }, "Empty."),
       el("div", { class: "actions" }, el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
