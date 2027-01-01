@@ -637,7 +637,6 @@ function reminderChoices({ api }, settings) {
     async save({ resend = false, instead } = {}) {
       const on = { dm: dm.checked, email: email.checked };
       const to = address.value.trim();
-      if (on.email && !to) throw new Error("Add an email address, or turn email off.");
       const saved = await saveChoices({ api, can, now, resend, instead, want: { dm: on.dm, email: on.email && to } });
       now = saved.settings;
       // Their ticks stay as they are, so they can try again.

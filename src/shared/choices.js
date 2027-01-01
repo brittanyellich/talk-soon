@@ -2,12 +2,13 @@
 // never waits for anything else, because turning DMs on asks Bluesky, and that
 // can fail. Each part is tried even if another one fails.
 //
-// `want` is what they chose, `now` is the last thing the server told us, and
-// `can` is what this site can send. What they chose before is kept for a way
-// that's missing for now. `resend` sends an unconfirmed address a new link.
-// `instead` says what they can do when something they asked for can't be turned on.
-// It's given the ways that failed ("dm", "email" or both), and whether they asked for
-// another way too. Without it, they're told to try again later if it's paused.
+// `want` is what they chose. Its `email` is an address, "" if they left it blank, or
+// false. `now` is the last thing the server told us, and `can` is what this site can
+// send. What they chose before is kept for a way that's missing for now. `resend`
+// sends an unconfirmed address a new link. `instead` says what they can do when
+// something they asked for can't be turned on. It's given the ways that failed ("dm",
+// "email" or both), and whether they asked for another way too. Without it, they're
+// told to try again later if it's paused.
 // Gives what the server has now, and what to tell them if anything failed.
 export async function saveChoices({ api, can, want, now, resend = false, instead }) {
   const done = [];
@@ -31,15 +32,19 @@ export async function saveChoices({ api, can, want, now, resend = false, instead
   const removeEmail = () => part(["DELETE", "/api/email"], "Your email address is removed.", "We couldn't remove your email address.");
 
   if (can.dm && !want.dm) await part(["PUT", "/api/dm", { on: false }], "DMs are off.", "We couldn't turn DMs off.");
+  // Blank means they want email, so the address they have stays.
+  const noEmail = can.email && want.email === false;
   const hadEmail = !!now.email;
-  if (can.email && !want.email && hadEmail) await removeEmail();
+  if (noEmail && hadEmail) await removeEmail();
   // Another tab may have changed something since this page opened.
   if (!heard)
     try {
       now = await api("GET", "/api/settings");
       heard = true;
     } catch {}
-  if (can.email && !want.email && !hadEmail && now.email) await removeEmail();
+  // If we can't tell whether there's an address, it's removed to be sure.
+  if (noEmail && !hadEmail && (now.email || !heard)) await removeEmail();
+  if (can.email && want.email === "") failed.push("Add an email address, or turn email off.");
   if (can.email && want.email && (resend || want.email !== now.email))
     await part(["PUT", "/api/email", { email: want.email }], "Your email address is saved.", "We couldn't save your email address.", "email");
   // Only when it's a change, because this is the one that asks Bluesky.

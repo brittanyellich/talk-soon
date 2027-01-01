@@ -124,3 +124,27 @@ test("if DMs can't be turned on for any other reason, it says how to seal the le
   assert.equal((await setup().save({ dm: false, email: "typo" }, { instead: sealWithout })).problem,
     "We couldn't save your email address. That doesn't look like an email address.");
 });
+
+test("an address another tab added is removed even if we can't ask what's saved", async () => {
+  for (const emailConfirmed of [false, true]) {
+    const s = setup({ dm: true, broken: ["GET /api/settings"] });
+    Object.assign(s.server, { email: ADDRESS, emailConfirmed });
+    const { problem, settings } = await s.save({ dm: true, email: false });
+    assert.deepEqual([problem, settings.email, s.server.email], [null, null, null]);
+    assert.ok(s.asked.indexOf("DELETE /api/email") < s.asked.indexOf("PUT /api/dm on") || !s.asked.includes("PUT /api/dm on"));
+  }
+  // If that fails too, they hear about it, and the letter isn't sealed.
+  const s = setup({ dm: true, broken: ["GET /api/settings", "DELETE /api/email"] });
+  s.server.email = ADDRESS;
+  assert.match((await s.save({ dm: true, email: false })).problem, /We couldn't remove your email address\./);
+});
+
+test("leaving the address blank still turns DMs off, and keeps the address there was", async () => {
+  for (const email of [null, ADDRESS]) {
+    const s = setup({ dm: true, email });
+    const { problem } = await s.save({ dm: false, email: "" });
+    assert.equal(problem, "DMs are off. Add an email address, or turn email off.");
+    assert.deepEqual([s.server.dm, s.server.email], [false, email]);
+    assert.deepEqual(s.asked.filter((name) => name.endsWith("/api/email")), []);
+  }
+});
