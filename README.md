@@ -19,7 +19,7 @@ Open http://localhost:4310. You start signed out, on the home page. **Test contr
 - turn the reminder server off and on
 - read the pretend DMs and emails
 
-Sign in as Morgan to see the admin page: totals, and test letters that arrive in 5 minutes.
+Sign in as Morgan to see the admin page, at http://localhost:4310/admin: totals, and test letters that arrive in 5 minutes.
 
 Agents are hidden and refused until they can connect online. To try the agent tools, run `npm start -- --preview-agents`. Write one letter in the browser, then open **Settings**, connect an agent, and run the command it shows. It works on made-up letters only. The page people can share is at http://localhost:4310/agents.
 
@@ -32,6 +32,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
+- `src/cloudflare-login.js`: online, checks that a request came through Cloudflare's login. Not used on this computer
 - `src/agent-tools.js` and `src/mcp.js`: the four agent tools
 - `src/agent-guide.js`: everything agents are told, in one place
 - `docs/records.md`: the record format, for other apps
