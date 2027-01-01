@@ -161,6 +161,110 @@ test("a change between reading the letter and asking again wins", async (t) => {
   assert.deepEqual(await s.have(), [august]);
 });
 
+// Holds the ledger's answer to one change, until `go`.
+const hold = (s, which) => {
+  const held = {};
+  const wait = new Promise((resolve, reject) => Object.assign(held, { go: resolve, lose: () => reject(new Error("No answer")) }));
+  held.started = new Promise((resolve) => {
+    s.hold = (change) => which(change) ? (resolve(), wait) : undefined;
+  });
+  return held;
+};
+const isJuly = ({ kind, value }) => kind === "date" && value.opensOn === july;
+
+test("moving a letter back while the first move is still being saved", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  const held = hold(s, isJuly);
+  const first = s.move(letter, july);
+  await held.started;
+  await s.move(letter, june); // The server still has June, but July is on its way.
+  held.go();
+  await first;
+  assert.deepEqual(await s.have(), [june]);
+  assert.equal((await s.letters.envelope(letter.key)).opensOn, june);
+});
+
+test("moving a letter back after the first move's answer got lost", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  const held = hold(s, isJuly);
+  const first = s.move(letter, july);
+  await held.started;
+  held.lose();
+  await assert.rejects(first, { status: 503 });
+  s.hold = undefined;
+  await assert.rejects(s.old("/api/reminder", letter), refused);
+  let reads = 0;
+  const back = await s.letters.changeDate(letter.key, { opensOn: june, timeZone: zone, now: s.now });
+  await s.set(back, () => (reads++, s.letters.envelope(letter.key)));
+  assert.equal(reads, 1);
+  assert.deepEqual(await s.have(), [june]);
+  // It's settled now, so asking for the same again does nothing.
+  await s.old("/api/reminder", back);
+});
+
+test("a move that got lost after the letter was read counts too", async (t) => {
+  const s = await start(t);
+  for (const gone of [false, true]) {
+    const letter = await s.write();
+    await s.move(letter, july);
+    await s.move(letter, august);
+    // Without a reminder here, there's nothing to say it's moving.
+    if (gone) await s.api("DELETE", "/api/reminder/waiting", { letter: letter.key, opensOn: august, timeZone: zone });
+    const held = hold(s, isJuly);
+    await assert.rejects(s.set({ ...letter, opensOn: june }, async () => {
+      const read = await s.letters.envelope(letter.key);
+      const moving = s.move(letter, july);
+      await held.started;
+      held.lose();
+      await assert.rejects(moving, { status: 503 });
+      return read;
+    }), refused);
+    s.hold = undefined;
+    assert.deepEqual(await s.have(), gone ? [] : [august]);
+    await s.remove(letter);
+  }
+});
+
+test("an old list can't bring back a reminder whose date can't be read any more", async (t) => {
+  const s = await start(t);
+  const unreadable = (letter) => s.api("DELETE", "/api/reminder/waiting", { letter: letter.key, opensOn: june, timeZone: zone });
+  const letter = await s.write();
+  await unreadable(letter);
+  assert.deepEqual(await s.have(), []);
+  s.now += 9 * HOUR;
+  for (const ask of [s.set, s.turnOn]) {
+    let reads = 0;
+    assert.equal(await ask(letter, async () => (reads++, { ...letter, opensOn: undefined })), null);
+    assert.equal(reads, 1);
+    assert.deepEqual(await s.have(), []);
+  }
+  // The daily job doesn't take it for a choice.
+  s.now += HOUR;
+  await s.reminders.settleChanges();
+  // Once the date can be read, the reminder comes back, on that date, and works.
+  const fixed = await s.letters.changeDate(letter.key, { opensOn: july, timeZone: zone, now: s.now });
+  assert.equal((await s.set(fixed)).opensOn, july);
+  assert.deepEqual(await s.have(), [july]);
+  s.now = Date.parse("2027-08-01T20:00:00Z");
+  await s.reminders.tick();
+  const [{ deliveries }] = (await s.api("GET", "/api/reminders")).reminders;
+  assert.deepEqual(deliveries.map(({ channel, status }) => [channel, status]), [["dm", "sent"]]);
+});
+
+test("one that isn't waiting for that date leaves no mark", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  await s.api("DELETE", "/api/reminder/waiting", { letter: letter.key, opensOn: august, timeZone: zone });
+  assert.deepEqual(await s.have(), [june]);
+  // Nor does one for a letter we've never heard of, so adding it still just works.
+  const other = await s.letters.seal({ text: "Another", opensOn: june, timeZone: zone, now: s.now });
+  await s.api("DELETE", "/api/reminder/waiting", { letter: other.key, opensOn: june, timeZone: zone });
+  await s.old("/api/reminder", other);
+  assert.deepEqual(await s.have(), [june, june]);
+});
+
 test("a deletion that's still being saved counts too", async (t) => {
   const s = await start(t);
   const letter = await s.write();

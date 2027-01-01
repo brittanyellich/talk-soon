@@ -322,7 +322,9 @@ export function createReminders({
   const checkSeen = (did, letter, seen) => {
     if (seen === undefined) return; // One of our own.
     const row = q("SELECT made_restore AS restore, made_count AS count FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
-    const versions = [row, choices.get(did, letter, "reminder"), choices.get(did, letter, "date")]
+    // A move we never heard back about. The ledger may have it.
+    const moving = q("SELECT (SELECT restore FROM office) AS restore, moving AS count FROM reminders WHERE did = ? AND letter = ? AND moving IS NOT NULL").get(did, letter);
+    const versions = [row, moving, ...["reminder", "date", "reread"].map((kind) => choices.get(did, letter, kind))]
       .filter(Boolean).map(({ restore, count }) => [restore, count]).concat(choices.onTheirWay(did, letter));
     if (!versions.length) return; // Nothing here to change.
     const newest = versions.sort(compareVersions).at(-1).join(".");
@@ -728,6 +730,8 @@ export function createReminders({
     // Its day may come, and its reminder fail, while the ledger is saving this.
     // If we never hear back, it keeps its place until the daily job settles it.
     q("UPDATE reminders SET moving = ? WHERE did = ? AND letter = ? AND done = 0 AND test = 0").run(version[1], did, letter);
+    // With no reminder here to say so, this does.
+    if (add) choices.mark(did, letter, version);
     await change(thing, (at) => {
       if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, letter)) refused = makes.date(thing)(at) === false;
       else if (add && wanted(did)) {
@@ -1105,7 +1109,9 @@ export function createReminders({
       const when = { opensOn, timeZone };
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.done || old?.test || !wanted(did)) return;
-      if (old && old.opens_on === opensOn && old.time_zone === timeZone) return;
+      // Nothing to do, unless it's moving to another day. Then this has to be the
+      // newer change, or that one could still win.
+      if (old && old.opens_on === opensOn && old.time_zone === timeZone && old.moving === null) return;
       checkSeen(did, letter, seen);
       if (!old && !fits(did, letter, when)) throw full();
       const before = choices.get(did, letter, "reminder");
@@ -1158,15 +1164,19 @@ export function createReminders({
 
     // For a letter whose date can't be read any more. Only takes away a reminder
     // that's still waiting for the date the app saw. One that was sent or turned
-    // off stays, or it could come back once the date is fixed.
-    removeWaiting(did, letter, { opensOn, timeZone }) {
+    // off stays, or it could come back once the date is fixed. This isn't their
+    // choice, so the reminder is added again once the date can be read. A tab with
+    // an old list has to read the letter first.
+    async removeWaiting(did, letter, { opensOn, timeZone }) {
       checkLetter(letter);
       if (!isDate(opensOn) || !isTimeZone(timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
+      const version = await choices.version();
       together(() => {
         const gone = q(`DELETE FROM reminders WHERE did = ? AND letter = ? AND done = 0 AND test = 0
           AND opens_on = ? AND time_zone = ? RETURNING 1`).get(did, letter, opensOn, timeZone);
         if (!gone) return;
+        choices.mark(did, letter, version);
         stopped(did, letter);
         q("DELETE FROM deliveries WHERE did = ? AND letter = ? AND status = 'pending'").run(did, letter);
       });

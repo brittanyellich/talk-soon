@@ -147,6 +147,13 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     change,
     // The versions of changes to one thing that are still on their way.
     onTheirWay: (did, item) => [...going].filter((other) => other.did === did && other.item === item).map(({ version }) => version),
+    // Notes that a letter changed in a way the ledger doesn't have, or may not. It
+    // isn't anyone's choice: it only makes an older request read the letter again.
+    // The ledger never hears of it, and it's forgotten like a deletion.
+    mark: (did, item, version) =>
+      db.run(`INSERT INTO choices (did, item, kind, restore, count, value, noted, saved) VALUES (?, ?, 'reread', ?, ?, 'deleted', 1, ?)
+        ON CONFLICT (did, item, kind) DO UPDATE SET restore = excluded.restore, count = excluded.count, saved = excluded.saved
+        WHERE (excluded.restore, excluded.count) > (choices.restore, choices.count)`, did, item, ...version, now()),
     later,
     confirm,
     // Whether a restore is unfinished. Throws if the ledger doesn't answer, or
