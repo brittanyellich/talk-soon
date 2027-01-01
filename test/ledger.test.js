@@ -319,7 +319,7 @@ test("if the old key is missing while it's still needed, nothing is sent", () =>
   assert.deepEqual(s.claim(), OK);
 });
 
-test("an old key can go 30 days after its last entry, and no sooner than 61 days", () => {
+test("an old key can go 30 days after its last entry, and no sooner than 63 days", () => {
   const s = setup();
   s.confirm("dm", 2);
   s.open(NEW_KEY, KEY);
@@ -327,7 +327,7 @@ test("an old key can go 30 days after its last entry, and no sooner than 61 days
   assert.deepEqual(old(), [1, false]);
   s.now += 31 * DAY;
   assert.deepEqual(old(), [0, false]);
-  s.now += 30 * DAY - 1;
+  s.now += 32 * DAY - 1; // By now it's been 30 days since its last entry.
   assert.deepEqual(old(), [0, false]);
   s.now += 1;
   assert.deepEqual(old(), [0, true]);
@@ -358,7 +358,7 @@ test("a key that's used again starts over", () => {
   assert.equal(s.ledger.report().oldKeys[0].lastWent, null);
   const canGo = () => (s.ledger.tidy(), s.ledger.report().oldKeys.map((k) => k.canGo));
   assert.deepEqual(canGo(), [false]);
-  s.now += 61 * DAY - 1;
+  s.now += 63 * DAY - 1;
   s.open(NEW_KEY, KEY); // A restart doesn't start it over.
   assert.deepEqual(canGo(), [false]);
   s.now += 1;

@@ -601,3 +601,30 @@ test("a tab from before an account was deleted can't bring anything back after t
   await swap(second, undefined);
   await refused(await comeBack(), "the old key is gone");
 });
+
+test("the old key can't go while the note of a deleted account still needs it", async (t) => {
+  const s = await setup(t);
+  const when = { letter: LETTER, opensOn: "2027-06-30", timeZone: "UTC" };
+  let call = await ready(s);
+  await ok(call("PUT", "/api/reminder", when));
+  await ok(call("DELETE", "/api/me"));
+  const swap = async (old) => { Object.assign(s.env, { LEDGER_KEY: "another made-up key ".repeat(3), LEDGER_KEY_OLD: old }); await s.start(); };
+  await swap(ENV.LEDGER_KEY);
+  const notes = () => s.db.all("SELECT * FROM choices WHERE kind = 'reread'").length;
+  const canGo = () => s.ledger.report().oldKeys[0].canGo;
+  const replaced = s.now;
+  let days = 0;
+  while (!canGo()) {
+    assert.ok(++days < 70, "the old key never goes");
+    await s.until(replaced + days * 24 * 60 * MINUTE);
+    if (canGo()) assert.equal(notes(), 0, `it could go after ${days} days, with the note still here`);
+    if (days !== 61) continue;
+    // Almost at the end, an old tab is still refused.
+    assert.equal(notes(), 1);
+    call = await s.signIn();
+    await ok(call("PUT", "/api/dm", { on: true }));
+    assert.equal((await call("PUT", "/api/reminder", when)).body.error, "LetterChanged");
+    assert.deepEqual((await ok(call("GET", "/api/reminders"))).reminders, []);
+  }
+  assert.equal(days, 63);
+});
