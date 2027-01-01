@@ -6,6 +6,8 @@ import { PEOPLE } from "../src/people.js";
 import { createReminders } from "../src/reminders.js";
 import { isUnused, prepareSchema } from "../src/schema.js";
 import { createFakeSenders } from "../src/senders.js";
+import { createPretendSignIn } from "../src/pretend.js";
+import { startApp } from "../src/server.js";
 import { askForReminder } from "../src/shared/letters.js";
 
 // The main database (the office) is lost for good, and we name a new, empty one
@@ -37,6 +39,7 @@ function setup(t) {
     if (s.lose?.(about, "question")) throw new Error("Lost");
     const answer = structuredClone(s.ledger[name](...input));
     if (s.lose?.(about, "answer")) throw new Error("Lost");
+    await s.slow?.(about);
     return answer;
   };
   s.office = (db = openDatabase()) => {
@@ -85,6 +88,23 @@ function setup(t) {
   t.after(() => { for (const db of new Set(s.open)) db.close(); });
   return s;
 }
+// Holds the ledger's next answer to this, until `go`. `lookAll` is about what it
+// still has.
+function holdAnswer(s, question = "lookAll") {
+  const held = {};
+  held.started = new Promise((started) => {
+    s.slow = (about) => {
+      if (about !== question) return;
+      s.slow = undefined;
+      started();
+      return new Promise((go) => (held.go = go));
+    };
+  });
+  return held;
+}
+// Everything saved that says who someone is.
+const about = (did, { db }) => db.all("SELECT name FROM sqlite_schema WHERE type = 'table'").flatMap(({ name }) =>
+  db.all(`SELECT * FROM "${name}"`).filter((row) => Object.values(row).some((value) => String(value).includes(did))).map((row) => ({ table: name, ...row })));
 // One that's been in use, with everything on.
 async function inUse(t) {
   const s = setup(t);
@@ -474,6 +494,94 @@ test("if the ledger doesn't say whether an account was deleted, nothing is added
     await assert.rejects(old(), CHANGED, when);
     office = s.office(office.db);
   }
+});
+
+test("a newer request wins while an older one waits to hear what the ledger has", async (t) => {
+  for (const again of [false, true])
+    for (const [older, newer, left] of [
+      [["PUT", "/api/dm", { on: true }], ["PUT", "/api/dm", { on: false }], 0],
+      [["PUT", "/api/dm", { on: true }], ["PUT", "/api/delivery", { on: false }], 0],
+      [["PUT", "/api/dm", { on: true }], ["DELETE", "/api/me"], undefined],
+      [["PUT", "/api/delivery", { on: true }], ["DELETE", "/api/me"], undefined],
+    ]) {
+      const { s } = await inUse(t);
+      let office = await s.replace();
+      await s.carryOn(office);
+      if (again) office = s.office(office.db);
+      const server = await startApp({ reminders: office.reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now: () => s.now }, port: 0, hostUrl: "http://localhost:1" });
+      t.after(() => server.close());
+      const send = async ([method, path, input]) => (await fetch(`http://localhost:${server.address().port}${path}`, {
+        method, headers: { authorization: `Pretend ${robin}`, "content-type": "application/json" }, body: input && JSON.stringify(input) })).status;
+      const held = holdAnswer(s);
+      const first = send(older);
+      await held.started;
+      const what = `${older[1]}, then ${newer[0]} ${newer[1]}`;
+      assert.equal(await send(newer), 200, what);
+      held.go();
+      assert.equal(await first, 409, what);
+      assert.equal(office.db.get("SELECT dm FROM people WHERE did = ?", robin)?.dm, left, what);
+      if (newer[1] === "/api/me") assert.deepEqual(about(robin, office), [], what);
+    }
+});
+
+test("an old answer from the ledger saves nothing about someone who deleted their account meanwhile", async (t) => {
+  for (const again of [false, true])
+    for (const when of ["while we ask", "already on its way when we ask"])
+      for (const back of [false, true])
+        for (const what of ["remember", "set", "turn on", "turn off"]) {
+          const { s, first } = await inUse(t);
+          await first.reminders.set(robin, LETTER, june);
+          await first.reminders.turn(robin, LETTER, { on: false, ...june });
+          await first.reminders.setDelivery(robin, false);
+          let office = await s.replace();
+          await s.carryOn(office);
+          await office.reminders.setDelivery(robin, true);
+          await s.back(office);
+          // It only asks about a person once, so that one needs a new start too.
+          if (again || what === "remember") office = s.office(office.db);
+          const now = office.reminders;
+          if (what !== "remember" && !again) await now.remember(robin);
+          // The deletion may have started before we ask, and be saved after.
+          const deletion = when === "while we ask" ? null : holdAnswer(s, "record");
+          const deleting = deletion && now.forget(robin);
+          await deletion?.started;
+          const held = holdAnswer(s);
+          const asking = { remember: () => now.remember(robin), set: () => now.set(robin, LETTER, june, null),
+            "turn on": () => now.turn(robin, LETTER, { on: true, ...june }, null), "turn off": () => now.turn(robin, LETTER, { on: false, ...june }) }[what]();
+          asking.catch(() => {});
+          await held.started;
+          deletion?.go();
+          await (deleting ?? now.forget(robin));
+          if (back) await now.setDm(robin, true);
+          const before = about(robin, office);
+          if (!back) assert.deepEqual(before, []);
+          held.go();
+          const name = `${what}, ${when}${back ? ", and they came back" : ""}${again ? ", after a restart" : ""}`;
+          if (what === "remember") await asking;
+          else await assert.rejects(asking, { status: 409 }, name);
+          assert.deepEqual(about(robin, office), before, name);
+        }
+});
+
+test("an old request can't stop a reminder that was added after the account was deleted", async (t) => {
+  const { s } = await inUse(t);
+  const first = await s.replace();
+  await s.carryOn(first);
+  await s.back(first);
+  await s.add(first, june);
+  const office = s.office(first.db);
+  const held = holdAnswer(s);
+  const off = office.reminders.turn(robin, LETTER, { on: false, ...june });
+  off.catch(() => {});
+  await held.started;
+  await office.reminders.forget(robin);
+  await s.back(office);
+  await s.add(office, june);
+  const before = about(robin, office);
+  held.go();
+  await assert.rejects(off, { status: 409 });
+  assert.deepEqual(about(robin, office), before);
+  assert.deepEqual(s.list(office), [[LETTER, june.opensOn]]);
 });
 
 test("everyone hears that the settings were lost, for as long as it's the new office", async (t) => {

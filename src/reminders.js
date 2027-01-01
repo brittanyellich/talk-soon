@@ -735,26 +735,36 @@ export function createReminders({
   // back, and about a letter when it's added again. That their account was deleted
   // before isn't saved again. It's only kept in memory, as a version or null.
   const remembered = new Map();
+  // An answer from before they deleted their account says what was deleted. So
+  // after every wait, this has to be false before anything is saved. What's saved
+  // before the deletion is done goes with it.
+  const isGone = ({ stopped }) => stopped.has("deleted");
   const remember = async (did) => {
     await choices.ready();
     if (remembered.has(did)) return;
-    const thing = { did, kind: "delivery" };
-    const [deleted, entry] = await choices.lookBack([{ did, kind: "account" }, thing]);
-    if (entry && !choices.get(did, undefined, "delivery")) choices.takeBack(thing, entry, entry.value === "off" ? makes.delivery({ did, value: "off" }) : () => {});
-    remembered.set(did, deleted ? { restore: deleted.version[0], count: deleted.version[1] } : null);
+    await during(did, async (request) => {
+      const thing = { did, kind: "delivery" };
+      const [deleted, entry] = await choices.lookBack([{ did, kind: "account" }, thing]);
+      if (isGone(request)) return; // The next request asks again.
+      if (entry && !choices.get(did, undefined, "delivery")) choices.takeBack(thing, entry, entry.value === "off" ? makes.delivery({ did, value: "off" }) : () => {});
+      remembered.set(did, deleted ? { restore: deleted.version[0], count: deleted.version[1] } : null);
+    });
   };
-  const rememberLetter = async (did, letter) => {
+  // Refuses if they deleted their account meanwhile, so nothing else is saved either.
+  const rememberLetter = (did, letter) => during(did, async (request) => {
     await remember(did);
+    if (isGone(request)) throw changedMeanwhile();
     const list = ["reminder", "date"].map((kind) => ({ did, item: letter, kind }));
     if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, letter) || list.some(({ item, kind }) => choices.get(did, item, kind))) return;
     const entries = await choices.lookBack(list);
+    if (isGone(request)) throw changedMeanwhile();
     list.forEach((thing, i) => entries[i] && choices.takeBack(thing, entries[i], ([restore, count]) => {
       // It stays off, so it's here as a finished one.
       if (thing.kind === "reminder" && entries[i].value === "off")
         q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, done, made_restore, made_count)
            VALUES (?, ?, '', '', 0, 1, ?, ?) ON CONFLICT DO NOTHING`).run(did, letter, restore, count);
     }));
-  };
+  });
   // Everything here that the ledger could know about.
   const things = () => [
     ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices WHERE kind <> 'reread' UNION SELECT did FROM agents").all()
