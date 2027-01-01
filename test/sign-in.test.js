@@ -292,7 +292,12 @@ test("online, the cookie is locked to our https address and the details are publ
   const request = new Request("https://talksoon.at/api/session", { method: "POST", headers: { origin: "https://talksoon.at" } });
   const { headers } = await online.routes["POST /api/session"](request, { token: await token() });
   assert.match(headers["set-cookie"], /^__Host-talksoon=[\w-]{43}; Path=\/; .*; Secure$/);
-  assert.equal(online.documents["/oauth/client-metadata.json"].client_id, "https://talksoon.at/oauth/client-metadata.json");
+  // Hosts only show a short name for exactly this address.
+  const address = "https://talksoon.at/oauth-client-metadata.json";
+  assert.deepEqual(Object.keys(online.documents), ["/oauth-client-metadata.json"]);
+  const { client_id, redirect_uris, scope } = online.documents["/oauth-client-metadata.json"];
+  assert.deepEqual([client_id, redirect_uris, scope], [address, ["https://talksoon.at/"], scopeFor(SERVICE)]);
+  assert.equal((await online.routes["GET /api/sign-in"](request)).value.clientId, address);
   for (const origin of ["http://talksoon.at", "http://localhost:4362", "https://talksoon.at/"])
     assert.throws(() => createRealSignIn({ origin, service: SERVICE, identity, invited: new Set(), sessions }), origin);
 });

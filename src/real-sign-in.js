@@ -9,10 +9,13 @@ export function createRealSignIn({ origin, service, sessions, identity, invited,
   const local = url.protocol === "http:";
   if (url.origin !== origin || (local && url.hostname !== "127.0.0.1")) throw new Error("ORIGIN must be https, or http://127.0.0.1 for testing.");
   const scope = scopeFor(service);
+  // At exactly this address, account hosts show our name as just "talksoon.at".
+  // Anywhere else, they show the whole address. Moving it signs everyone out.
+  const address = "/oauth-client-metadata.json";
   const metadata = {
     client_id: local
       ? `http://localhost?${new URLSearchParams({ redirect_uri: `${origin}/`, scope })}`
-      : `${origin}/oauth/client-metadata.json`,
+      : `${origin}${address}`,
     client_name: "Talk Soon",
     client_uri: origin,
     redirect_uris: [`${origin}/`],
@@ -64,7 +67,7 @@ export function createRealSignIn({ origin, service, sessions, identity, invited,
     files: { "/session.js": "dist/session.js" },
     // Their account host can be anywhere, so the page may connect to any.
     connect,
-    documents: local ? {} : { "/oauth/client-metadata.json": metadata },
+    documents: local ? {} : { [address]: metadata },
     routes: Object.fromEntries(Object.entries(routes).map(([route, work]) => [route, async (request, input) => {
       if (!route.startsWith("GET ")) fromOurPage(request);
       return work(request, input);

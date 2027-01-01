@@ -8,12 +8,13 @@ import { refuseRedirects } from "../src/shared/requests.js";
 const ENDED = "Your sign-in has ended, so that didn't go through. Sign in again to carry on.";
 const BRIEF = "We couldn't reach your account host. Try again in a moment.";
 const NO_SPACES = "Talk Soon didn't get the permissions it needs, so you're not signed in. Nothing was saved or sent. Your account host may not support private Spaces yet. You can ask whoever runs it, or use an account on another host.";
-// Who was signed in, for the next visit: { did, name, id }. The id is new for
-// each sign-in, so an old one can never be taken for a newer one. The sign-in
-// itself is kept by the library, where even this page can't read its key.
+// Who was signed in, for the next visit: { did, name, id, client }. The id is new
+// for each sign-in, so an old one can never be taken for a newer one. `client` is
+// the address we signed them in with. The sign-in itself is kept by the library,
+// where even this page can't read its key.
 const WHO = "talksoon.person";
 const remember = (person) =>
-  person ? localStorage.setItem(WHO, JSON.stringify({ did: person.did, name: person.name, id: person.id })) : localStorage.removeItem(WHO);
+  person ? localStorage.setItem(WHO, JSON.stringify({ did: person.did, name: person.name, id: person.id, client: person.client })) : localStorage.removeItem(WHO);
 const remembered = () => {
   try {
     return JSON.parse(localStorage.getItem(WHO));
@@ -48,7 +49,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
     fetch: refuseRedirects(fetch),
   });
   const tabs = new BroadcastChannel("talksoon.sign-in");
-  let me = null; // { did, name, id, oauth, ended }
+  let me = null; // { did, name, id, client, oauth, ended }
   let news = 0; // Goes up when someone signs in or out in another tab.
 
   // Their account host says the sign-in is over. Nothing more goes out for this
@@ -127,7 +128,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
         if (!grantedAll(scope, { did: oauth.did, service: config.service }))
           throw problem("Talk Soon needs all of those permissions to keep your letters, so you're not signed in.");
         const { did, handle } = await openSession({ oauth });
-        me = { did, name: handle ?? did, id: crypto.randomUUID(), oauth };
+        me = { did, name: handle ?? did, id: crypto.randomUUID(), client: config.clientId, oauth };
       } catch (error) {
         await revoke(oauth);
         throw error;
@@ -154,9 +155,16 @@ export async function createSession({ el, render, changed, keepWriting }) {
   // whoever this browser remembers. Undefined if newer news has taken over.
   async function restore() {
     const mine = news;
+    const ended = () => {
+      remember(null);
+      return "Your sign-in has ended. Sign in again.";
+    };
     for (;;) {
       const who = remembered();
       if (!who) return "";
+      // To their account host we were another app then, so it won't renew this one.
+      // Hosts refuse in different ways, and some look like a bad moment. Don't ask.
+      if (who.client !== config.clientId) return ended();
       let oauth, error;
       try {
         oauth = await client.restore(who.did, false);
@@ -170,8 +178,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
         return "";
       }
       if (!hasEnded(error)) return "We couldn't reach your account host. Reload to try again.";
-      remember(null);
-      return "Your sign-in has ended. Sign in again.";
+      return ended();
     }
   }
   // The page isn't showing anything yet, so news only means looking again.
