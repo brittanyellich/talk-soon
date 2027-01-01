@@ -17,6 +17,11 @@ const KEY_AFTER_LAST = 30 * DAY;
 // Longer than the office keeps its note that an account was deleted, which needs
 // the old key to be found: see FORGET_DELETED in choices.js.
 const KEY_AT_LEAST = 63 * DAY;
+// After a new office takes over, how long sending stays off. The lost one had
+// the daily counts, and they cover 24 hours.
+export const HOLD_FOR = DAY;
+// Then, how long to keep what the lost office never confirmed.
+const KEEP_LOST_FOR = 365 * DAY;
 export const SWITCHES = ["sending", "dms", "agents"];
 // What FORCE_OFF holds off. It can only turn things off. A value we don't know
 // turns off all of them.
@@ -54,7 +59,8 @@ const isText = (value) => typeof value === "string" && value !== "";
 
 // `key` and `oldKey` make the hashes. The old one is for finding entries made
 // before the key was replaced. `forceOff` gives the FORCE_OFF setting, or nothing.
-export function createLedger({ db, now, key, oldKey, forceOff = () => undefined }) {
+// `reopenWith` gives the REOPEN_WITH_OFFICE setting, or nothing. See `meet`.
+export function createLedger({ db, now, key, oldKey, forceOff = () => undefined, reopenWith = () => undefined }) {
   for (const k of [key, oldKey]) if (k !== undefined && !(isText(k) && k.length >= 32)) throw new Error("The ledger's key is missing or too short");
   if (key === undefined) throw new Error("The ledger's key is missing or too short");
   if (key === oldKey) throw new Error("The ledger's two keys are the same");
@@ -116,7 +122,12 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     for (const name of names) turn(name, false);
     return names;
   };
-  const isOn = (name) => !forced().includes(name) && db.get("SELECT is_on FROM switches WHERE name = ?", name)?.is_on === 1;
+  // Until when sending has to stay off after a new office took over, or null.
+  const heldUntil = (name) => {
+    const { reopened } = db.get("SELECT reopened FROM state");
+    return name === "sending" && reopened !== null && now() < reopened + HOLD_FOR ? reopened + HOLD_FOR : null;
+  };
+  const isOn = (name) => !forced().includes(name) && heldUntil(name) === null && db.get("SELECT is_on FROM switches WHERE name = ?", name)?.is_on === 1;
 
   // Why a send isn't allowed, or nothing if it is.
   //   paused    a switch is off, or a restore is unfinished. Try later
@@ -167,12 +178,23 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     // lost, a new empty one mustn't take its place: it wouldn't know who had
     // turned what off. Safe to repeat. A ledger that already holds something,
     // but doesn't know whose it is, accepts nobody.
-    meet(office) {
+    //
+    // The one way to replace a lost office is for us to name the new one in
+    // REOPEN_WITH_OFFICE, with FORCE_OFF holding off sending. It has to be empty:
+    // one with anything in it isn't new. Nothing here is deleted. The restore
+    // number goes up, so what the new office saves is newer than all of it, and
+    // every switch is off. Once it's in, the setting does nothing.
+    meet(office, { empty = false } = {}) {
       if (!isText(office)) throw new Error("Not an office");
       return db.together(() => {
         const used = ["entries", "sends", "closed"].some((table) => db.get(`SELECT 1 FROM ${table} LIMIT 1`));
         if (!used) db.run("UPDATE state SET office = ? WHERE office IS NULL", office);
-        return db.get("SELECT office FROM state").office === office;
+        const { office: ours } = db.get("SELECT office FROM state");
+        if (ours === office) return true;
+        if (!ours || reopenWith() !== office || empty !== true || !forced().includes("sending") || state().restoring) return false;
+        for (const name of SWITCHES) turn(name, false, numberOf(name) + 1);
+        db.run("UPDATE state SET office = ?, restore = restore + 1, reopened = ?", office, now());
+        return true;
       });
     },
 
@@ -299,18 +321,18 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       const held = saveForced();
       return Object.fromEntries(SWITCHES.map((name) => {
         const row = db.get("SELECT is_on, changed FROM switches WHERE name = ?", name);
-        return [name, { on: isOn(name), number: numberOf(name), changed: row?.changed ?? null, forced: held.includes(name) }];
+        return [name, { on: isOn(name), number: numberOf(name), changed: row?.changed ?? null, forced: held.includes(name), until: heldUntil(name) }];
       }));
     },
 
     // Gives whether it's on now, and the number of the newest change. Anything
     // that isn't newer changes nothing, so it's safe to repeat. Stays off while
-    // FORCE_OFF says so, or during a restore.
+    // FORCE_OFF says so, during a restore, or for a day after reopening.
     setSwitch(name, on, number = numberOf(name) + 1) {
       if (!SWITCHES.includes(name) || typeof on !== "boolean" || !Number.isSafeInteger(number) || number < 1) throw new Error("Not a switch");
       return db.together(() => {
         saveForced();
-        if (number > numberOf(name)) turn(name, on && !forced().includes(name) && !state().restoring, number);
+        if (number > numberOf(name)) turn(name, on && !forced().includes(name) && !state().restoring && heldUntil(name) === null, number);
         return { on: isOn(name), number: numberOf(name) };
       });
     },
@@ -321,6 +343,9 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       db.together(() => {
         if (state().restoring) return;
         for (const table of ["entries", "sends", "closed"]) db.run(`DELETE FROM ${table} WHERE confirmed <= ?`, now() - KEEP_FOR);
+        const { reopened } = db.get("SELECT reopened FROM state");
+        if (reopened !== null && reopened <= now() - KEEP_LOST_FOR)
+          for (const table of ["entries", "sends", "closed"]) db.run(`DELETE FROM ${table} WHERE confirmed IS NULL AND saved <= ?`, reopened);
         for (const { id, gone } of db.all("SELECT id, gone FROM keys WHERE id <> ?", current.id)) {
           const used = ["entries", "sends"].some((table) => db.get(`SELECT 1 FROM ${table} WHERE key = ? LIMIT 1`, id));
           if (used ? gone !== null : gone === null) db.run("UPDATE keys SET gone = ? WHERE id = ?", used ? null : now(), id);
@@ -329,10 +354,12 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     },
 
     // For Admin: what the office hasn't confirmed, and if the old key can go.
+    // What a lost office left isn't counted: nobody will ever confirm most of it.
     report() {
+      const { reopened } = db.get("SELECT reopened FROM state");
       const count = (sql, ...values) => db.get(`SELECT count(*) AS n FROM ${sql}`, ...values).n;
       const waiting = (before) =>
-        ["entries", "sends", "closed"].reduce((n, table) => n + count(`${table} WHERE confirmed IS NULL AND saved <= ?`, before), 0);
+        ["entries", "sends", "closed"].reduce((n, table) => n + count(`${table} WHERE confirmed IS NULL AND saved <= ? AND saved > ?`, before, reopened ?? -1), 0);
       const replaced = db.get("SELECT since FROM keys WHERE id = ?", current.id).since;
       return {
         unconfirmed: waiting(now()),

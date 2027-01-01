@@ -113,7 +113,7 @@ export function createReminders({
   const senders = { ...(dm && { dm }), ...(email && { email }), ...(pretend && { pretend }) };
   prepareSchema(db);
   const { together } = db;
-  const choices = createChoices({ db, now, ledger, opened: () => switches.open() });
+  const choices = createChoices({ db, now, ledger, opened: () => switches.open(), log: note });
   const switches = createSwitches({ db, now, forceOff, startOn, ask: (...question) => choices.ask(...question) });
   const limits = createSendLimits({ db, now, hash: keyed, dmsPerDay, emailsPerDay });
   const q = (sql) => ({
@@ -727,6 +727,29 @@ export function createReminders({
   };
   const settleChange = (thing) => makes[thing.kind](thing);
   const change = (thing, apply = settleChange(thing)) => choices.change({ ...thing, apply });
+  // After an office was lost, a new one starts empty, but the ledger still has
+  // what people turned off. These bring that back: about a person when they come
+  // back, and about a letter when it's added again.
+  const remembered = new Set();
+  const remember = async (did) => {
+    await choices.ready();
+    if (remembered.has(did)) return;
+    const thing = { did, kind: "delivery" };
+    const [entry] = choices.get(did, undefined, "delivery") ? [] : await choices.lookBack([thing]);
+    if (entry) choices.takeBack(thing, entry, entry.value === "off" ? makes.delivery({ did, value: "off" }) : () => {});
+    remembered.add(did);
+  };
+  const rememberLetter = async (did, letter) => {
+    const list = ["reminder", "date"].map((kind) => ({ did, item: letter, kind }));
+    if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, letter) || list.some(({ item, kind }) => choices.get(did, item, kind))) return;
+    const entries = await choices.lookBack(list);
+    list.forEach((thing, i) => entries[i] && choices.takeBack(thing, entries[i], ([restore, count]) => {
+      // It stays off, so it's here as a finished one.
+      if (thing.kind === "reminder" && entries[i].value === "off")
+        q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, done, made_restore, made_count)
+           VALUES (?, ?, '', '', 0, 1, ?, ?) ON CONFLICT DO NOTHING`).run(did, letter, restore, count);
+    }));
+  };
   // Everything here that the ledger could know about.
   const things = () => [
     ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices WHERE kind <> 'reread' UNION SELECT did FROM agents").all()
@@ -797,6 +820,7 @@ export function createReminders({
   let running;
   return {
     ready: choices.ready,
+    remember,
     canSend,
     pretends: !!pretend, // Test letters are only pretend here.
     settings,
@@ -1125,6 +1149,7 @@ export function createReminders({
         throw new ReminderError(400, "That date or time zone isn't valid.");
       const [version, dateVersion] = await choices.versions();
       const when = { opensOn, timeZone };
+      if (wanted(did)) await rememberLetter(did, letter);
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       // While it's off there's no date here to change. But a request to turn it on
       // may have read the letter just before this, so that one has to read it again.
@@ -1158,6 +1183,7 @@ export function createReminders({
         throw new ReminderError(400, "That date or time zone isn't valid.");
       if (!on) stopped(did, letter);
       const [version, dateVersion] = await choices.versions();
+      if (wanted(did)) await rememberLetter(did, letter);
       const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
       if (on) checkSeen(did, letter, seen);

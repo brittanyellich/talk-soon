@@ -98,12 +98,50 @@ There are two: the main one (the office), and a small one (the ledger) that reme
 
 They belong together. The office makes a random ID for itself, and the ledger keeps the first one it meets, for good. The ledger checks that ID every time it's asked anything.
 
-- **A new, empty office** can't take over an existing ledger. It wouldn't know who had turned what off.
+- **A new, empty office** can't take over an existing ledger by itself. It wouldn't know who had turned what off.
 - **A new ledger** can't take in an office that had another one before, for the same reason.
 
 In both cases the site stays closed: nobody can sign in or change anything, and nothing is sent. Letters are safe, because they're in people's own accounts. Nothing in the app can open it again. If both are new, it opens normally, with sending off.
 
 This doesn't cover putting back an older copy of the same office.
+
+#### Opening again with an empty office
+
+This is only for when the office's database is gone for good. A wrong binding, class name or migration looks exactly the same from outside, and then the real one is still there. So first:
+
+1. Compare those three with the last deploy that worked. If one is different, put it back. The site opens again, and nothing was lost.
+2. Try to put the database back with Cloudflare's own restore, which goes back 30 days.
+3. Have two people agree that it's gone, and get the owner's yes for this one time.
+
+Then:
+
+1. Set the secret `FORCE_OFF` to `sending`.
+2. Open the site. It stays closed, and the log says `This ledger belongs to another office. This one is new and empty:` and its ID.
+3. Add the plain setting `REOPEN_WITH_OFFICE` with that ID, and open the site again.
+4. Remove `REOPEN_WITH_OFFICE`. Connect the Bluesky account again.
+5. Once Admin says the pause is saved, remove `FORCE_OFF`. Sending can be turned on a day later.
+
+The ledger only accepts the new office if its ID is exactly the one in the setting, `FORCE_OFF` holds off sending, no restore is unfinished, and the office has never been used: every table in it has to be empty. Then, in one step, it turns every switch off and raises the restore number, so whatever the new office saves is newer than what was there. Nothing is deleted. After that the setting does nothing, and the lost office can't come back.
+
+What happens to what people had:
+
+| Before | After |
+|---|---|
+| Delivery was off | It's off, and Settings says so |
+| A letter's reminder was off | It's off |
+| A letter was deleted | An old tab or an agent can't bring its reminder back. If the letter is still in the person's account, the app adds it again |
+| A letter was moved | Only the new date is accepted, and its reminder goes out on that day |
+| A reminder was sent, or may have been | It isn't sent again, even if the letter is moved to a later day. Nothing in the app says so yet |
+| DMs or an email address | Gone. The person chooses again, once sending is on |
+| The account was deleted | It's still deleted |
+| Agents, connected or not | None are connected |
+| Signed in | Everyone signs in again |
+
+The new office asks the ledger about a person when they come back, and about a letter when the app adds it. If the ledger doesn't answer, nothing is added, and the app tries again on the next visit. Someone who doesn't come back gets no reminders, because their DMs and address were only in the lost office.
+
+The limits on sending were in the lost office too: 20 messages a day for each person, the most DMs and emails in a day, confirmation emails, and the wait after Bluesky refuses several people. They all start again at zero. So the ledger keeps sending off for 24 hours, which covers confirmation emails as well. The limits on requests are kept somewhere else, and carry on.
+
+The ledger keeps what the lost office never confirmed for a year after that. Then it's deleted.
 
 ### Running online
 

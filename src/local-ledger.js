@@ -8,9 +8,9 @@ export function openLocalLedger({ file, now }) {
   const ledger = createLedger({ db, now, key: "only for made-up data on this computer" });
   // One from before offices had IDs belongs to whoever asks first. Never online.
   const { meet } = ledger;
-  ledger.meet = (office) => {
+  ledger.meet = (office, about) => {
     db.run("UPDATE state SET office = ? WHERE office IS NULL", office);
-    return meet(office);
+    return meet(office, about);
   };
   return {
     ledger,

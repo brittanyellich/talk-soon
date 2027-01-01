@@ -298,6 +298,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     if (Object.hasOwn(open, route)) return reply(200, await open[route](await body(request)));
     if (Object.hasOwn(routes, route)) {
       const did = signIn.caller(request);
+      await reminders.remember(did);
       return reply(200, await reminders.during(did, async ({ stopped }) => {
         const input = await body(request);
         // Before checking a proof, because that asks another server.

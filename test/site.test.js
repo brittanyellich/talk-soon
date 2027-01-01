@@ -39,7 +39,8 @@ async function setup(t, { env = {}, counters } = {}) {
   // What Cloudflare does when it starts both parts again. Only what's in the
   // databases, the alarm and the settings is still there.
   s.start = async () => {
-    s.ledger = createLedger({ db: ledgerDb, now, key: s.env.LEDGER_KEY, oldKey: s.env.LEDGER_KEY_OLD, forceOff: () => ("ledgerForceOff" in s ? s.ledgerForceOff : s.env.FORCE_OFF) });
+    s.ledger = createLedger({ db: ledgerDb, now, key: s.env.LEDGER_KEY, oldKey: s.env.LEDGER_KEY_OLD,
+      forceOff: () => ("ledgerForceOff" in s ? s.ledgerForceOff : s.env.FORCE_OFF), reopenWith: () => s.env.REOPEN_WITH_OFFICE });
     const asked = (name) => async (...input) => {
       if (s.broken.ledger) throw new Error("Made-up secret words");
       await s.asking?.(...input);
@@ -250,6 +251,57 @@ test("FORCE_OFF works whatever else is set, and sending stays off without it", a
     assert.deepEqual([after.on, after.forced], [false, false]);
     assert.deepEqual([s.internet.tries, s.emails.length], [0, 0], FORCE_OFF);
   }
+});
+
+test("the office is lost: visitors change nothing, and the site opens with a new one once we name it", async (t) => {
+  const s = await setup(t);
+  await ok((await ready(s))("PUT", "/api/delivery", { on: false }));
+  const lost = s.db;
+  t.after(() => lost.close());
+  s.db = openDatabase();
+  Object.assign(s, { alarm: null, logs: [], env: { ...s.env, FORCE_OFF: "sending" } });
+  await s.start();
+  // Whatever anyone tries meanwhile, it stays new and empty.
+  const origin = s.env.ORIGIN;
+  const post = async (path, input) => s.ask(path, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(input) });
+  for (let i = 0; i < 3; i++) {
+    for (const path of ["/", "/admin", "/llms.txt", "/oauth/client-metadata.json", "/oauth/jwks.json", "/api/session", "/api/reminders"]) await s.ask(path);
+    assert.equal((await post("/api/session", { token: await s.internet.proof(ROBIN) })).status, 503);
+    assert.equal((await post("/api/confirm", { token: "x".repeat(43) })).status, 503);
+    await post(`/unsubscribe?t=${"x".repeat(43)}`, {});
+    assert.deepEqual(await s.health(), [503, "running late"]);
+    await s.ring();
+    await s.office.daily();
+  }
+  const { id } = s.db.get("SELECT id FROM office");
+  const named = s.logs.filter((line) => line.includes(id));
+  assert.deepEqual(named, [`This ledger belongs to another office. This one is new and empty: ${id}`]);
+  s.env = { ...s.env, REOPEN_WITH_OFFICE: id };
+  await s.start();
+  await s.ask("/");
+  await s.until(s.now + 20 * MINUTE);
+  assert.deepEqual(await s.health(), [200, "OK"]);
+  // Everyone has to sign in again.
+  const call = await s.signIn();
+  const { sending, dms } = (await ok(call("GET", "/api/admin"))).switches;
+  assert.deepEqual([sending.on, sending.forced, sending.saved, dms.on], [false, true, true, false]);
+  assert.ok(sending.until > s.now + 23 * 60 * MINUTE);
+  delete s.env.REOPEN_WITH_OFFICE;
+  delete s.env.FORCE_OFF;
+  await s.start();
+  assert.equal((await turn(call, "sending", true)).on, false);
+  assert.deepEqual([s.internet.tries, s.emails.length], [0, 0]);
+  s.now = sending.until;
+  s.env.ADMIN_OPEN_ON = "2027-01-05";
+  const again = await s.signIn();
+  assert.equal((await ok(again("GET", "/api/admin"))).switches.sending.until, null);
+  // They had turned delivery off, and only the ledger knew.
+  assert.equal((await ok(again("GET", "/api/settings"))).delivery, false);
+  await ok(again("PUT", "/api/delivery", { on: true }));
+  await ready(s);
+  await addTest(again);
+  await s.until(s.now + 6 * MINUTE);
+  assert.deepEqual([s.internet.tries, s.emails.length], [1, 1]);
 });
 
 test("FORCE_OFF is enough in the office alone, or in the ledger alone", async (t) => {

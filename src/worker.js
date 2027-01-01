@@ -62,6 +62,7 @@ export class Ledger extends DurableObject {
     this.#ledger = createLedger({
       db: cloudflareDatabase(ctx.storage), now: Date.now,
       key: env.LEDGER_KEY, oldKey: env.LEDGER_KEY_OLD, forceOff: () => env.FORCE_OFF,
+      reopenWith: () => env.REOPEN_WITH_OFFICE,
     });
   }
   // Cloudflare logs what's thrown, and the error could hold what was asked.
@@ -73,8 +74,8 @@ export class Ledger extends DurableObject {
       throw new Error("The ledger couldn't answer.");
     }
   }
-  meet(office) {
-    return this.#quietly((ledger) => ledger.meet(office));
+  meet(office, about) {
+    return this.#quietly((ledger) => ledger.meet(office, about));
   }
   ask(office, name, input) {
     return this.#quietly((ledger) => ledger.ask(office, name, input));
