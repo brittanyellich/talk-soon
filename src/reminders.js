@@ -694,7 +694,20 @@ export function createReminders({
       }
       return during(did, async (request) => {
         const version = await choices.version();
-        if (on && !(await dm.canSend(did)))
+        let canSend = true;
+        if (on)
+          try {
+            // Not while DMs are waiting, or asking again and again could keep
+            // them waiting.
+            if (isWaiting("dm")) throw null;
+            canSend = await dm.canSend(did);
+          } catch (problem) {
+            // One person's check only stops everyone's DMs if we're asked to slow
+            // down. Other problems may be about them. The next DM finds out.
+            if (problem?.code === "SlowDown") hold("dm", problem);
+            throw new ReminderError(503, "We can't check your Bluesky chat settings right now. Try again later.");
+          }
+        if (!canSend)
           throw new ReminderError(
             409,
             "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",

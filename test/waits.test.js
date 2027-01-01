@@ -33,6 +33,11 @@ async function setup(t, { letters = 1 } = {}) {
   const fakes = createFakeSenders({ people: PEOPLE, now: () => s.now });
   const sender = (channel) => ({
     ...fakes[channel],
+    async canSend(did) {
+      s.checked?.();
+      if (s.cannotCheck) throw s.cannotCheck;
+      return fakes.dm.canSend(did);
+    },
     async send(message) {
       s.asked[channel]++;
       const problem = s.broken[channel];
@@ -188,6 +193,50 @@ test("if telling the old address finds the limit, the new one isn't tried", asyn
   s.broken.email = limit();
   await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 503 });
   assert.deepEqual([s.asked.email, s.reminders.waits().length], [1, 1]);
+});
+
+test("if we can't check someone's chat settings, they're told, and DMs wait if they have to", async (t) => {
+  const s = await setup(t);
+  const later = { status: 503, message: "We can't check your Bluesky chat settings right now. Try again later." };
+  s.cannotCheck = new TypeError("fetch failed");
+  await assert.rejects(s.reminders.setDm(sam, true), later);
+  assert.deepEqual([s.reminders.waits(), s.reminders.settings(sam).dm], [[], false]);
+  s.cannotCheck = limit(HOUR, { code: "SlowDown" });
+  await assert.rejects(s.reminders.setDm(sam, true), later);
+  assert.deepEqual(s.reminders.waits().map((w) => w.reason), ["SlowDown"]);
+  // Turning them off never needs to check.
+  await s.reminders.setDm(robin, false);
+  assert.equal(s.reminders.settings(robin).dm, false);
+});
+
+test("one person checking their settings can't start or extend a wait for everyone", async (t) => {
+  const s = await setup(t);
+  const check = () => assert.rejects(s.reminders.setDm(sam, true), { status: 503 });
+  let checks = 0;
+  s.checked = () => checks++;
+  for (const code of ["Http403", "NoAnswer", "NotConnected", "CantOpen", undefined]) {
+    s.cannotCheck = limit(HOUR, { code });
+    await check();
+    assert.deepEqual(s.reminders.waits(), [], code);
+  }
+  // Robin's DM still goes.
+  await s.reminders.tick();
+  assert.equal(s.fakes.outbox().filter((m) => m.channel === "dm").length, 1);
+
+  s.cannotCheck = limit(HOUR, { code: "SlowDown" });
+  await check();
+  const [{ until }] = s.reminders.waits();
+  const before = checks;
+  for (let i = 0; i < 5; i++) {
+    s.now += 10 * MINUTE;
+    await check();
+  }
+  assert.equal(checks, before, "nothing is asked while DMs wait");
+  assert.equal(s.reminders.waits()[0].until, until);
+  s.now = until;
+  s.cannotCheck = null;
+  assert.equal((await s.reminders.setDm(robin, true)).dm, true);
+  assert.ok(checks > before);
 });
 
 test("starting over forgets the waits", async (t) => {

@@ -57,6 +57,7 @@ export function createIdentity({ plcUrl = "https://plc.directory", localHandles,
     return (await get(`https://${handle}/.well-known/atproto-did`, { send })).trim();
   };
   return {
+    document,
     // The DID for what someone typed, or null.
     async find(typed) {
       const who = String(typed ?? "").trim().replace(/^@/, "");
