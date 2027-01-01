@@ -62,7 +62,7 @@ It stores:
 |---|---|
 | people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. When the address was given. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
-| deliveries | DID, letter key, channel, status, tries |
+| deliveries | DID, letter key, channel, status, tries, when it failed (for a day). For a DM also: how often it was refused in a way that may be about our own account, the order of its last try and last such refusal among everyone's, and whether it can still come back |
 | dm_account | Talk Soon's own Bluesky sign-in, encrypted |
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
@@ -163,8 +163,17 @@ DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, a
 | Accepted, with a message ID | Sent |
 | This person blocked us, doesn't allow it or can't be found | Failed, and not tried again |
 | Slow down, our sign-in isn't accepted, or Bluesky can't be reached before the message is handed over | Not sent. All DMs wait |
-| Any other clear no, such as a 403, which may be about this person | Not sent, and tried again later |
+| A 403, which may be about this person or about our account | Not sent, and tried again later. If three different people in a row get one, all DMs wait |
+| Any other clear no | Not sent, and tried again later |
 | A server error or no answer after the message is handed over | "Not sure": we look for it, and never send it again |
+
+**Three people refused in a row:** if three different people get a 403 and no DM goes out in between, it's probably about our own account. All DMs wait for an hour, and Admin says why. One person's refusals count once, and checking someone's chat settings never counts.
+
+- **Tries:** those reminders get back the tries that those refusals used. One that had just used its last can come back for up to a day. It doesn't if the letter was read, deleted or moved, its reminder, DMs or delivery were turned off, even if they're on again, or its email went out or may have. A message with no clear answer never comes back. To do this we keep nothing about the letter's date, only when the DM failed, for a day, and the order in which DMs were tried.
+- **Order:** the reminder that could have gone first always goes first. So those go after what was already due, and before what comes due later. Neither can keep the other waiting for good.
+- **If someone else's DM goes out** after the wait, the refusals were about those people. From then on those reminders use up tries as usual, and can't make everyone wait again. If we only find out later that it went out, anyone refused since then still counts. That ends with the reminder, or once a DM to that person goes out. Their later letters count again.
+- **If nothing goes out,** this repeats every hour, with at most three tries each time, and no reminder is lost. That's on purpose, even if it's really about those three people: we can't tell until someone else's DM goes out. The exception is one we'd already decided was about the person: if our account is blocked after that, it can use up its tries and fail.
+- **A pause still wins.** The end of the wait never turns anything on.
 
 Not known yet: sending limits for a new account, and how often its DMs land in "requests". Needs a live test with approval.
 
@@ -214,11 +223,18 @@ Cloudflare tells us later if an email couldn't be delivered. We delete the addre
 - **the mailbox doesn't exist,** or
 - **the person marked one of our emails as spam.**
 
-Only events about our own sending domain count, which is the `sendingDomain` setting. Other apps in the same Cloudflare account can send email too.
+Only events about our own sending domain count, the one in the address we send from. Other apps in the same Cloudflare account can send email too. An event from anywhere else is ignored, and the log says so without saying more.
 
 If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again, or from the very same moment, changes nothing either.
 
-If the ledger doesn't answer, or the person is changing their settings at that moment, the event has to be given to us again later. We never log the address.
+If the ledger doesn't answer, or the person is changing their settings at that moment, the event is given to us again later. We never log the address.
+
+The events come through a Cloudflare queue, which is set up in the dashboard:
+
+- **It only gets two kinds of event:** bounces and spam complaints for our sending domain. Each one holds the address and the email's subject.
+- **We try again 3 times,** after a minute, an hour and 12 hours. Three is Cloudflare's default.
+- **After that the event is deleted,** and so is any that's a day old. There's no second queue for the ones that failed, because it would keep addresses for longer. The address stays until the next email to it bounces or is reported.
+- **A deploy never changes the queue,** so the deploy token needs no access to queues.
 
 ### Limits on confirmation emails
 

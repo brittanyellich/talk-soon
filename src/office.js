@@ -6,6 +6,7 @@ import { readAdmins } from "./admins.js";
 import { createDmAccount } from "./dm-account.js";
 import { createDmSender } from "./dm-sender.js";
 import { createEmailSender } from "./email-sender.js";
+import { SENDING_DOMAIN } from "./emails.js";
 import { createApp } from "./handler.js";
 import { checkHealth } from "./health.js";
 import { createRealSignIn } from "./real-sign-in.js";
@@ -72,7 +73,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     isOn: async () => reminders.isOn("dm"),
   });
   reminders = createReminders({
-    db, now, ledger, appUrl: origin, log, canReach,
+    db, now, ledger, appUrl: origin, log, canReach, sendingDomain: SENDING_DOMAIN,
     forceOff: () => env.FORCE_OFF,
     emailsPerDay: needNumber(env, "EMAILS_PER_DAY"),
     keyed: (label, value) => createHmac("sha256", key).update(JSON.stringify(["limits", label, value])).digest("base64url"),
@@ -146,17 +147,34 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     return rest === SECOND;
   }
 
+  const trySetAlarm = async () => {
+    try {
+      await setAlarm();
+    } catch (error) {
+      log(`setting the alarm failed: ${error?.name}`);
+    }
+  };
+
   return {
     async answer(request) {
       const response = await app(request, hosts);
       // Whatever it changed may be due sooner than the alarm: a letter's date, a
       // switch, or the account our DMs come from. A new site starts here too.
-      try {
-        await setAlarm();
-      } catch (error) {
-        log(`setting the alarm failed: ${error?.name}`);
-      }
+      await trySetAlarm();
       return response;
+    },
+    // What Cloudflare says later about an email. True once it's dealt with.
+    // False means it has to be given to us again.
+    async emailEvent(event) {
+      let done = false;
+      try {
+        await reminders.emailEvent(event);
+        done = true;
+      } catch (error) {
+        log(`email event failed: ${error?.name}`);
+      }
+      await trySetAlarm();
+      return done;
     },
     // One that was set before a problem can ring too soon. Then it's set again.
     alarm: () => (now() < timeOf("rest") ? setAlarm() : run("alarm", () => (now() >= nextDaily() ? runDaily() : reminders.tick()))),

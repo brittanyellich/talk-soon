@@ -77,6 +77,7 @@ test("settings that aren't on the list fail", () => {
   for (const [key, value] of [
     ["routes", ["talksoon.at/*"]], ["route", "talksoon.at/*"], ["env", { other: {} }],
     ["build", { command: "true" }], ["account_id", "abc"], ["keep_vars", true], ["assets", { directory: "public" }],
+    ["queues", { consumers: [{ queue: "made-up" }] }],
   ])
     refuses((c) => { c[key] = value; }, new RegExp(`"${key}" isn't an allowed setting`));
   for (const key of ["EXTRA", "SITE", "OPEN_TO_EVERYONE", "LOGIN_TEAM", "ADMIN_LOGIN"])

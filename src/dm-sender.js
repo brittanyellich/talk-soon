@@ -30,7 +30,9 @@ export function createDmSender({ did: us, prepare, now = Date.now, timeout = 30_
     // 401 is about our sign-in. 403 may be about the person, and then everyone
     // else's DMs mustn't wait.
     if (status === 401) return wait(named, HOUR);
-    if (status >= 400 && status < 500 && status !== 408) return problem("Refused", FINAL.has(named) ? { final: true, code: named } : { refused: true, code: named });
+    // `maybeUs` is so that reminders.js notices if several people get one.
+    if (status >= 400 && status < 500 && status !== 408)
+      return problem("Refused", FINAL.has(named) ? { final: true, code: named } : { refused: true, code: named, ...(status === 403 && { maybeUs: true }) });
     if (sending) return problem("No clear answer");
     return [502, 503, 504].includes(status) ? wait(named, 10 * MINUTE) : problem("Refused", { refused: true, code: named });
   };
