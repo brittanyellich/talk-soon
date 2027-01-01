@@ -43,7 +43,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 ## How it fits together
 
 - `src/shared/names.js`: the record name prefix, in one place
-- `src/shared/lexicons.js`: draft record types
+- `src/shared/lexicons.js`: the record types
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
 - `src/ledger.js`: a second database that remembers what was turned off, deleted or sent, so restoring the main one can't undo it. Nothing is sent unless it agrees
@@ -72,6 +72,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 - `wrangler.live.jsonc`: settings for Cloudflare. Nothing is deployed yet. `scripts/check-configs.js` has the rules for it
 - `scripts/deploy.js`: how a person deploys the live site. `--check` tries everything except the upload, and `--again` is for every deploy after the first
+- `scripts/deploy-action.js`: the same deploy, run by `.github/workflows/deploy.yml`. Only for deploys after the first
 - `scripts/check-token.js`: finds out whether a Cloudflare token can read the live Worker. It only reads, and a deploy does the same check first
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.

@@ -199,7 +199,6 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
   // A request can arrive slowly. If any of these was turned off or deleted
   // meanwhile, the newer choice wins and the older request is refused.
   const undoneBy = (route, { on, letter }) => {
-    if (route === "DELETE /api/me") return [];
     const turnsOn = {
       "PUT /api/delivery": on && ["delivery"],
       "PUT /api/dm": on && ["delivery", "dm"],
@@ -207,7 +206,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       "PUT /api/reminder": [letter],
       "PUT /api/reminder/on": on && [letter],
     };
-    return ["account", ...(turnsOn[route] || [])];
+    return turnsOn[route] || [];
   };
   const changedMeanwhile = () =>
     Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
@@ -300,12 +299,12 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     if (Object.hasOwn(open, route)) return reply(200, await open[route](await body(request)));
     if (Object.hasOwn(routes, route)) {
       const did = signIn.caller(request);
-      return reply(200, await reminders.during(did, async ({ stopped }) => {
+      return reply(200, await reminders.during(did, async ({ undone }) => {
         const input = await body(request);
         // Before checking a proof, because that asks another server.
         await limits?.account(did, request.method, path, input);
         await signIn.prove?.(request, did, path, input);
-        if (undoneBy(route, input).some((what) => stopped.has(what)))
+        if (route !== "DELETE /api/me" && undone(...undoneBy(route, input)))
           throw changedMeanwhile();
         return routes[route](did, input);
       }));

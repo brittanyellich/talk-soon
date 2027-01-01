@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { build } from "esbuild";
+import { SERVICE, scopeFor } from "../src/shared/permissions.js";
 
 // The page's side of real sign-in, run here with a made-up browser and a
 // made-up sign-in library, so each answer can be as slow as a test needs.
@@ -22,29 +23,33 @@ const { outputFiles } = await build({
 });
 const { createSession } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 
+const ALL = scopeFor(SERVICE).split(" ");
+const PARTLY = ALL.filter((scope) => !scope.includes("at.talksoon.letter")).join(" ");
+
 function browser(t) {
   const kept = new Map();
   const channels = [];
   const slow = {}; // How long each person's sign-in takes to come back.
   const wrong = {}; // "over" if their host has ended it, "busy" if it isn't answering.
-  const b = { slow, wrong, arriving: null, writing: false, kept: 0, notes: [] };
+  const b = { slow, wrong, arriving: null, scope: PARTLY, refused: null, asked: [], ended: [], writing: false, kept: 0, notes: [] };
   const oauth = (did) => ({
     did,
     fetchHandler: async () => Response.json({ letters: did }),
-    getTokenSet: async () => ({}),
-    getTokenInfo: async () => ({ scope: "atproto" }), // Not enough.
-    server: { revoke: async () => {} },
+    getTokenSet: async () => ({ refresh_token: `refresh-${did}` }),
+    getTokenInfo: async () => ({ scope: b.scope }),
+    server: { revoke: async (token) => { b.ended.push(token); } },
     signOut: async () => {},
   });
   Object.assign(globalThis, {
     localStorage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) },
     location: { hash: "#/letters" },
     history: { replaceState() {} },
-    fetch: async () => Response.json({ clientId: "made-up", service: "made-up", local: true }),
+    fetch: async (path) => b.asked.push(path) && Response.json({ did: "robin", clientId: "made-up", service: "made-up", local: true }),
     library: (Ended) => ({
       readCallbackParams: () => b.arriving,
       initCallback: async () => {
         await wait(50);
+        if (b.refused) throw b.refused;
         return { session: oauth(b.arriving), state: "#/letters" };
       },
       async restore(did) {
@@ -54,6 +59,7 @@ function browser(t) {
         return oauth(did);
       },
       revoke: async () => {},
+      signIn: async () => { throw b.refused; },
     }),
   });
   const tab = new BroadcastChannel("talksoon.sign-in");
@@ -71,7 +77,7 @@ function browser(t) {
   let id = 0;
   return Object.assign(b, {
     remembered: () => JSON.parse(kept.get("talksoon.person") ?? "null")?.id,
-    open: () => createSession({ el() {}, render() {}, changed: (note) => b.notes.push(note), keepWriting: () => b.writing && ++b.kept }),
+    open: () => createSession({ el: () => ({ value: "robin.example.com" }), render() {}, changed: (note) => b.notes.push(note), keepWriting: () => b.writing && ++b.kept }),
     // In another tab.
     signIn(did) {
       kept.set("talksoon.person", JSON.stringify({ did, name: did, id: `${did}-${++id}` }));
@@ -293,5 +299,49 @@ test("a page whose account was deleted somewhere else is signed out, and doesn't
     assert.deepEqual(asked, [true]);
     assert.equal(session.connect().did, ends ? null : "robin");
     assert.deepEqual(b.notes, ends ? ["Your sign-in has ended. Sign in again."] : []);
+  }
+});
+
+const NO_SPACES = /not signed in. Nothing was saved or sent.*may not support private Spaces yet/;
+
+test("coming back from a host without Spaces says so, and doesn't sign them in", async (t) => {
+  const b = browser(t);
+  b.arriving = "robin";
+  // What a host gives when it leaves out every permission it doesn't know.
+  for (const scope of [ALL.filter((s) => !s.startsWith("space:")).join(" "), "atproto"]) {
+    b.scope = scope;
+    b.asked.length = b.ended.length = 0;
+    const session = await b.open();
+    await shows(session, null);
+    assert.match(session.note, NO_SPACES);
+    assert.deepEqual(b.asked, ["/api/sign-in"]); // Our server never hears who it was.
+    assert.equal(b.remembered(), undefined);
+    assert.deepEqual(b.ended, ["refresh-robin"], "the sign-in is ended at the host too");
+  }
+  b.refused = Object.assign(new Error("No"), { params: new URLSearchParams({ error: "invalid_scope" }) });
+  assert.match((await b.open()).note, NO_SPACES);
+});
+
+test("coming back after any other trouble doesn't blame Spaces", async (t) => {
+  const b = browser(t);
+  b.arriving = "robin";
+  for (const error of ["access_denied", "server_error", "temporarily_unavailable"]) {
+    b.refused = Object.assign(new Error("No"), { params: new URLSearchParams({ error }) });
+    assert.doesNotMatch((await b.open()).note, /Spaces/);
+  }
+  b.refused = null;
+  assert.match((await b.open()).note, /needs all of those permissions/);
+  assert.deepEqual(b.ended, ["refresh-robin"]);
+});
+
+test("only a host that refuses our permissions is said to have no Spaces", async (t) => {
+  const b = browser(t);
+  const { submit } = (await b.open()).signInForm();
+  const refusal = (error) => Object.assign(new Error("No"), { error });
+  b.refused = refusal("invalid_scope");
+  await assert.rejects(submit(), NO_SPACES);
+  for (const refused of [refusal("server_error"), refusal("invalid_client"), new TypeError("Failed to fetch")]) {
+    b.refused = refused;
+    await assert.rejects(submit(), (error) => /couldn't start signing you in.*Try again/.test(error.message) && !/Spaces/.test(error.message));
   }
 });

@@ -86,6 +86,12 @@ export const pastLetters = (list) =>
     );
 
 export class LetterError extends Error {}
+const noSpaces = () => Object.assign(new LetterError(
+  "Your account host doesn't support private Spaces yet, so letters can't be kept there. No letter was saved."), { code: "NoSpaces" });
+
+// 501 means the host doesn't have it, even without the usual code. Something in
+// between that's having a bad moment (502 to 504) can't tell us that.
+const missing = ({ status, code }) => ![502, 503, 504].includes(status) && (status === 501 || code === "MethodNotImplemented");
 
 // Asks our server for a letter's reminder. It can't see the letter, so if it
 // knows of another change it refuses, and gives that change's number. Then we
@@ -116,7 +122,14 @@ export async function askForReminder(letter, { ask, read }) {
 
 // Everything the app does with a person's letters. `call(method, name, input)`
 // makes one request to their account host, signed in as them.
-export function createLetters({ did, call, mayCreateSpace = true }) {
+export function createLetters({ did, call: send, mayCreateSpace = true }) {
+  const call = async (...request) => {
+    try {
+      return await send(...request);
+    } catch (error) {
+      throw missing(error) ? noSpaces() : error;
+    }
+  };
   let space;
 
   const uri = `at:space/${did}/${SPACE_TYPE}/${SPACE_KEY}`;
@@ -132,10 +145,6 @@ export function createLetters({ did, call, mayCreateSpace = true }) {
     } catch (error) {
       if (error instanceof LetterError || error.code === "PersonChanged") throw error;
       if (error.code === "SpaceNotFound") return false;
-      if (error.code === "MethodNotImplemented")
-        throw new LetterError(
-          "Your account host doesn't support private Spaces yet, so letters can't be kept there.",
-        );
       throw new LetterError("We couldn't check your account host. Try again in a moment.");
     }
   }

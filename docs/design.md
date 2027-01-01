@@ -33,7 +33,7 @@ The home page is at `#/`, and the logo opens it. Someone who's signed in and vis
 
 ## Records
 
-The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. Nothing is published under it and its DNS isn't set up. `src/shared/lexicons.js` builds these from it.
+The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. Nothing is published under it and its DNS isn't set up. `src/shared/lexicons.js` builds these from it. Every letter has an opening date. Once people have letters, only optional fields can be added. `test/records.test.js` keeps a copy of the format and fails if it changes.
 
 | Name | Kind | Contents |
 |---|---|---|
@@ -146,7 +146,7 @@ The newest choice wins. If a request to turn something on is still arriving when
 
 ### Deleting a Talk Soon account
 
-This deletes everything the server holds about the person, apart from what the limits on sending and the ledger keep, and a note that the account was deleted. The note is kept for 62 days, under a keyed hash of who it was. Without it, a tab left open from before could add a deleted letter's reminder again if the person comes back. A request that was already in progress can't add them back. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
+This deletes everything the server holds about the person, apart from what the limits on sending and the ledger keep, and a note that the account was deleted. The note is kept for 62 days, under a keyed hash of who it was. Without it, a tab left open from before could add a deleted letter's reminder again if the person comes back. A request that was already in progress can't add them back. If it was changing their email address, the address is never kept, and the daily job removes the rest: the account ID and the change's number. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
 
 ### Totals
 
@@ -359,7 +359,7 @@ This doesn't close the last moment: a letter that's deleted just after it was re
 | pds.crate.social | Yes | Answers Space calls |
 | Other self-hosted | Depends | Reference server 0.6.0 or later; vlpds with `--spaces` |
 
-Nobody has signed in or created a Space to test this. After sign-in, `MethodNotImplemented` from `getSpace` means unsupported. Any other error means the app couldn't check, and it says so.
+Nobody has signed in or created a Space to test this. A host can show it has no Spaces in three ways: it gives a sign-in with no `space:` permission at all (the reference server before Spaces leaves out permissions it doesn't know), it refuses the sign-in with `invalid_scope`, or it answers a letter request with 501 or `MethodNotImplemented`. The first two could have other causes, so the app only says the host may not support Spaces. Either way it says that nothing was saved, and what the person can do. 502, 503 and 504 never count, whatever else they say. Anything else means the app couldn't check or couldn't connect, and it says that instead.
 
 ## Privacy wording
 

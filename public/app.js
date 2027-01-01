@@ -1244,6 +1244,12 @@ const markPage = (page) => {
 // Addresses that have changed. Old links and bookmarks still work.
 const MOVED = { "#/past": "#/letters", "#/reminders": "#/settings", "#/agents": "#/settings/agents" };
 
+const noSpaces = () => [
+  el("h1", {}, "Your account host can't keep letters yet"),
+  el("p", { role: "alert" }, "Talk Soon keeps your letters in a private Space in your own account. Your account host doesn't support those yet. No letter was saved, and nothing was sent."),
+  el("p", {}, "You can ask whoever runs your host if they plan to support private Spaces, or sign out and use an account on another host."),
+];
+
 async function render() {
   if (current.ended) session.drop();
   const mine = ++turn;
@@ -1289,11 +1295,20 @@ async function render() {
       confirm: () => confirmPage(person, value),
     }[page] ?? lettersPage)(person);
   } catch (error) {
+    // Only in this tab, so it has to stay where they can copy it.
+    const unsaved = { write: person.draft.text, add: person.pastDraft }[page] ?? "";
     nodes = [
-      el("h1", {}, "That didn't work"),
-      el("p", { class: "error", role: "alert" }, error.message),
+      ...(error.code === "NoSpaces" ? noSpaces() : [
+        el("h1", {}, "That didn't work"),
+        el("p", { class: "error", role: "alert" }, error.message),
+      ]),
+      ...(unsaved.trim() ? [
+        el("label", { for: "text" }, "Your letter isn't saved. Copy it somewhere safe before you close this page."),
+        letterBox(unsaved, () => {}, { readOnly: true }),
+      ] : []),
       // Admin is closed online on most days. Loading it again shows if it is.
-      el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again"),
+      el("div", { class: "actions" },
+        el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again")),
     ];
   }
   if (mine !== turn) return;
