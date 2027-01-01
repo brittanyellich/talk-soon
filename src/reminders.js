@@ -215,6 +215,7 @@ export function createReminders({
         finish(row, "off");
         continue;
       }
+      let sent = false;
       let problem;
       try {
         await senders[row.channel].send({
@@ -223,12 +224,13 @@ export function createReminders({
           stillAllowed: () => stillAllowed(row, to),
           text: `${row.test ? "[Test] " : ""}Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
         });
+        sent = true;
       } catch (error) {
-        problem = error ?? {};
+        problem = error || {};
       }
       // If saving the result fails, the row stays on "sending" and settle()
       // looks for the message.
-      if (!problem) {
+      if (sent) {
         finish(row, "sent");
         note(`${row.channel}: sent one`);
         continue;
