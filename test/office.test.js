@@ -872,6 +872,36 @@ test("a new day after one way failed for good: both ways start fresh", async (t)
   s.senders.dm.send = send;
   for (let i = 0; i < 4; i++) await s.day();
   assert.deepEqual([s.sent(), s.status()], [2, ["sent", "sent"]]);
+  // With DMs only, whether the ledger had the new date before the old one failed.
+  for (const first of ["the date", "the failure"]) {
+    const only = setup(t);
+    await only.ready();
+    const working = only.senders.dm.send;
+    only.now = NINE - 1;
+    let open;
+    const held = new Promise((yes) => (open = yes));
+    only.lose.record = first === "the date" ? { after: () => held } : () => held;
+    const moving = only.reminders.set(robin, KEY, later);
+    await new Promise(setImmediate);
+    only.now = NINE;
+    only.senders.dm.send = async (message) => {
+      if (first === "the failure") await message.askLedger();
+      throw Object.assign(new Error("No"), { final: true, code: "Blocked" });
+    };
+    await only.reminders.tick();
+    assert.deepEqual(only.status(), ["failed"], first);
+    open();
+    await moving;
+    only.fine();
+    only.senders.dm.send = working;
+    assert.deepEqual([only.status(), only.reminders.list(robin)[0].opensOn], [[], later.opensOn], first);
+    await only.reminders.settleChanges();
+    await only.day();
+    assert.equal(only.sent(), 0);
+    only.now = NINE + 2 * DAY;
+    await only.reminders.tick();
+    assert.deepEqual([only.sent(), only.status()], [1, ["sent"]], first);
+  }
   // The same if the ledger only hears that it failed after the day moved.
   const slow = setup(t);
   await slow.ready();

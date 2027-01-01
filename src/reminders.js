@@ -453,7 +453,7 @@ export function createReminders({
       // The old day may have come before this was saved. If the reminder hasn't
       // gone out, it waits for the new day. One that was turned off stays off.
       if (row.done) {
-        const left = q("SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND status NOT IN ('off', 'sent', 'unsure', 'failed')").get(did, item);
+        const left = q("SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND status <> 'off'").get(did, item);
         const off = ["off", "deleted"].includes(choices.get(did, item, "reminder")?.value);
         if (!left || off || !endOldDay(did, item)) return;
       }
