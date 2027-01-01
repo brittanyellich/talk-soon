@@ -427,11 +427,72 @@ test("a deletion the daily job finishes counts after every later wait too", asyn
     else await assert.rejects(asking, { status: 409 }, what);
     for (const table of ["people", "reminders", "deliveries"]) assert.deepEqual(s.db.all(`SELECT * FROM ${table}`), [], `${what}: ${table}`);
     assert.equal(s.senders.outbox().length, before + told, what);
+    // Nothing is left with their account ID, here or after a restart.
+    await s.restart().settleChanges();
+    assert.deepEqual(s.db.all("SELECT * FROM choices WHERE did = ?", robin), [], what);
     // What they ask for after that works.
     s.hold = undefined;
     s.senders.dm.canSend = async () => true;
     assert.equal((await s.api("PUT", "/api/dm", { on: true })).dm, true, what);
   }
+});
+
+test("what someone chooses after an address is refused like that stays", async (t) => {
+  for (const when of ["before the daily job", "while it's saving", "while it's checking with Bluesky"]) {
+    const s = await start(t);
+    await s.write();
+    s.loses = "record";
+    await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
+    s.loses = undefined;
+    const held = hold(s, ({ kind }) => kind === "address");
+    const asking = s.api("PUT", "/api/email", { email: "robin@example.com" });
+    asking.catch(() => {});
+    await held.started;
+    await s.reminders.settleChanges();
+    held.go();
+    await assert.rejects(asking, { status: 409 });
+    assert.equal(s.db.all("SELECT * FROM choices WHERE did = ?", robin).length, 1);
+    if (when.startsWith("before")) {
+      s.hold = undefined;
+      await s.api("PUT", "/api/dm", { on: true });
+      await s.reminders.settleChanges();
+    } else if (when.endsWith("Bluesky")) {
+      s.hold = undefined;
+      let go;
+      const asked = new Promise((started) => { s.senders.dm.canSend = () => (started(), new Promise((done) => (go = () => done(true)))); });
+      const choosing = s.api("PUT", "/api/dm", { on: true });
+      await asked;
+      await s.reminders.settleChanges();
+      go();
+      await choosing;
+    } else {
+      const saving = hold(s, ({ kind }) => kind === "account");
+      const settling = s.reminders.settleChanges();
+      await saving.started;
+      await s.api("PUT", "/api/dm", { on: true });
+      saving.go();
+      await settling;
+    }
+    s.now += HOUR; // By then, anything the ledger doesn't have is turned off.
+    await s.restart().settleChanges();
+    assert.equal((await s.api("GET", "/api/settings")).dm, true, when);
+    assert.deepEqual(s.db.all("SELECT kind FROM choices WHERE did = ? AND kind = 'dm'", robin).length, 1, when);
+  }
+});
+
+test("turning DMs on after a deletion that failed stays, even if it's finished meanwhile", async (t) => {
+  const s = await start(t);
+  s.loses = "record";
+  await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
+  s.loses = undefined;
+  const held = hold(s, ({ kind }) => kind === "dm");
+  const asking = s.api("PUT", "/api/dm", { on: true });
+  await held.started;
+  await s.reminders.settleChanges();
+  held.go();
+  assert.equal((await asking).dm, true);
+  await s.restart().settleChanges();
+  assert.equal((await s.api("GET", "/api/settings")).dm, true);
 });
 
 test("two deletions at once: nothing gets in until both are done", async (t) => {
