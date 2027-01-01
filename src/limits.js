@@ -19,7 +19,7 @@ const SIGN_INS = {
   "POST /api/sign-in": "SIGN_IN_STARTS",
   "POST /api/session": "SIGN_IN_FINISHES",
 };
-const SWITCHES = ["/api/delivery", "/api/dm", "/api/reminder/on"];
+const SWITCHES = ["/api/delivery", "/api/dm", "/api/reminder/on", "/api/admin/switch"];
 
 // `retryAfter` is in seconds.
 const tooMany = (message, retryAfter) =>
@@ -75,6 +75,14 @@ export function createLimits({ counters, log = console.error }) {
     async account(did, method, path, input) {
       if (method === "DELETE" || (method === "PUT" && SWITCHES.includes(path) && input?.on === false)) return;
       if ((await allowed("ACCOUNT_REQUESTS", did)) === false) throw refuse();
+      if (method !== "PUT" || path !== "/api/dm") return;
+      // Turning DMs on asks Bluesky about their chat settings, so it has a
+      // smaller limit: 10 a minute for each person. An account's DID never
+      // looks like an internet address, so it can share that counter.
+      const fine = await allowed("SIGN_IN_STARTS", did);
+      if (fine === false) throw refuse();
+      if (!fine)
+        throw Object.assign(new Error("We can't check your Bluesky chat settings right now. Try again later."), { status: 503, code: "TryLater" });
     },
   };
 }

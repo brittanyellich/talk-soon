@@ -1,6 +1,8 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { createFront } from "./front.js";
 import { createApp, createHost } from "./handler.js";
+import { createLimits, memoryCounters } from "./limits.js";
 
 const read = (file) => readFile(new URL(`../${file}`, import.meta.url));
 
@@ -16,6 +18,8 @@ const listen = (handle, port) =>
       try {
         const body = !["GET", "HEAD"].includes(req.method) && { body: bodyOf(req), duplex: "half" };
         request = new Request(new URL(req.url, "http://localhost"), { method: req.method, headers: req.headers, ...body });
+        // Online, Cloudflare sets this. Here, replace whatever was sent.
+        request.headers.set("cf-connecting-ip", "127.0.0.1");
       } catch {
         // An address or method that can't be right.
         res.writeHead(400);
@@ -31,5 +35,7 @@ const listen = (handle, port) =>
   });
 
 // Only this computer can reach it, so Admin is always open.
-export const startApp = ({ port, ...options }) => listen(createApp({ adminOpen: () => true, ...options, read }), port);
+export function startApp({ port, limits = createLimits({ counters: memoryCounters() }), ...options }) {
+  return listen(createFront({ limits, app: createApp({ adminOpen: () => true, ...options, limits, read }) }), port);
+}
 export const startHost = ({ port, ...options }) => listen(createHost(options), port);

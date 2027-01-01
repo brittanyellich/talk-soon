@@ -136,6 +136,9 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
 
     settle,
 
+    // Goes up with every change, so it says if anything changed since.
+    number: (name) => get(name)?.number ?? 0,
+
     // For Admin. `saved` is true only if both databases have saved what this
     // says. While FORCE_OFF is set, that means both have their own pause too, so
     // it's safe to take FORCE_OFF away.
@@ -148,6 +151,7 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
         const other = theirs?.[name];
         return [name, {
           on: isOn(name),
+          number: get(name)?.number ?? 0,
           saved: !!other && agrees(name, other) && get(name).tell_at === null,
           changed: other?.changed ?? null,
           forced: other?.forced || isForced(name),

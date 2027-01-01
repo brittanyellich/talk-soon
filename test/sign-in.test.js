@@ -158,11 +158,12 @@ test("changes that need a new proof", () => {
 
 // The address has to be known first, so each test has its own port.
 let port = 4390;
-async function app(t, { invited = new Set([ROBIN, SAM]), admins = new Set([SAM]), ledger, dmAccount } = {}) {
+async function app(t, { invited = new Set([ROBIN, SAM]), admins = new Set([SAM]), ledger, dmAccount, limits = { request() {}, account() {} } } = {}) {
   const parts = await setup(t, { ledger });
   const origin = `http://127.0.0.1:${++port}`;
   const server = await startApp({
     reminders: parts.reminders, admins, clock: parts.clock, port, dmAccount,
+    ...(limits && { limits }), // Most of these sign in more often than people do.
     signIn: createRealSignIn({ origin, service: SERVICE, identity: parts.identity, invited, sessions: parts.sessions }),
   });
   t.after(() => server.close());
@@ -405,4 +406,79 @@ test("a site without DMs has nothing to connect", async (t) => {
   for (const [method, path] of [["POST", "/connect"], ["POST", "/finish"], ["DELETE", ""]])
     assert.equal((await call(method, `/api/admin/dm-account${path}`, { as: SAM, cookie, headers: { "x-sign-in-proof": await token(SAM) } })).status, 404);
   assert.equal((await call("GET", "/oauth/dm-client-metadata.json")).status, 404);
+});
+
+test("signing in over and over is refused before anything is looked up", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() }); // So a new minute can't start partway.
+  const { call, identity, signIn, token } = await app(t, { limits: null }); // The usual ones.
+  let looked = 0;
+  const { find } = identity;
+  identity.find = (who) => (looked++, find(who));
+  const start = (headers) => call("POST", "/api/sign-in", { input: { who: "robin.test" }, headers });
+  for (let i = 0; i < 10; i++) assert.equal((await start()).status, 200);
+  // Saying it comes from somewhere else doesn't help.
+  for (const headers of [{}, { "cf-connecting-ip": "192.0.2.9" }, { "x-forwarded-for": "192.0.2.9" }]) {
+    const { status, body, headers: answer } = await start(headers);
+    assert.deepEqual([status, body.error, answer.get("retry-after")], [429, "TooManyTries", "60"]);
+  }
+  assert.equal(looked, 10);
+
+  // Finishing is counted on its own, and a wrong token counts too.
+  const cookie = await signIn(ROBIN);
+  for (let i = 0; i < 19; i++) assert.equal((await call("POST", "/api/session", { input: { token: "made-up" } })).status, 401);
+  assert.equal((await call("POST", "/api/session", { input: { token: await token() } })).status, 429);
+  // Whoever is signed in already can carry on, and sign out.
+  assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie })).status, 200);
+  assert.equal((await call("DELETE", "/api/session", { as: ROBIN, cookie })).status, 200);
+});
+
+test("one account's limit doesn't stop it turning things off, or anyone else", async (t) => {
+  const seen = [];
+  const { call, signIn, token } = await app(t, { limits: {
+    request() {},
+    async account(did, method, path, input) {
+      seen.push([did, method, path, input]);
+      if (did === ROBIN && input?.on !== false) throw Object.assign(new Error("Too many tries."), { status: 429, code: "TooManyTries", retryAfter: 60 });
+    },
+  } });
+  const people = { [ROBIN]: await signIn(ROBIN), [SAM]: await signIn(SAM) };
+  const as = (did, method, path, more) => call(method, path, { as: did, cookie: people[did], ...more });
+  const proof = await token(ROBIN);
+  const on = await as(ROBIN, "PUT", "/api/delivery", { input: { on: true }, headers: { "x-sign-in-proof": proof } });
+  assert.deepEqual([on.status, on.headers.get("retry-after")], [429, "60"]);
+  assert.equal((await as(ROBIN, "PUT", "/api/delivery", { input: { on: false } })).status, 200);
+  assert.equal((await as(SAM, "GET", "/api/settings")).status, 200);
+  assert.deepEqual(seen[0], [ROBIN, "PUT", "/api/delivery", { on: true }]);
+  // It was refused before the proof was looked at, so that still works.
+  assert.equal((await call("POST", "/api/session", { input: { token: proof } })).status, 200);
+  // Nobody is counted until we know who they are.
+  const before = seen.length;
+  assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie: "talksoon-test=made-up" })).status, 401);
+  assert.equal(seen.length, before);
+});
+
+test("Admin is counted too, before a proof is looked at, and only for an admin", async (t) => {
+  const seen = [];
+  const { call, signIn, token } = await app(t, { dmAccount: { did: SAM, documents: {}, status: () => ({}), connect: async () => "https://host.example.com/" }, limits: {
+    request() {},
+    async account(did, method, path, input) {
+      seen.push([did, method, path, input]);
+      if (path.endsWith("/connect") || input.on) throw Object.assign(new Error("Too many tries."), { status: 429, code: "TooManyTries", retryAfter: 60 });
+    },
+  } });
+  const people = { [ROBIN]: await signIn(ROBIN), [SAM]: await signIn(SAM) };
+  const turn = (did, on) => call("PUT", "/api/admin/switch", { as: did, cookie: people[did], input: { name: "sending", on } });
+  assert.equal((await turn(SAM, true)).status, 429);
+  assert.deepEqual(seen, [[SAM, "PUT", "/api/admin/switch", { name: "sending", on: true }]]);
+  // Connecting an account needs a new proof.
+  const proof = await token(SAM);
+  assert.equal((await call("POST", "/api/admin/dm-account/connect", { as: SAM, cookie: people[SAM], headers: { "x-sign-in-proof": proof } })).status, 429);
+  // The proof still works, so nothing had looked at it.
+  assert.equal((await call("POST", "/api/session", { input: { token: proof } })).status, 200);
+  assert.equal((await turn(SAM, false)).status, 200);
+  assert.equal((await call("GET", "/api/admin", { as: SAM, cookie: people[SAM] })).status, 200);
+  assert.equal(seen.length, 4);
+  // Anyone else gets the same answer as before, and isn't counted.
+  assert.equal((await turn(ROBIN, true)).status, 404);
+  assert.equal(seen.length, 4);
 });
