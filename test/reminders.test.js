@@ -143,7 +143,7 @@ test("no reply after sending: check, and never send twice", async () => {
 
 test("an error that doesn't say it was refused never leads to a second send", async () => {
   // The service takes the message, and then something ordinary goes wrong.
-  for (const problem of [new Error("oops"), new TypeError("x is undefined"), { code: "Busy" }, undefined, null, "text"]) {
+  for (const problem of [new Error("oops"), new TypeError("x is undefined"), { code: "Busy" }, undefined, null, "text", false, 0, "", NaN]) {
     for (const found of [true, false]) {
       let taken = 0;
       const s = setup({ senders: { outbox: () => [], dm: {
