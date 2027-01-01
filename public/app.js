@@ -5,12 +5,12 @@ import { createSession } from "/session.js";
 
 const $ = (id) => document.getElementById(id);
 const main = $("main");
-// Admin has an address of its own, because the login in front of it can't cover
-// one with a "#". From there, the menu leads back to the rest of the app.
 // How this site can send reminders. Our server says so if it can't do both.
 const ways = document.documentElement.dataset.reminders?.split(" ") ?? ["dm", "email"];
 const can = { dm: ways.includes("dm"), email: ways.includes("email") };
 const canRemind = can.dm || can.email;
+// Admin has an address of its own, because the login in front of it can't cover
+// one with a "#". From there, the menu leads back to the rest of the app.
 const onAdmin = location.pathname === "/admin";
 if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
