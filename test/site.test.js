@@ -531,7 +531,7 @@ test("every answer over https tells the browser to stay on https, for a day", as
   is(await s.ask("/health"), 503);
   is(await s.ask("/nothing"), 404);
   is(await s.ask("/api/settings"), 401);
-  is(await s.ask("/unsubscribe/nothing"), (await s.ask("/unsubscribe/nothing")).status);
+  is(await s.ask("/unsubscribe/nothing"), 404);
   for (let i = 0; i < 600; i++) await s.ask("/nothing");
   const busy = await s.ask("/nothing");
   is(busy, 429);
