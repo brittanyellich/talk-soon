@@ -164,11 +164,12 @@ button.link:not(.quiet) { padding: 0; }
   position: relative; display: flex; align-items: center; justify-content: center;
   border-radius: .875rem; background: var(--mail); overflow: hidden;
 }
+/* The stripes stop where the corners start to curve, so they aren't cut off. */
 .mail::before, .mail::after {
-  content: ""; position: absolute; inset: 0 0 auto; height: 7px;
+  content: ""; position: absolute; inset: 0 .875rem auto; height: 7px;
   background: repeating-linear-gradient(-55deg, #ad5843 0 13px, transparent 13px 26px, #648192 26px 39px, transparent 39px 52px);
 }
-.mail::after { inset: auto 0 0; }
+.mail::after { inset: auto .875rem 0; }
 /* A picture from post.webp. Set background-position to choose one. */
 .art { flex: none; }
 /* The postmark sits on a cream envelope in light and dark, so it stays blue. */
