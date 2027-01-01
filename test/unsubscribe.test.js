@@ -29,7 +29,7 @@ function setup({ appUrl = SITE, emailsPerDay, dm } = {}) {
   s.open = () => {
     s.reminders = createReminders({
     startOn: true,
-      db: s.db, now, ledger: s.ledger, appUrl, keyed: (label, value) => createHash("sha256").update(`${label} ${value}`).digest("hex"),
+      db: s.db, now, ledger: s.ledger, appUrl, canReach: () => true, keyed: (label, value) => createHash("sha256").update(`${label} ${value}`).digest("hex"),
       log: (line) => s.log.push(line), emailsPerDay,
       senders: { dm, email: createEmailSender({ binding, allowed: () => true }) },
     });

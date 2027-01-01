@@ -18,5 +18,10 @@ for (const name of ["redirects", "shared-tests"])
       b.onResolve({ filter: /\/local-ledger\.js$/ }, () => ({ path: here("local-ledger.js") }));
     } }],
   });
+// The made-up internet for site-steps.js. It runs on Node.
+await build({
+  entryPoints: [here("site-stand-in.js")], outfile: fileURLToPath(new URL("../dist/tests/site-stand-in.mjs", import.meta.url)), bundle: true, format: "esm", platform: "node", logLevel: "warning",
+  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+});
 // Where workerd keeps the database.
 mkdirSync(new URL("../dist/tests/databases", import.meta.url), { recursive: true });

@@ -1,5 +1,5 @@
 import { createAgentGuide } from "./agent-guide.js";
-import { onlyThisComputer } from "./cloudflare-login.js";
+import { onlyThisComputer } from "./addresses.js";
 import { answer } from "./mcp.js";
 import { pageFor } from "./page.js";
 import { answerUnsubscribe, UNSUBSCRIBE } from "./unsubscribe.js";
@@ -15,7 +15,7 @@ const TYPES = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
 };
-const FILES = new Map([
+export const FILES = new Map([
   ...["ernest.webp", "ernest-wave.webp", "ernest-smile.webp", "post.webp", "preview.png", "favicon.ico", "site.webmanifest",
     ...[16, 32, 48, 180, 192, 512].map((size) => `icon-${size}.png`)].map((n) => [
     `/${n}`,
@@ -80,7 +80,7 @@ const guard = (request, hosts, origin, anyOrigin = false) => {
 
 // `hosts` is the list of addresses this answers at. What goes wrong becomes an
 // answer too.
-const answering = (handler, headers) => async (request, hosts) => {
+export const answering = (handler, headers) => async (request, hosts) => {
   try {
     return await handler(request, hosts);
   } catch (error) {
@@ -92,7 +92,7 @@ const answering = (handler, headers) => async (request, hosts) => {
         error: error.code ?? "Error",
         message: error.status ? error.message : "Something went wrong.",
       },
-      headers,
+      { ...headers, ...(error.retryAfter && { "retry-after": String(error.retryAfter) }) },
     );
   }
 };
@@ -114,19 +114,24 @@ export function createHost({ host, signIn, origin }) {
   }, cors);
 }
 
-// `read` gives what's in one of our own files. `allows` says whether a request
-// came through the login in front of us.
-export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer }) {
+// `read` gives what's in one of our own files. `allows` says whether we answer a
+// request at all. `adminOpen` says whether Admin is open now: online it's closed
+// on most days, and if this isn't given, it's always closed.
+// `dmAccount` is our own account, if this site sends DMs. `limits` counts
+// requests by account.
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, dmAccount, limits }) {
+  const documents = { ...signIn.documents, ...dmAccount?.documents };
   const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // The logo from the app's page, linking home from another page.
   const brand = async () =>
     /<a class="brand"[^]*?<\/a>/.exec(new TextDecoder().decode(await read("public/index.html")))[0].replace('href="#/"', 'href="/"');
   const page = async () => pageFor(new TextDecoder().decode(await read("public/index.html")), reminders.canSend);
   // Checked on every request. Gives the admin's DID, or nothing.
+  const isAdmin = (did) => adminOpen() === true && admins.has(did);
   const adminOf = (request) => {
     try {
       const did = signIn.caller(request);
-      return admins.has(did) ? did : null;
+      return isAdmin(did) ? did : null;
     } catch {
       return null;
     }
@@ -134,7 +139,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
   const routes = {
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
-      ...(admins.has(did) && { admin: true }),
+      ...(isAdmin(did) && { admin: true }),
       ...(guide.online && { agentPage: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
@@ -201,16 +206,39 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     };
     return ["account", ...(turnsOn[route] || [])];
   };
+  const changedMeanwhile = () =>
+    Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
+  // The switch for agents isn't connected to anything yet.
+  const hasSwitch = (name) => name === "sending" || (name === "dms" && reminders.canSend.dm);
   const adminRoutes = {
-    "GET /api/admin": (did) => ({
+    "GET /api/admin": async (did) => ({
       totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
+      switches: Object.fromEntries(Object.entries(await reminders.switches()).filter(([name]) => hasSwitch(name))),
+      waits: reminders.waits(),
+      ...(dmAccount && { dmAccount: { did: dmAccount.did, ...dmAccount.status() } }),
     }),
+    ...(dmAccount && {
+      "POST /api/admin/dm-account/connect": async () => ({ url: await dmAccount.connect() }),
+      "POST /api/admin/dm-account/finish": async (did, answer, stillAdmin) => {
+        await dmAccount.finish(answer, stillAdmin);
+        reminders.dmsConnected();
+        return {};
+      },
+    }),
+    // Turning one on needs the number the admin saw, which goes up with every
+    // change. So an older "on" can't undo a newer pause, however long it took to
+    // get here. Nothing waits between this and turning it on.
+    "PUT /api/admin/switch": (did, { name, on, number }) => {
+      if (!hasSwitch(name)) throw Object.assign(new Error("This site doesn't have that switch."), { status: 400 });
+      if (on === true && number !== reminders.switchNumber(name)) throw changedMeanwhile();
+      return reminders.setSwitch(name, on);
+    },
     "POST /api/admin/test": async (did, { letter, timeZone }) => {
       await reminders.addTest(did, letter, timeZone);
       return {};
     },
     "DELETE /api/admin/test": async (did, { letter }) => {
-      await reminders.remove(did, letter);
+      if (!reminders.removeTest(did, letter)) return null;
       return {};
     },
   };
@@ -240,7 +268,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const did = agentOwner(request);
     if (!did) return refuse();
     const result = await answer(message, {
-      did, reminders, log, instructions: guide.instructions, now: clock.now(), appUrl: `http://${request.headers.get("host")}`,
+      did, reminders, log, instructions: guide.instructions, now: clock.now(), appUrl: signIn.origin ?? `http://${request.headers.get("host")}`,
       call: async (_, name, input) => callHost(did, name, input),
     });
     return result ? reply(200, result) : new Response(null, { status: 202 });
@@ -270,21 +298,32 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       const did = signIn.caller(request);
       return reply(200, await reminders.during(did, async ({ stopped }) => {
         const input = await body(request);
+        // Before checking a proof, because that asks another server.
+        await limits?.account(did, request.method, path, input);
         await signIn.prove?.(request, did, path, input);
         if (undoneBy(route, input).some((what) => stopped.has(what)))
-          throw Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
+          throw changedMeanwhile();
         return routes[route](did, input);
       }));
     }
     // Everyone else gets the same answer as for an address that doesn't exist.
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(request);
-    if (admin) return reply(200, await adminRoutes[route](admin, await body(request)));
-    if (request.method === "GET" && signIn.documents && Object.hasOwn(signIn.documents, path)) return reply(200, signIn.documents[path]);
+    if (admin) {
+      const input = await body(request);
+      await limits?.account(admin, request.method, path, input);
+      await signIn.prove?.(request, admin, path, input);
+      // Again, in case Admin closed while that was arriving.
+      const stillAdmin = () => adminOf(request) === admin;
+      const value = stillAdmin() ? await adminRoutes[route](admin, input, stillAdmin) : null;
+      return value ? reply(200, value) : nowhere();
+    }
+    if (request.method === "GET" && Object.hasOwn(documents, path)) return reply(200, documents[path]);
     if (request.method === "GET" && guide.metadata.has(path)) return reply(200, guide.metadata.get(path));
     const written = request.method === "GET" && {
       "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],
       ...(guide.online && { "/agents": async () => [TYPES[".html"], guide.page(await brand())] }),
     }[path];
+    if (path === "/admin" && adminOpen() !== true) return nowhere();
     if (!written && (request.method !== "GET" || !files.has(path)))
       return nowhere();
     const file = files.get(path);

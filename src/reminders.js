@@ -53,6 +53,8 @@ export class ReminderError extends Error {
 // `keyed(label, value)` gives a keyed hash, and always the same one. The limits
 // on confirmation emails use it. `emailsPerDay` is the email service's limit.
 // For `forceOff` and `startOn`, see switches.js.
+// `canReach(channel, to)` says whether this site may send to a DID or an address
+// at all. Online, it has to be given.
 export function createReminders({
   db,
   now,
@@ -64,6 +66,7 @@ export function createReminders({
   sendingDomain,
   forceOff,
   startOn,
+  canReach,
   log = () => {},
 }) {
   // A problem writing the log must never look like a failed send.
@@ -73,7 +76,20 @@ export function createReminders({
     } catch {}
   };
   // Better not to start than to find out when a letter is due.
-  if (email && new URL(emails.link(`${appUrl}/`)).protocol === "https:" && !keyed) throw new Error("Emails need a key for their limits");
+  const online = new URL(emails.link(`${appUrl}/`)).protocol === "https:";
+  if (email && online && !keyed) throw new Error("Emails need a key for their limits");
+  if (!canReach) {
+    if (online && (dm || email)) throw new Error("Say who can be reached");
+    canReach = () => true;
+  }
+  // If it can't be checked, the answer is no.
+  const reaches = (channel, to) => {
+    try {
+      return channel === "pretend" || canReach(channel, to) === true;
+    } catch {
+      return false;
+    }
+  };
   if (!keyed) {
     const key = randomBytes(32); // On one computer, it's fine to start again.
     keyed = (label, value) => createHmac("sha256", key).update(`${label}\n${value}`).digest("hex");
@@ -205,10 +221,11 @@ export function createReminders({
           .get(row.did, row.letter, row.channel);
         if (saved?.status === "stopping" || saved?.outcome === "off" || !addressOf(row)) [status, next] = ["off", 0];
       }
-      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?, outcome = NULL, retry_at = NULL
+      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?, outcome = NULL, retry_at = NULL,
+           due = CASE ? WHEN 'pending' THEN due END
          WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
            AND status IN ('sending', 'stopping', 'reporting') RETURNING 1`).get(
-        status, reason, next, row.did, row.letter, row.channel, row.attempt);
+        status, reason, next, status, row.did, row.letter, row.channel, row.attempt);
       if (!saved) return;
       // The letter moved to a later day while this was on its way out. If it
       // wasn't sent, the new day starts fresh. Otherwise that was the reminder.
@@ -291,7 +308,7 @@ export function createReminders({
     // What the ledger said: nothing yet, "no answer", "yes", or why not.
     const asked = { answer: null, before: null };
     const stillAllowed = () =>
-      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to &&
+      asked.answer === "yes" && mark !== null && switches.mark(row.channel) === mark && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to && reaches(row.channel, to) &&
       !!q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel = ?
            AND attempt = ? AND status = 'sending'`).get(row.did, row.letter, row.channel, row.attempt);
     const stop = () => Object.assign(new Error("Stopped"), { stopped: true });
@@ -401,6 +418,7 @@ export function createReminders({
     together(() => {
       dropUnconfirmed();
       tidyConfirmations(db, now());
+      q("UPDATE deliveries SET due = NULL WHERE status = 'off' AND due IS NOT NULL").run();
       for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -412,8 +430,8 @@ export function createReminders({
         const channels = pretend && r.test ? ["pretend"]
           : CHANNELS.filter((channel) => senders[channel] && addressOf({ did: r.did, channel }));
         for (const channel of channels)
-          q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try, test)
-             VALUES (?, ?, ?, 'pending', 0, ?)`).run(r.did, r.letter, channel, r.test);
+          q(`INSERT OR IGNORE INTO deliveries (did, letter, channel, status, next_try, test, due)
+             VALUES (?, ?, ?, 'pending', 0, ?, ?)`).run(r.did, r.letter, channel, r.test, at);
         q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ?`).run(r.did, r.letter);
       }
     });
@@ -433,6 +451,12 @@ export function createReminders({
       const to = senders[row.channel] && addressOf(row);
       if (!to) {
         finish(row, "off");
+        continue;
+      }
+      // It waits, so a mistake in the list can't lose a reminder.
+      if (!reaches(row.channel, to)) {
+        uncount(row);
+        finish(row, "pending", "NotOnTheList", now() + PAUSED);
         continue;
       }
       const { asked, askLedger, stillAllowed } = permission(row, to);
@@ -582,7 +606,7 @@ export function createReminders({
   // sending has to be on. `allowed` is checked right before it goes.
   const sendNow = async ({ allowed, ...message }) => {
     const mark = switches.mark("email");
-    if (isWaiting("email") || !mark) throw cantEmail();
+    if (isWaiting("email") || !mark || !reaches("email", message.to)) throw cantEmail();
     let sending = false;
     try {
       await email.send({
@@ -591,7 +615,7 @@ export function createReminders({
           sending = (await switches.check()).sending.on === true;
           if (!sending) throw cantEmail();
         },
-        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && allowed(),
+        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to) && allowed(),
       });
     } catch (problem) {
       // Something else may have found out first, while this one was waiting.
@@ -681,6 +705,15 @@ export function createReminders({
       q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, test, made_restore, made_count)
          VALUES (?, ?, ?, ?, ?, 1, ?, ?)`).run(did, letter, localDate(at, timeZone), timeZone, at, ...version);
     },
+    // Only ever a test letter of their own. For anything else, it changes
+    // nothing and gives false.
+    removeTest: (did, letter) =>
+      together(() => {
+        if (typeof letter !== "string" || !q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND test = 1").get(did, letter)) return false;
+        stopped(did, letter);
+        takeAway(did, letter);
+        return true;
+      }),
     tests: (did) =>
       q("SELECT letter, send_at, done FROM reminders WHERE did = ? AND test = 1 ORDER BY send_at DESC")
         .all(did)
@@ -741,6 +774,7 @@ export function createReminders({
       const value = typeof address === "string" ? address.trim() : "";
       if (value.length > 254 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(value))
         throw new ReminderError(400, "That doesn't look like an email address.");
+      if (!reaches("email", value)) throw new ReminderError(409, "Talk Soon is still being tested, so it can't email that address yet.");
       const p = person(did);
       if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);
@@ -986,10 +1020,14 @@ export function createReminders({
       return switches.set(name, on, choices.ready);
     },
     switches: switches.all,
+    switchNumber: switches.number,
     // Whether the switches let this go out now. The ledger still has to agree.
     isOn: (channel) => switches.mark(channel) !== null,
     // Which channels are waiting for their service, until when, and why.
     waits: () => q("SELECT channel, until, reason FROM waits WHERE until > ? ORDER BY channel").all(now()).map((w) => ({ ...w })),
+    // Our account is connected again, so DMs that waited for that can go. Any other
+    // wait stays, such as one Bluesky asked for.
+    dmsConnected: () => void db.run("DELETE FROM waits WHERE channel = 'dm' AND reason IN ('NotConnected', 'CantOpen')"),
     // When something next needs doing, or null. May be in the past. This uses
     // the saved times, so it's only right if tick() also runs once a day: that
     // works out the next 48 hours again, in case time zone rules changed.
@@ -1001,6 +1039,14 @@ export function createReminders({
              FROM deliveries WHERE status = 'pending' AND channel NOT IN (SELECT value FROM json_each(?))
            UNION ALL SELECT min(tell_at) FROM switches
            UNION ALL SELECT min(token_ends) FROM people WHERE confirmed = 0)`).get(paused()).at,
+    // When the oldest reminder that hasn't gone out was due, whatever it's
+    // waiting for, or null. What was turned off doesn't count.
+    oldestWaiting: () =>
+      q(`SELECT min(at) AS at FROM (
+           SELECT min(send_at) AS at FROM reminders WHERE done = 0
+           UNION ALL SELECT min(due) FROM deliveries WHERE status IN ('pending', 'sending')
+             OR (status = 'reporting' AND outcome = 'pending'))`).get().at,
+    isRestoring: choices.isRestoring,
     start: async () => {
       await choices.ready();
       await settle();
