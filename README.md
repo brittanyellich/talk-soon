@@ -36,7 +36,7 @@ node test/cloudflare/stand-in.js
 npx workerd serve --experimental test/cloudflare/redirects.capnp
 ```
 
-`node test/cloudflare/ask.js` prints the results. `redirects` checks that nothing we send follows a redirect, so run it again whenever the compatibility date or `workerd` changes. `shared-tests.capnp` runs the database and reminder tests.
+`node test/cloudflare/ask.js` prints the results. `redirects` checks that nothing we send follows a redirect, so run it again whenever the compatibility date or `workerd` changes. `shared-tests.capnp` runs the database, ledger and reminder tests, with the ledger in a Durable Object of its own.
 
 ## How it fits together
 
@@ -44,7 +44,9 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
-- `src/ledger.js`: a second database that remembers what was turned off, deleted or sent, so restoring the main one can't undo it. Nothing uses it yet
+- `src/ledger.js`: a second database that remembers what was turned off, deleted or sent, so restoring the main one can't undo it. Nothing is sent unless it agrees
+- `src/choices.js`: gives each change a version, saves it in both databases in the right order, and settles what was interrupted
+- `src/local-ledger.js`: the ledger for running on this computer
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
 - `src/page.js`: marks the app's page when a site can't send every kind of reminder
 - `src/cloudflare-login.js`: online, checks that a request came through Cloudflare's login. Not used on this computer

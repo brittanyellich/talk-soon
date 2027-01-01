@@ -15,6 +15,7 @@ for (const name of ["redirects", "shared-tests"])
       b.onResolve({ filter: /^crypto$/ }, () => ({ path: "node:crypto", external: true }));
       b.onResolve({ filter: /^cloudflare:/ }, ({ path }) => ({ path, external: true }));
       b.onResolve({ filter: /node-database\.js$/ }, () => ({ path: here("database.js") }));
+      b.onResolve({ filter: /\/local-ledger\.js$/ }, () => ({ path: here("local-ledger.js") }));
     } }],
   });
 // Where workerd keeps the database.

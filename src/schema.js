@@ -39,6 +39,29 @@ export const STEPS = [
    ALTER TABLE deliveries ADD COLUMN checks INTEGER NOT NULL DEFAULT 0;
    CREATE INDEX deliveries_next ON deliveries (status, next_try);
    CREATE INDEX reminders_next ON reminders (done, send_at);`,
+  `-- This database's side of the ledger. Versions are a restore number, then a
+   -- count. 0 means it hasn't met the ledger yet.
+   CREATE TABLE office (
+     one INTEGER PRIMARY KEY CHECK (one = 1), restore INTEGER NOT NULL,
+     count INTEGER NOT NULL) STRICT;
+   INSERT INTO office (one, restore, count) VALUES (1, 0, 0);
+   -- The version of each choice. \`noted\` means the ledger has had this one.
+   -- \`value\` is on, off, deleted and so on. It's blank for a date.
+   CREATE TABLE choices (
+     did TEXT NOT NULL, item TEXT NOT NULL, kind TEXT NOT NULL,
+     restore INTEGER NOT NULL, count INTEGER NOT NULL, value TEXT NOT NULL,
+     noted INTEGER NOT NULL, saved INTEGER NOT NULL,
+     PRIMARY KEY (did, item, kind)) STRICT;
+   CREATE INDEX choices_noted ON choices (noted, saved);
+   -- What the ledger still has to be told is safely saved here.
+   CREATE TABLE to_confirm (
+     id INTEGER PRIMARY KEY, name TEXT NOT NULL, input TEXT NOT NULL) STRICT;
+   -- The version of the reminder itself, from when it was added.
+   ALTER TABLE reminders ADD COLUMN made_restore INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE reminders ADD COLUMN made_count INTEGER NOT NULL DEFAULT 0;
+   -- How an attempt went, until the ledger has it too.
+   ALTER TABLE deliveries ADD COLUMN outcome TEXT;
+   ALTER TABLE deliveries ADD COLUMN retry_at INTEGER;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

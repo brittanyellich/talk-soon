@@ -5,8 +5,10 @@ export function createFakeSenders({ file, people, now, print = () => {} }) {
   let outbox = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
   const save = () => file && writeFileSync(file, JSON.stringify(outbox), { mode: 0o600 });
   const canDm = (did) => people.find((p) => p.did === did)?.dms === "all";
-  // Real senders ask `stillAllowed` at the same point: right before it leaves.
-  const deliver = (channel, { key, to, text, stillAllowed = () => true }) => {
+  // Real senders do the same, in the same order: ask the ledger last, then check
+  // and hand it over without waiting in between.
+  const deliver = async (channel, { key, to, text, askLedger, stillAllowed }) => {
+    await askLedger();
     if (!stillAllowed()) throw Object.assign(new Error("Stopped"), { stopped: true });
     outbox.push({ channel, key, to, text, at: now() });
     save();
@@ -30,7 +32,7 @@ export function createFakeSenders({ file, people, now, print = () => {} }) {
             code: "MessagesDisabled",
             final: true,
           });
-        deliver("dm", message);
+        await deliver("dm", message);
       },
       find,
     },

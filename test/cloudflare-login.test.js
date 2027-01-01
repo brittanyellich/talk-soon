@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createCloudflareLogin } from "../src/cloudflare-login.js";
 import { createApp } from "../src/handler.js";
+import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
 import { createPretendSignIn } from "../src/pretend.js";
@@ -235,7 +236,7 @@ test("several requests at once all get in, even the first ones", async () => {
 // The whole app behind the login.
 function app(t, settings) {
   const s = setup(settings);
-  const reminders = createReminders({
+  const reminders = createReminders({ ledger: openLocalLedger({ now: () => s.now }).ledger,
     db: openDatabase(), now: () => s.now, senders: createFakeSenders({ people: PEOPLE, now: () => s.now }), appUrl: "https://talksoon.at" });
   t.after(() => reminders.close());
   const handle = createApp({

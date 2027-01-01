@@ -2,9 +2,9 @@
 // storage, emptied. A test that needs a file, or two at once, only runs on Node.
 import { cloudflareDatabase } from "../../src/cloudflare-database.js";
 
-let storage;
-export const use = (value) => (storage = value);
-export function openDatabase(file) {
+let own;
+export const use = (value) => (own = value);
+export function openDatabase(file, storage = own) {
   if (file) throw Object.assign(new Error("Needs a file"), { nodeOnly: true });
   for (const { name } of storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite%'").toArray())
     storage.sql.exec(`DROP TABLE "${name}"`);

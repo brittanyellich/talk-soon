@@ -137,8 +137,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       ...(guide.online && { agentPage: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
-    "DELETE /api/me": (did) => {
-      reminders.forget(did);
+    "DELETE /api/me": async (did) => {
+      await reminders.forget(did);
       signIn.forget?.(did);
       return {};
     },
@@ -150,8 +150,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     ...(guide.online && {
       "GET /api/agents": (did) => ({ agents: reminders.agents(did) }),
       "POST /api/agents": (did, { name }) => reminders.addAgent(did, name),
-      "DELETE /api/agents": (did, { id }) => {
-        reminders.removeAgent(did, id);
+      "DELETE /api/agents": async (did, { id }) => {
+        await reminders.removeAgent(did, id);
         return {};
       },
     }),
@@ -170,20 +170,20 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       reachable: reminders.reachable(did),
       reminders: reminders.list(did),
     }),
-    "PUT /api/reminder": (did, { letter, opensOn, timeZone }) => {
-      reminders.set(did, letter, { opensOn, timeZone });
+    "PUT /api/reminder": async (did, { letter, opensOn, timeZone }) => {
+      await reminders.set(did, letter, { opensOn, timeZone });
       return {};
     },
-    "PUT /api/reminder/on": (did, { letter, on, opensOn, timeZone }) => {
-      reminders.turn(did, letter, { on, opensOn, timeZone });
+    "PUT /api/reminder/on": async (did, { letter, on, opensOn, timeZone }) => {
+      await reminders.turn(did, letter, { on, opensOn, timeZone });
       return {};
     },
     "DELETE /api/reminder/waiting": (did, { letter, opensOn, timeZone }) => {
       reminders.removeWaiting(did, letter, { opensOn, timeZone });
       return {};
     },
-    "DELETE /api/reminder": (did, { letter }) => {
-      reminders.remove(did, letter);
+    "DELETE /api/reminder": async (did, { letter }) => {
+      await reminders.remove(did, letter);
       return {};
     },
   };
@@ -204,12 +204,12 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     "GET /api/admin": (did) => ({
       totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
     }),
-    "POST /api/admin/test": (did, { letter, timeZone }) => {
-      reminders.addTest(did, letter, timeZone);
+    "POST /api/admin/test": async (did, { letter, timeZone }) => {
+      await reminders.addTest(did, letter, timeZone);
       return {};
     },
-    "DELETE /api/admin/test": (did, { letter }) => {
-      reminders.remove(did, letter);
+    "DELETE /api/admin/test": async (did, { letter }) => {
+      await reminders.remove(did, letter);
       return {};
     },
   };
@@ -252,6 +252,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const nowhere = () => reply(404, { error: "NotFound", message: "Not found." });
     if (!(await allows(request))) return nowhere();
     const path = new URL(request.url).pathname;
+    // Everything but our own files waits until the ledger and the database agree.
+    if (/^\/(api\/|mcp$)/.test(path)) await reminders.ready();
     const route = `${request.method} ${path}`;
     if (path === "/mcp" && guide.online) return mcp(request);
     if (signIn.routes && Object.hasOwn(signIn.routes, route)) {
