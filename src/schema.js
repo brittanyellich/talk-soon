@@ -75,6 +75,9 @@ export const STEPS = [
    CREATE INDEX confirmation_emails_person ON confirmation_emails (person, sent);
    CREATE INDEX confirmation_emails_address ON confirmation_emails (address, sent);
    CREATE INDEX confirmation_emails_sent ON confirmation_emails (sent);`,
+  `-- A way of sending whose service can't send anything for now, and why.
+   CREATE TABLE waits (
+     channel TEXT PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

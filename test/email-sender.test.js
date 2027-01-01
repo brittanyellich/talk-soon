@@ -304,6 +304,7 @@ test("someone is told what happened when a confirmation can't be sent", async ()
   for (const [code, status, message] of tries) {
     s.fail(code);
     await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status, message });
+    s.time.now += HOUR; // A limit makes email wait.
   }
   assert.equal(s.reminders.settings(robin).emailConfirmed, false);
   s.time.now += 24 * HOUR; // Past the limit on confirmation emails.
