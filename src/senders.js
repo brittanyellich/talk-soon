@@ -5,7 +5,9 @@ export function createFakeSenders({ file, people, now, print = () => {} }) {
   let outbox = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
   const save = () => file && writeFileSync(file, JSON.stringify(outbox), { mode: 0o600 });
   const canDm = (did) => people.find((p) => p.did === did)?.dms === "all";
-  const deliver = (channel, { key, to, text }) => {
+  // Real senders ask `stillAllowed` at the same point: right before it leaves.
+  const deliver = (channel, { key, to, text, stillAllowed = () => true }) => {
+    if (!stillAllowed()) throw Object.assign(new Error("Stopped"), { stopped: true });
     outbox.push({ channel, key, to, text, at: now() });
     save();
     print(`[pretend ${channel === "dm" ? "Bluesky DM" : "email"} to ${to}] ${text}`);

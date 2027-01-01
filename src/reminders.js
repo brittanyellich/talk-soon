@@ -4,6 +4,13 @@ import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 
 const MINUTE = 60_000;
 const RETRY_AFTER = [1, 10, 60, 360].map((n) => n * MINUTE);
+// When there's no clear answer, look for the message right away, then after
+// each of these. If it never turns up, it stays "unsure" and isn't sent again:
+// not finding a message doesn't prove that it wasn't sent.
+const CHECK_AGAIN = [10, 60].map((n) => n * MINUTE);
+// The most to do in one run. The rest is due straight away, in the next one.
+const SENDS = 40;
+const CHECKS = 10;
 const RECHECK = 48 * 60 * MINUTE;
 const CONFIRM_FOR = 24 * 60 * MINUTE;
 export const TEST_DELAY = 5 * MINUTE;
@@ -119,6 +126,8 @@ export function createReminders({
     if (typeof letter !== "string" || !/^([2-7a-z]{13}|[2-7a-z]{26})$/.test(letter))
       throw new ReminderError(400, "That isn't a letter key.");
   };
+  // Saves how one attempt went. Does nothing if that attempt is already over,
+  // so a late answer can't change a newer one.
   const finish = (row, status, reason = null, next = 0) =>
     together(() => {
       // Turned off while it was being sent, so don't try again. This holds even
@@ -128,10 +137,11 @@ export function createReminders({
           .get(row.did, row.letter, row.channel);
         if (saved?.status === "stopping" || !addressOf(row)) [status, next] = ["off", 0];
       }
-      q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?
-         WHERE did = ? AND letter = ? AND channel = ?`).run(
-        status, reason, next, row.did, row.letter, row.channel);
-      if (row.test) return;
+      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?
+         WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
+           AND status IN ('sending', 'stopping') RETURNING 1`).get(
+        status, reason, next, row.did, row.letter, row.channel, row.attempt);
+      if (!saved || row.test) return;
       if (status === "sent") count(`sent_${row.channel}`);
       if (status === "failed" || status === "unsure") count(status);
     });
@@ -146,20 +156,31 @@ export function createReminders({
          done = excluded.done WHERE test = 0`).run(
       did, letter, late ? "" : opensOn, late ? "" : timeZone, late ? 0 : at, late ? 1 : 0);
   };
+  // For a sender to ask just before it hands a message over, after anything it
+  // had to wait for. The person may have changed their mind meanwhile.
+  const stillAllowed = (row, to) =>
+    addressOf(row) === to &&
+    !!q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel = ?
+         AND attempt = ? AND status = 'sending'`).get(row.did, row.letter, row.channel, row.attempt);
   const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
 
-  // Rows left partway by a crash: ask the service before trying again.
+  // Attempts with no clear answer, or cut short by a crash.
   async function settle() {
-    for (const row of q("SELECT * FROM deliveries WHERE status IN ('sending', 'stopping')").all()) {
-      let found;
+    for (const row of q(`SELECT * FROM deliveries WHERE status IN ('sending', 'stopping')
+      AND next_try <= ? ORDER BY next_try LIMIT ?`).all(now(), CHECKS)) {
+      let found = false;
       try {
         found = await senders[row.channel].find(keyOf(row));
-      } catch {
-        found = undefined;
-      }
-      if (found === undefined) finish(row, "unsure", "NoAnswer");
-      else finish(row, found ? "sent" : "pending");
-      note(`${row.channel}: checked one that was left partway`);
+      } catch {}
+      const wait = CHECK_AGAIN[row.checks];
+      if (found === true) finish(row, "sent");
+      else if (wait === undefined) finish(row, "unsure", "NoAnswer");
+      else
+        q(`UPDATE deliveries SET checks = checks + 1, next_try = ?
+           WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
+             AND status IN ('sending', 'stopping')`).run(
+          now() + wait, row.did, row.letter, row.channel, row.attempt);
+      note(`${row.channel}: looked for one with no clear answer`);
     }
   }
 
@@ -182,11 +203,13 @@ export function createReminders({
         q(`UPDATE reminders SET ${DONE} WHERE did = ? AND letter = ?`).run(r.did, r.letter);
       }
     });
-    for (const row of q("SELECT * FROM deliveries WHERE status = 'pending' AND next_try <= ?").all(now())) {
-      const claimed = q(`UPDATE deliveries SET status = 'sending', tries = tries + 1
-        WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending' RETURNING 1`)
-        .get(row.did, row.letter, row.channel);
-      if (!claimed) continue;
+    for (const waiting of q(`SELECT * FROM deliveries WHERE status = 'pending'
+      AND next_try <= ? ORDER BY next_try LIMIT ?`).all(now(), SENDS)) {
+      const row = q(`UPDATE deliveries SET status = 'sending', tries = tries + 1,
+          attempt = ?, checks = 0, next_try = ?
+        WHERE did = ? AND letter = ? AND channel = ? AND status = 'pending' RETURNING *`)
+        .get(randomBytes(16).toString("hex"), now(), waiting.did, waiting.letter, waiting.channel);
+      if (!row) continue;
       const to = addressOf(row);
       if (!to) {
         finish(row, "off");
@@ -197,6 +220,7 @@ export function createReminders({
         await senders[row.channel].send({
           key: keyOf(row),
           to,
+          stillAllowed: () => stillAllowed(row, to),
           text: `${row.test ? "[Test] " : ""}Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
         });
       } catch (error) {
@@ -211,7 +235,11 @@ export function createReminders({
       }
       // It may have gone out. Leave it for settle() to check.
       if (problem.unclear) continue;
-      const wait = RETRY_AFTER[row.tries];
+      if (problem.stopped) {
+        finish(row, "off");
+        continue;
+      }
+      const wait = RETRY_AFTER[row.tries - 1];
       const reason = problem.code ?? "Failed";
       if (problem.final || wait === undefined) finish(row, "failed", reason);
       else finish(row, "pending", reason, now() + wait);
@@ -454,6 +482,12 @@ export function createReminders({
       running = mine;
       await mine;
     },
+    // When something next needs doing, or null. May be in the past.
+    nextDue: () =>
+      q(`SELECT min(at) AS at FROM (
+           SELECT min(send_at) AS at FROM reminders WHERE done = 0
+           UNION ALL SELECT min(next_try) FROM deliveries WHERE status IN ('pending', 'sending', 'stopping')
+           UNION ALL SELECT min(token_ends) FROM people WHERE confirmed = 0)`).get().at,
     start: settle,
     clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals;"),
     close: () => db.close(),

@@ -34,6 +34,11 @@ export const STEPS = [
    CREATE INDEX sessions_did ON sessions (did);
    -- Sign-in tokens that were used, until they would have ended anyway.
    CREATE TABLE used_tokens (id TEXT PRIMARY KEY, ends INTEGER NOT NULL) STRICT;`,
+  `-- Which attempt a delivery is on, and how often we've looked for its message.
+   ALTER TABLE deliveries ADD COLUMN attempt TEXT;
+   ALTER TABLE deliveries ADD COLUMN checks INTEGER NOT NULL DEFAULT 0;
+   CREATE INDEX deliveries_next ON deliveries (status, next_try);
+   CREATE INDEX reminders_next ON reminders (done, send_at);`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

@@ -95,9 +95,11 @@ The admin can send themselves a letter that arrives in 5 minutes. It uses the sa
 An outside service can accept a message and then fail to tell us, so no design can promise exactly one in every case. This one gets close:
 
 1. Each letter and channel has one delivery row, and the row is marked "sending" before anything is sent.
-2. After a crash, a row stuck on "sending" is checked with the service first: for a DM, look in the app account's own conversation; for email, ask the provider using the same key.
-3. If it was sent, mark it sent. If it wasn't, send it, unless the person turned it off meanwhile. If we can't tell, don't send again. The letter still shows as arrived in the app.
-4. After downtime, everything due goes out once, late.
+2. Right before a message leaves, the sender checks once more that the person still wants it.
+3. If there's no clear answer, or the app stops partway, we look for the message: right away, 10 minutes later, and an hour after that. For a DM, we look in the app account's own conversation. For email, it depends on what the provider lets us ask.
+4. If we find it, it's marked sent. If we don't, it's marked "not sure" and never sent again, because not finding a message doesn't prove it wasn't sent. So a crash at the wrong moment can lose a nudge, but not repeat one. The letter still shows as arrived in the app.
+5. Only a clear refusal is tried again. Each attempt has its own ID, so a late answer can't change a newer one.
+6. After downtime, everything due goes out once, late.
 
 ### Bluesky DM
 
