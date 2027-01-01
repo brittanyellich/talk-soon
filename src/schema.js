@@ -121,7 +121,7 @@ export const STEPS = [
    -- join. Only a keyed hash of each account, and which key made it.
    CREATE TABLE joined (person TEXT PRIMARY KEY, made_with TEXT NOT NULL) STRICT;
    -- Who has asked to delete their account, until that's done. If we never hear if
-   -- the ledger has it, the daily job looks. Someone who only signed in has nothing
+   -- the ledger has it, the daily job looks for a week. Someone who only signed in has nothing
    -- else here to look for.
    CREATE TABLE leaving (did TEXT PRIMARY KEY, restore INTEGER NOT NULL, count INTEGER NOT NULL, saved INTEGER NOT NULL) STRICT;`,
 ];

@@ -67,7 +67,7 @@ It stores:
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
 | joined | a keyed hash of each account that has signed in and hasn't been deleted, and which key made it |
-| leaving | DID of someone who has asked to delete their account, until it's done |
+| leaving | DID of someone who has asked to delete their account, until it's done or we've stopped looking for it, and the change's number and time |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -148,6 +148,10 @@ The newest choice wins. If a request to turn something on is still arriving when
 ### Deleting a Talk Soon account
 
 This deletes everything the server holds about the person, apart from what the limits on sending and the ledger keep, and a note that the account was deleted. The note is kept for 62 days, under a keyed hash of who it was. Without it, a tab left open from before could add a deleted letter's reminder again if the person comes back. A request that was already in progress can't add them back. If it was changing their email address, the address is never kept, and the daily job removes the rest: the account ID and the change's number. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
+
+**If the ledger doesn't answer,** the person is told it didn't work, but the ledger may have it, or get it late. So the office keeps their account ID and the change's number before it asks, and the daily job looks for that deletion. If it's there, it's finished here, even if they've signed out. It's never asked for again by itself. If it isn't there after a week, it didn't happen: the account stays, and the note goes. So the account ID is kept for about a week at most, or longer if the ledger can't be asked. If they try again and it works, the note goes straight away.
+
+If the ledger got it even later than that, someone who had only signed in would still count as joined. They could still sign in under `no new people`, until they delete their account again.
 
 ### Totals
 

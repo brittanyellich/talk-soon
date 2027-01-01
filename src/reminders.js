@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { goneForGood } from "./bounces.js";
-import { createChoices, UNFINISHED_AFTER } from "./choices.js";
+import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
 import { compareVersions, SWITCHES } from "./ledger.js";
 import { MOST_WAITING, countConfirmation, countNote, countedNow, createSendLimits, tidyConfirmations } from "./limits.js";
@@ -10,6 +10,7 @@ import { createSwitches } from "./switches.js";
 import { UNSUBSCRIBE } from "./unsubscribe.js";
 
 const MINUTE = 60_000;
+const LOOK_FOR_DELETION = 7 * 24 * 60 * MINUTE; // By then one that was late has arrived.
 const RETRY_AFTER = [1, 10, 60, 360].map((n) => n * MINUTE);
 // When there's no clear answer, look for the message right away, then after
 // each of these, counted from when the last look was due. If it never turns up, it stays "unsure" and isn't sent again:
@@ -1329,9 +1330,11 @@ export function createReminders({
     settleChanges: async () => {
       const { count } = q("SELECT count FROM office").get();
       await choices.repair({ things, missing, settle: settleChange });
-      // Someone who asked to leave, and the ledger never heard. They were told it
-      // didn't work, so their account stays.
-      for (const { did, restore, count } of q("SELECT * FROM leaving WHERE saved <= ?").all(now() - UNFINISHED_AFTER)) {
+      // Someone asked to leave, and we never heard back. The ledger may still get it
+      // late, so `repair` looks every day for a week. After that it didn't happen:
+      // they were told it didn't work, so their account stays. If the ledger doesn't
+      // answer, or got it just now, this stays for the next time.
+      for (const { did, restore, count } of q("SELECT * FROM leaving WHERE saved <= ?").all(now() - LOOK_FOR_DELETION)) {
         const entry = await choices.ask("look", { did, kind: "account" });
         if (!entry || compareVersions(entry.version, [restore, count]) < 0)
           q("DELETE FROM leaving WHERE did = ? AND restore = ? AND count = ?").run(did, restore, count);
