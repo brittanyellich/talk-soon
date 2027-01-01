@@ -206,6 +206,10 @@ test("the home page can be read without running the app", async (t) => {
   const stamps = [...home.matchAll(/#\/write\/(\w+)/g)].map(([, id]) => id);
   assert.deepEqual(stamps, [...PRESETS.map((p) => p.id), "custom"]);
   for (const path of ["/home.css", "/home.js"]) assert.equal((await fetch(base + path)).status, 200, path);
+  // Until app.js knows who's signed in, nothing leads to their letters or settings.
+  const links = [...html.matchAll(/<a [^>]*href="#\/(letters|settings)[^>]*>/g)];
+  assert.equal(links.length, 2);
+  for (const [link] of links) assert.match(link, / hidden>$/);
 });
 
 test("without the made-up parts, there are no test controls and nobody can pretend to be someone", async (t) => {

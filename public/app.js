@@ -76,6 +76,14 @@ function newPerson() {
   };
 }
 
+// Letters and Settings are only in the menu while someone is signed in.
+// Admin's link is added later, once we know they can use it.
+function showMenu(signedIn) {
+  for (const link of $("nav").querySelectorAll('[href="#/letters"], [href="#/settings"], #sign-out')) link.hidden = !signedIn;
+  $("sign-in").hidden = signedIn;
+  $("admin-link").hidden = true;
+}
+
 // Someone signed in or out. Nothing of the last person's stays behind, unless
 // it's still them, signed in again from another tab.
 function changePerson(note = "") {
@@ -89,9 +97,8 @@ function changePerson(note = "") {
   if ($("dialog").open) $("dialog").close("");
   main.replaceChildren();
   say("");
-  $("admin-link").hidden = true;
-  $("sign-in").hidden = $("how-to-sign-in").hidden = !!current.did;
-  $("sign-out").hidden = !current.did;
+  showMenu(!!current.did);
+  $("how-to-sign-in").hidden = !!current.did;
 }
 
 async function signOut(person) {
@@ -125,9 +132,7 @@ function keepWriting() {
   current.ended = true;
   if ($("dialog").open) $("dialog").close("");
   say("Your sign-in has ended, so this letter can't be saved yet. To keep it, sign in again in another tab and come back here, or copy it somewhere safe. Leaving this page clears it.");
-  $("admin-link").hidden = true;
-  $("sign-in").hidden = false;
-  $("sign-out").hidden = true;
+  showMenu(false);
   return true;
 }
 
