@@ -270,7 +270,7 @@ export function createReminders({
     // What the ledger said: nothing yet, "no answer", "yes", or why not.
     const asked = { answer: null, before: null };
     const stillAllowed = () =>
-      asked.answer === "yes" && all() === asked.before && addressOf(row) === to &&
+      asked.answer === "yes" && !isWaiting(row.channel) && all() === asked.before && addressOf(row) === to &&
       !!q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel = ?
            AND attempt = ? AND status = 'sending'`).get(row.did, row.letter, row.channel, row.attempt);
     const stop = () => Object.assign(new Error("Stopped"), { stopped: true });
@@ -558,10 +558,11 @@ export function createReminders({
           sending = (await choices.ask("switches")).sending.on === true;
           if (!sending) throw cantEmail();
         },
-        stillAllowed: () => sending && allowed(),
+        stillAllowed: () => sending && !isWaiting("email") && allowed(),
       });
     } catch (problem) {
-      throw hold("email", problem) ? cantEmail() : problem;
+      // Something else may have found out first, while this one was waiting.
+      throw hold("email", problem) || (problem?.stopped && isWaiting("email")) ? cantEmail() : problem;
     }
   };
   const changedMeanwhile = () => new ReminderError(409, "Your settings changed while we were checking. Try again.");
