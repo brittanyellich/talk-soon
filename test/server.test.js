@@ -199,6 +199,24 @@ test("the look chosen in Settings is applied before the page is drawn", async (t
     assert.equal((await fetch(base + path)).status, 200, path);
 });
 
+test("browsers without light-dark() get the same colours", async (t) => {
+  const { base } = await start(t);
+  const css = await (await fetch(`${base}/style.css`)).text();
+  const pairs = [...css.matchAll(/(--[\w-]+): light-dark\((#\w+), (#\w+)\);/g)];
+  assert.equal(pairs.length, css.match(/: light-dark\(/g).length - 1, "every colour but the one in @supports");
+  const fallback = /@supports not \(color: light-dark\(red, red\)\) {([^]*?)\n}/.exec(css)[1];
+  const colours = (selector) => {
+    const rule = fallback.split("\n").find((line) => line.trim().startsWith(`${selector} {`));
+    return [...rule.matchAll(/(--[\w-]+): (#\w+);/g)].map(([, name, colour]) => [name, colour]);
+  };
+  const light = pairs.map(([, name, colour]) => [name, colour]);
+  const dark = pairs.map(([, name, , colour]) => [name, colour]);
+  assert.deepEqual(colours(":root"), light);
+  assert.deepEqual(colours(':root[data-theme="dark"]'), dark);
+  assert.deepEqual(colours(':root:not([data-theme="light"])'), dark);
+  assert.match(fallback, /@media \(prefers-color-scheme: dark\) {\s*:root:not/);
+});
+
 test("the home page can be read without running the app", async (t) => {
   const { base } = await start(t);
   const html = await (await fetch(base)).text();
