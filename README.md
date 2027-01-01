@@ -49,7 +49,8 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/local-ledger.js`: the ledger for running on this computer
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
 - `src/page.js`: marks the app's page when a site can't send every kind of reminder
-- `src/cloudflare-login.js`: online, checks that a request came through Cloudflare's login. Not used on this computer
+- `src/addresses.js`: which requests get an answer at all
+- `src/admin-day.js`: online, keeps Admin closed except on one day
 - `src/agent-tools.js` and `src/mcp.js`: the four agent tools
 - `src/agent-guide.js`: everything agents are told, in one place
 - `docs/records.md`: the record format, for other apps
@@ -65,7 +66,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/shared/permissions.js`: what the app asks an account host for
 - `src/health.js`: decides whether reminders are running late. Nothing uses it yet
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
-- `wrangler.*.jsonc`: settings for each site on Cloudflare. Nothing is deployed yet. `scripts/check-configs.js` has their rules
+- `wrangler.live.jsonc`: settings for Cloudflare. Nothing is deployed yet. `scripts/check-configs.js` has the rules for it
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.
 

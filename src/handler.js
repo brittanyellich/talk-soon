@@ -1,5 +1,5 @@
 import { createAgentGuide } from "./agent-guide.js";
-import { onlyThisComputer } from "./cloudflare-login.js";
+import { onlyThisComputer } from "./addresses.js";
 import { answer } from "./mcp.js";
 import { pageFor } from "./page.js";
 import { answerUnsubscribe, UNSUBSCRIBE } from "./unsubscribe.js";
@@ -114,19 +114,21 @@ export function createHost({ host, signIn, origin }) {
   }, cors);
 }
 
-// `read` gives what's in one of our own files. `allows` says whether a request
-// came through the login in front of us.
-export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer }) {
+// `read` gives what's in one of our own files. `allows` says whether we answer a
+// request at all. `adminOpen` says whether Admin is open now: online it's closed
+// on most days, and if this isn't given, it's always closed.
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false }) {
   const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // The logo from the app's page, linking home from another page.
   const brand = async () =>
     /<a class="brand"[^]*?<\/a>/.exec(new TextDecoder().decode(await read("public/index.html")))[0].replace('href="#/"', 'href="/"');
   const page = async () => pageFor(new TextDecoder().decode(await read("public/index.html")), reminders.canSend);
   // Checked on every request. Gives the admin's DID, or nothing.
+  const isAdmin = (did) => adminOpen() === true && admins.has(did);
   const adminOf = (request) => {
     try {
       const did = signIn.caller(request);
-      return admins.has(did) ? did : null;
+      return isAdmin(did) ? did : null;
     } catch {
       return null;
     }
@@ -134,7 +136,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
   const routes = {
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
-      ...(admins.has(did) && { admin: true }),
+      ...(isAdmin(did) && { admin: true }),
       ...(guide.online && { agentPage: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
@@ -201,16 +203,23 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     };
     return ["account", ...(turnsOn[route] || [])];
   };
+  // The switch for agents isn't connected to anything yet.
+  const hasSwitch = (name) => name === "sending" || (name === "dms" && reminders.canSend.dm);
   const adminRoutes = {
-    "GET /api/admin": (did) => ({
+    "GET /api/admin": async (did) => ({
       totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
+      switches: Object.fromEntries(Object.entries(await reminders.switches()).filter(([name]) => hasSwitch(name))),
     }),
+    "PUT /api/admin/switch": (did, { name, on }) => {
+      if (!hasSwitch(name)) throw Object.assign(new Error("This site doesn't have that switch."), { status: 400 });
+      return reminders.setSwitch(name, on);
+    },
     "POST /api/admin/test": async (did, { letter, timeZone }) => {
       await reminders.addTest(did, letter, timeZone);
       return {};
     },
     "DELETE /api/admin/test": async (did, { letter }) => {
-      await reminders.remove(did, letter);
+      if (!reminders.removeTest(did, letter)) return null;
       return {};
     },
   };
@@ -278,13 +287,19 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     }
     // Everyone else gets the same answer as for an address that doesn't exist.
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(request);
-    if (admin) return reply(200, await adminRoutes[route](admin, await body(request)));
+    if (admin) {
+      const input = await body(request);
+      // Again, in case Admin closed while that was arriving.
+      const value = adminOf(request) === admin ? await adminRoutes[route](admin, input) : null;
+      return value ? reply(200, value) : nowhere();
+    }
     if (request.method === "GET" && signIn.documents && Object.hasOwn(signIn.documents, path)) return reply(200, signIn.documents[path]);
     if (request.method === "GET" && guide.metadata.has(path)) return reply(200, guide.metadata.get(path));
     const written = request.method === "GET" && {
       "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],
       ...(guide.online && { "/agents": async () => [TYPES[".html"], guide.page(await brand())] }),
     }[path];
+    if (path === "/admin" && adminOpen() !== true) return nowhere();
     if (!written && (request.method !== "GET" || !files.has(path)))
       return nowhere();
     const file = files.get(path);

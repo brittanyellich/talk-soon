@@ -30,5 +30,6 @@ const listen = (handle, port) =>
     server.listen(port, "127.0.0.1", () => resolve(server));
   });
 
-export const startApp = ({ port, ...options }) => listen(createApp({ ...options, read }), port);
+// Only this computer can reach it, so Admin is always open.
+export const startApp = ({ port, ...options }) => listen(createApp({ adminOpen: () => true, ...options, read }), port);
 export const startHost = ({ port, ...options }) => listen(createHost(options), port);
