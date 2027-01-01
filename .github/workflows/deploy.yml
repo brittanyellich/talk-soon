@@ -29,7 +29,11 @@ jobs:
       # An older version may not be able to read what a newer one saved. Running an
       # old run again would put its version back, so that isn't allowed either.
       - name: Only the newest commit on main, and only once
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
+          # In a private repository, GitHub may not ask anyone to approve.
+          if [ "$PRIVATE" != "false" ]; then echo "::error::The repository must be public."; exit 1; fi
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then echo "::error::Run this from main."; exit 1; fi
           if [ "$APPROVED_COMMIT" != "$GITHUB_SHA" ]; then echo "::error::That isn't the newest commit on main."; exit 1; fi
           if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then echo "::error::Start a new run instead of running this one again."; exit 1; fi
@@ -54,14 +58,17 @@ jobs:
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # TO DECIDE: how the deploy is approved. GitHub has no approval step for a
-    # private repository on most plans, so this line alone doesn't ask anyone.
+    # Its settings in GitHub ask for a person's approval, and only allow main.
+    # This job, and the token, wait for that.
     environment:
       name: production
       url: https://talksoon.at
     steps:
-      - name: Only once
+      # The approval can come much later than the checks.
+      - name: Still the newest commit on main, and only once
         run: |
+          newest="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          if [ "$newest" != "$APPROVED_COMMIT" ]; then echo "::error::main has changed since the checks. Start a new run."; exit 1; fi
           if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then echo "::error::Start a new run instead of running this one again."; exit 1; fi
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

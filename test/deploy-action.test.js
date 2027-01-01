@@ -61,7 +61,7 @@ test("anything that isn't what was approved and checked uploads nothing", async 
   }
 });
 
-test("the workflow only starts by hand, and only its deploy step gets the token", () => {
+test("the workflow starts by hand, waits for approval, and only its deploy step gets the token", () => {
   assert.match(WORKFLOW, /\non:\n  workflow_dispatch:\n/);
   assert.doesNotMatch(WORKFLOW, /^  (push|pull_request|pull_request_target|schedule|workflow_run|repository_dispatch|workflow_call):/m);
   assert.match(WORKFLOW, /\npermissions:\n  contents: read\n/);
@@ -73,5 +73,10 @@ test("the workflow only starts by hand, and only its deploy step gets the token"
   assert.equal(WORKFLOW.match(/inputs\.commit/g).length, 2);
   for (const [, version] of WORKFLOW.matchAll(/uses: \S+@(\S+)/g)) assert.match(version, /^[0-9a-f]{40}$/);
   assert.equal(WORKFLOW.match(/"\$GITHUB_RUN_ATTEMPT" != "1"/g).length, 2);
-  for (const rule of ['"$APPROVED_COMMIT" != "$GITHUB_SHA"', '"$GITHUB_REF" != "refs/heads/main"']) assert.ok(WORKFLOW.includes(rule));
+  const [checks, deploys] = WORKFLOW.split("\n  deploy:\n");
+  for (const rule of ['"$PRIVATE" != "false"', '"$APPROVED_COMMIT" != "$GITHUB_SHA"', '"$GITHUB_REF" != "refs/heads/main"']) assert.ok(checks.includes(rule), rule);
+  assert.doesNotMatch(checks, /secrets\.|environment:/);
+  assert.match(deploys, /\n    needs: check\n/);
+  assert.match(deploys, /\n    environment:\n      name: production\n/, "a person approves it first");
+  assert.ok(deploys.indexOf('"$newest" != "$APPROVED_COMMIT"') < deploys.indexOf("uses:") && deploys.includes('"$newest" != "$APPROVED_COMMIT"'));
 });
