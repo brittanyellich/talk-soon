@@ -210,7 +210,7 @@ function app({ appUrl = "http://localhost:1" } = {}) {
   const log = [];
   const reminders = createReminders({
     startOn: true,
-    db, now, ledger, appUrl, keyed: (label, value) => `${label} ${value}`, log: (line) => log.push(line),
+    db, now, ledger, appUrl, canReach: () => true, keyed: (label, value) => `${label} ${value}`, log: (line) => log.push(line),
     senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
   });
   const sent = () => binding.sent.map(([m]) => m);
@@ -223,7 +223,7 @@ function app({ appUrl = "http://localhost:1" } = {}) {
   const work = () => { binding.answer = () => ({ messageId: "made-up" }); };
   const restart = () => createReminders({
     startOn: true,
-    db, now, ledger, appUrl, keyed: (label, value) => `${label} ${value}`, senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
+    db, now, ledger, appUrl, canReach: () => true, keyed: (label, value) => `${label} ${value}`, senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
   });
   return { time, db, ledger, log, binding, reminders, sent, confirm, row, fail, work, restart };
 }
@@ -464,7 +464,7 @@ test("with email on, a wrong site address stops the app from starting", () => {
   for (const appUrl of ["http://wrong.example", "talksoon.at", "", undefined])
     assert.throws(() => createReminders({
     startOn: true,
-      db: openDatabase(), now: () => NINE, ledger: openLocalLedger({ now: () => NINE }).ledger, appUrl, keyed: () => "made-up",
+      db: openDatabase(), now: () => NINE, ledger: openLocalLedger({ now: () => NINE }).ledger, appUrl, canReach: () => true, keyed: () => "made-up",
       senders: { email: createEmailSender({ binding: fakeBinding(), allowed: () => true }) },
     }), /https|Invalid URL/);
   for (const appUrl of ["https://talksoon.at", "http://localhost:1", "http://127.0.0.1:1"]) app({ appUrl });

@@ -9,10 +9,15 @@ const main = $("main");
 const ways = document.documentElement.dataset.reminders?.split(" ") ?? ["dm", "email"];
 const can = { dm: ways.includes("dm"), email: ways.includes("email") };
 const canRemind = can.dm || can.email;
-// Admin has an address of its own, because the login in front of it can't cover
+// Admin has an address of its own, because the server can't close
 // one with a "#". From there, the menu leads back to the rest of the app.
 const onAdmin = location.pathname === "/admin";
 if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
+// Coming back from connecting the account our DMs come from. What its host sent is
+// good for one use, so it leaves the address bar straight away.
+const back = new URLSearchParams(onAdmin ? location.search : "");
+let connecting = back.has("state") ? Object.fromEntries(back) : null;
+if (connecting) history.replaceState(null, "", "/admin");
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 // el("p", { class: "soft" }, "text", child). Text is always text, never HTML.
@@ -982,6 +987,7 @@ const STATUS = {
 const CHANNEL = { dm: "DM", email: "Email", pretend: "Pretend reminder" };
 
 const clockTime = (at) => new Date(at).toLocaleTimeString("en-US", { timeStyle: "short" });
+const moment = (at) => new Date(at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 const arrivesIn = (at) => {
   const ms = at - now();
   const minutes = Math.round(ms / 60_000);
@@ -989,9 +995,90 @@ const arrivesIn = (at) => {
   return `${left} ${session.clockNote(clockTime)}`.trim();
 };
 
-async function adminPage({ api, letters, render }) {
+// The switches for everyone. Turning one off always works. `saved` is false
+// while the second database may not have heard about it.
+const SWITCH = {
+  sending: ["All sending", "No DMs or emails go out. Reminders wait until it's on again.", "Reminders go out on their day."],
+  dms: ["Bluesky DMs", "No DMs go out. Emails aren't affected.", "DMs go out whenever all sending is on."],
+};
+function switchList({ api, switches }) {
+  const error = errorLine();
+  const list = el("ul", { class: "tests" });
+  const flip = (name, on, number) => act(error, async () => {
+    const problem = await api("PUT", "/api/admin/switch", { name, on, number }).then(() => null, (error) => error);
+    // Asked for again, in case something else changed it meanwhile, or the
+    // change worked and only its answer got lost.
+    let switches;
+    try {
+      ({ switches } = await api("GET", "/api/admin"));
+    } catch (error) {
+      list.replaceChildren(el("li", {}, "We don't know if sending is on or off right now. Load this page again to check."));
+      throw error;
+    }
+    show(switches);
+    document.getElementById(`switch-${name}`)?.focus();
+    const isOn = switches[name].on;
+    if (problem && isOn !== on) throw problem;
+    if (on && !isOn) error.textContent = "It didn't turn on, so it's still off. Try again in a moment.";
+    else say(`${SWITCH[name][0]}: ${isOn ? "on" : "off"}.`);
+  });
+  const row = ([name, { on, number, saved, forced }]) => el("li", {},
+    el("strong", {}, `${SWITCH[name][0]}: ${on ? "on" : "off"}`),
+    el("p", {}, SWITCH[name][on ? 2 : 1]),
+    !on && !saved && el("p", {}, "It's off here, but not fully saved yet. We'll keep trying."),
+    on && !saved && el("p", {}, "It's on here, but we couldn't check that with the second database. Nothing goes out until they agree."),
+    forced && el("p", {}, `FORCE_OFF is set in Cloudflare, so it can't be turned on here. ${saved
+      ? "The pause is saved. Sending stays off after you remove FORCE_OFF."
+      : "Don't remove FORCE_OFF until this page says the pause is saved."}`),
+    forced
+      ? null
+      : el("button", { id: `switch-${name}`, class: "quiet", type: "button", "aria-label": `Turn ${on ? "off" : "on"}: ${SWITCH[name][0]}`, onclick: flip(name, !on, number) }, on ? "Turn off" : "Turn on"));
+  const show = (items) => list.replaceChildren(...Object.entries(items).map(row));
+  show(switches);
+  return [
+    el("h2", {}, "Sending"),
+    list,
+    el("p", { class: "soft" }, "Turning one off can't call back a message that's already with Bluesky or the email service."),
+    error,
+  ];
+}
+
+// Why DMs or emails are waiting, for everyone.
+const WAITING = {
+  SwitchedOff: "they're switched off",
+  NotConnected: "the account isn't connected",
+  CantOpen: "the account's saved sign-in can't be opened. Connect it again",
+  NoAnswer: "the account's host didn't answer",
+  SlowDown: "we were asked to slow down",
+};
+// The Bluesky account our DMs come from.
+function dmAccountPart({ api, account }) {
+  const error = errorLine();
+  const { did, connected, renewed } = account;
+  return [
+    el("h2", { id: "dm-account", tabindex: "-1" }, "Bluesky account"),
+    el("p", {}, connected ? "Connected. " : "Not connected, so no DMs go out. ",
+      el("a", { href: `https://bsky.app/profile/${did}`, target: "_blank", rel: "noreferrer" }, "See the account"),
+      connected && `. Sign-in last renewed ${moment(renewed)}.`),
+    el("p", { class: "soft" }, "Talk Soon can only use its chats. It can't post or change its profile."),
+    el("div", { class: "actions" },
+      el("button", { type: "button", class: connected ? "quiet" : null, onclick: act(error, async () => {
+        const { url } = await api("POST", "/api/admin/dm-account/connect", {});
+        location.assign(url);
+      }) }, connected ? "Connect again" : "Connect")),
+    error,
+  ];
+}
+
+async function adminPage({ api, letters, render, say }) {
   const mine = turn;
-  const { totals, tests, pretend } = await api("GET", "/api/admin");
+  const answer = connecting;
+  connecting = null;
+  if (answer) {
+    const problem = await api("POST", "/api/admin/dm-account/finish", answer).then(() => null, (failed) => failed);
+    say(problem ? problem.message : "The Bluesky account is connected.");
+  }
+  const { totals, tests, pretend, switches, waits, dmAccount } = await api("GET", "/api/admin");
   const error = errorLine();
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
@@ -1017,6 +1104,11 @@ async function adminPage({ api, letters, render }) {
   }, 5000);
   return [
     el("h1", {}, "Admin"),
+    ...switchList({ api, switches }),
+    waits.length > 0 && el("ul", {}, waits.map(({ channel, until, reason }) =>
+      el("li", {}, `${CHANNEL[channel]}s are waiting until ${moment(until)}: ${WAITING[reason] ?? reason}.`))),
+    ...(dmAccount ? dmAccountPart({ api, account: dmAccount }) : []),
+    el("h2", {}, "Totals"),
     el("table", {}, el("tbody", {},
       number("People with saved choices", totals.people),
       number("Letters sealed in the browser", totals.sealed_browser),
@@ -1172,7 +1264,7 @@ async function render() {
     nodes = [
       el("h1", {}, "That didn't work"),
       el("p", { class: "error", role: "alert" }, error.message),
-      // Loading Admin again asks for its login again, if that has ended.
+      // Admin is closed online on most days. Loading it again shows if it is.
       el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again"),
     ];
   }

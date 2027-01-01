@@ -24,7 +24,7 @@ const key = (n) => `3kabcdefgh${LETTERS[n >> 10]}${LETTERS[(n >> 5) & 31]}${LETT
 const hash = (label, value) => createHash("sha256").update(`${label} ${value}`).digest("hex");
 
 function setup({ dmsPerDay, emailsPerDay } = {}) {
-  const s = { now: Date.parse("2026-12-31T20:00:00Z"), db: openDatabase(), problem: null };
+  const s = { now: Date.parse("2026-12-31T20:00:00Z"), db: openDatabase(), problem: null, unlisted: new Set() };
   const now = () => s.now;
   const fakes = createFakeSenders({ people: [robin, sam].map((did) => ({ did, dms: "all" })), now });
   const sender = (channel) => ({
@@ -39,7 +39,8 @@ function setup({ dmsPerDay, emailsPerDay } = {}) {
   const { ledger } = openLocalLedger({ now });
   const senders = { dm: sender("dm"), email: sender("email") };
   // Running it again is the same as a restart.
-  s.start = () => (s.reminders = createReminders({ startOn: true, db: s.db, now, ledger, senders, appUrl: "http://localhost:1", keyed: hash, dmsPerDay, emailsPerDay }));
+  s.start = () => (s.reminders = createReminders({ startOn: true, db: s.db, now, ledger, senders, appUrl: "http://localhost:1", keyed: hash, dmsPerDay, emailsPerDay,
+    canReach: (channel, to) => !s.unlisted.has(to) }));
   s.start();
   const went = (to) => fakes.outbox().filter((m) => !/^(confirm|changed)\//.test(m.key) && (!to || m.key.startsWith(`${to}/`)));
   return Object.assign(s, {
@@ -363,4 +364,30 @@ test("no note is counted if the same address is confirmed while a new link is on
   assert.equal(s.outbox().filter((m) => m.key.startsWith("changed/")).length, 0);
   assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person <> ''").n, 2);
   assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person = ''").n, 0);
+});
+
+test("what can't go out because of the list doesn't count towards any limit", async () => {
+  const s = setup({ dmsPerDay: 2, emailsPerDay: 20 });
+  await s.reminders.setDm(robin, true);
+  await s.reminders.setDm(sam, true);
+  await s.email(robin, "robin@example.com");
+  await s.add(robin, 0, 3);
+  await s.add(sam, 3, 5);
+  s.unlisted.add(robin).add("robin@example.com");
+  await s.at(NINE);
+  assert.equal(s.sent(robin), 0);
+  assert.equal(s.sent(sam), 2, "robin's DMs took none of the site's two");
+  assert.equal(s.db.get("SELECT count(*) AS n FROM sent_reminders").n, 2);
+  s.unlisted.clear();
+  await s.at(NINE + DAY);
+  assert.equal(s.sent(robin), 5, "three emails, and the two DMs there's room for");
+});
+
+test("an address that isn't on the list doesn't use up a confirmation email", async () => {
+  const s = setup();
+  s.unlisted.add("robin@example.com");
+  for (let i = 0; i < 6; i++) await assert.rejects(s.reminders.setEmail(robin, "robin@example.com"));
+  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails").n, 0);
+  s.unlisted.clear();
+  await s.email(robin, "robin@example.com");
 });

@@ -71,6 +71,29 @@ test("turning things off, deleting and signing out get past the account limit", 
   await assert.rejects(limits.account(did, "PUT", "/api/email", { email: "a@example.com", on: false }), tooMany);
 });
 
+test("turning DMs on has a smaller limit for each person, and turning them off has none", async () => {
+  const { clock, limits } = start();
+  const dm = (did, on) => limits.account(did, "PUT", "/api/dm", { on });
+  await times(10, () => dm("did:example:robin", true));
+  await assert.rejects(dm("did:example:robin", true), tooMany);
+  await dm("did:example:robin", false);
+  await limits.account("did:example:robin", "GET", "/api/settings");
+  await limits.account("did:example:robin", "PUT", "/api/delivery", { on: true });
+  await dm("did:example:sam", true);
+  // Signing in has its own count.
+  await limits.request(ask("POST /api/sign-in", "192.0.2.1"));
+  clock.time += MINUTE;
+  await dm("did:example:robin", true);
+});
+
+test("an admin can always turn sending off", async () => {
+  const { limits } = start();
+  const turn = (on) => limits.account("did:example:sam", "PUT", "/api/admin/switch", { name: "sending", on });
+  await times(300, () => turn(true));
+  await assert.rejects(turn(true), tooMany);
+  await turn(false);
+});
+
 test("only cf-connecting-ip says where a request came from", async () => {
   const { limits } = start();
   const forged = (n) => ({ "x-forwarded-for": `198.51.100.${n}`, "x-real-ip": `198.51.100.${n}`, forwarded: `for=198.51.100.${n}` });
@@ -96,7 +119,7 @@ test("an IPv6 address is counted by its first half", () => {
     assert.equal(of(bad), null, bad);
 });
 
-test("if a counter fails or is missing, signing in is refused and the rest is allowed", async () => {
+test("if a counter fails or is missing, signing in and turning DMs on are refused, and the rest is allowed", async () => {
   const broken = [
     undefined,
     { limit: async () => { throw new Error("192.0.2.1"); } },
@@ -111,6 +134,8 @@ test("if a counter fails or is missing, signing in is refused and the rest is al
     await limits.account("did:example:robin", "GET", "/api/settings");
     for (const route of ["POST /api/sign-in", "POST /api/session"])
       await assert.rejects(limits.request(ask(route, "192.0.2.1")), notWorking);
+    await assert.rejects(limits.account("did:example:robin", "PUT", "/api/dm", { on: true }), notWorking);
+    await limits.account("did:example:robin", "PUT", "/api/dm", { on: false });
     // Each failure is logged, without saying who.
     assert.ok(logs.length >= 4);
     assert.ok(!logs.join().includes("192.0.2.1") && !logs.join().includes("robin"));

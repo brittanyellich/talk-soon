@@ -82,9 +82,15 @@ Two switches stop sending for everyone: one for everything, one only for DMs. A 
 - Every change has a number that goes up, and the ledger ignores any that aren't newer. So turning on can't arrive late and undo a newer pause.
 - A message notes the numbers when it starts. If they're different at the last check, it isn't sent, even if everything is on again. It goes out on a later try.
 - If the office and the ledger ever disagree, it's paused until an admin turns it on again.
-- `FORCE_OFF` is a setting that pauses everything from outside the app. It stays paused after that's removed.
+- `FORCE_OFF` is a setting that pauses everything from outside the app. The office saves it as an ordinary pause as soon as it starts, even if the ledger can't be asked, so sending stays off after it's removed. Before removing it, wait until Admin says the pause is saved.
 
 While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
+
+### Before it's open to everyone
+
+Until then, messages can only reach a few people. DMs only go to people who can sign in, and every kind of email only goes to addresses on a list kept in Cloudflare. If the list is missing, blank or has a mistake in it, no email goes out.
+
+It's checked when someone adds an address, before the ledger is asked, and again right before a message is handed over. A reminder for anyone else waits and doesn't use up a try, so a mistake in the list can't lose it. The list only says who can be reached. It can't turn sending on.
 
 ### If a database is lost
 
@@ -98,6 +104,15 @@ They belong together. The office makes a random ID for itself, and the ledger ke
 In both cases the site stays closed: nobody can sign in or change anything, and nothing is sent. Letters are safe, because they're in people's own accounts. Nothing in the app can open it again. If both are new, it opens normally, with sending off.
 
 This doesn't cover putting back an older copy of the same office.
+
+### Running online
+
+On Cloudflare there are three parts. The Worker meets every request first, counts it, and answers `/health`. The office has the main database, and answers everything else. The ledger has the second database, and the office can only meet it and ask it things.
+
+- **Waking up:** the office has one alarm, set for the next thing to do. It's set again after every request and every run, so a switch, a new date or connecting the DM account counts straight away. A daily job puts it back if it was ever lost.
+- **After a problem** it rests for a minute, or ten if the ledger won't let it in. The rest is saved, so neither a restart nor a visitor can cut it short. It only holds back the alarm. The daily job still runs at its own time, and sends what's due if the ledger lets it in.
+- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Three can be missing: the email list (no email goes out), the day Admin is open (it's closed) and `FORCE_OFF`.
+- **`/health`** says "OK" or "running late", and never why. A reminder that's more than 30 minutes late counts, even if sending was paused on purpose.
 
 ### Turning delivery off
 
@@ -113,11 +128,11 @@ This deletes everything the server holds about the person. A request that was al
 
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, Cloudflare's login sits in front of both, and our server checks it on every request, as well as the sign-in and the list. Anyone else gets the same "Not found" as for an address that doesn't exist. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 
-The admin can send themselves a letter that arrives in 5 minutes. It uses the same queue and senders as every other letter. Only the server knows it's a test and its exact time, so the record format doesn't change. Test letters are labelled and left out of the totals.
+The admin can send themselves a letter that arrives in 5 minutes. It uses the same queue and senders as every other letter. Removing one there can only ever remove that admin's own test letter. Only the server knows it's a test and its exact time, so the record format doesn't change. Test letters are labelled and left out of the totals.
 
 ### One nudge
 
@@ -133,9 +148,9 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 ### Bluesky DM
 
-DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. So far both have only been tested with a made-up account host and chat service, and nothing uses them yet.
+DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. Connecting has been tried with a real account host running on one computer. Everything else has only been tested with made-up ones, and the app doesn't send real DMs yet.
 
-- **Connecting it:** an admin signs in to the account at its own host and says yes. We ask for four chat methods and nothing else, so this can't post, follow anyone or change the profile. It can read the account's conversations, because that's how we check if a message went out.
+- **Connecting it:** an admin signs in to the account at its own host and says yes. We ask for four chat methods and nothing else, so this can't post, follow anyone or change the profile. It can read the account's conversations, because that's how we check if a message went out. This is done from Admin, which shows whether the account is connected and why DMs are waiting, if they are. Connecting needs a new proof of the admin's own sign-in. Only the one account in `DM_ACCOUNT_DID` can be connected. If a try is cancelled, abandoned or goes wrong, the connection that was already there stays. To stop DMs, pause them in Admin. To take the access away for good, remove it at the account's own host.
 - **Keeping it:** the sign-in is saved encrypted, with a key that isn't in the database. It's renewed when it's about to end. If a renewal's answer gets lost, that sign-in is used up, and an admin has to connect the account again.
 - **Can we message them?** `getConvoAvailability` says so, without starting a conversation. The app checks when someone turns DMs on, and tells them if not.
 - **Sending:** find the conversation, renew and sign everything, ask the ledger, check that it's still wanted, then send, with no waiting in between.

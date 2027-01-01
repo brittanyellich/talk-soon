@@ -259,7 +259,8 @@ test("one that's already on its way stops if the channel starts waiting", async 
   const held = new Promise((resolve) => (go = resolve));
   s.during.switches = () => held;
   const sams = assert.rejects(s.reminders.setEmail(sam, "sam@example.com"), { status: 503, message: /can't send emails right now/ });
-  while (!s.asked.email) await new Promise(setImmediate);
+  for (let i = 0; i < 1000 && !s.asked.email; i++) await new Promise(setImmediate);
+  assert.ok(s.asked.email);
   s.broken.email = limit();
   await s.reminders.tick();
   s.broken = {};

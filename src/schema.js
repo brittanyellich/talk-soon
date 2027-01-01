@@ -89,6 +89,11 @@ export const STEPS = [
    CREATE TABLE switches (
      name TEXT PRIMARY KEY, is_on INTEGER NOT NULL, number INTEGER NOT NULL,
      tell_at INTEGER) STRICT;`,
+  `-- What the online site's alarm was last set for, when the daily job last ran
+   -- and last finished, and when it can next run after a problem.
+   CREATE TABLE times (name TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
+   -- When a reminder that's on its way was due. Cleared once it's finished.
+   ALTER TABLE deliveries ADD COLUMN due INTEGER;`,
   `-- When this address was given. Not when it was confirmed, or last in the ledger.
    ALTER TABLE people ADD COLUMN email_since INTEGER;`,
   `-- Every reminder that went out or may have, for the daily limits. Only a keyed

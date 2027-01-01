@@ -20,7 +20,7 @@ const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(b
 
 async function setup(t, { sub = US, scope = DM_SCOPE, lasts = 3600 } = {}) {
   clientKey ??= JSON.stringify((await JoseKey.generate(["ES256"], "made-up")).privateJwk);
-  const s = { on: true, asked: [], chats: [], tokens: new Map(), refresh: null, n: 0, nonce: "nonce-1", sub, scope, lasts, now: Date.now(), problem: {} };
+  const s = { on: true, asked: [], chats: [], refresh: new Set(), n: 0, nonce: "nonce-1", sub, scope, lasts, now: Date.now(), problem: {} };
   const publicKey = async () => JoseKey.fromJWK(s.account.metadata().jwks.keys[0]);
   // Checks the proof as a host would, and gives the key it was made with.
   const proven = async (request, token) => {
@@ -35,9 +35,8 @@ async function setup(t, { sub = US, scope = DM_SCOPE, lasts = 3600 } = {}) {
   };
   const give = () => {
     const n = ++s.n;
-    s.refresh = `refresh-${n}`;
-    s.tokens.set(`access-${n}`, true);
-    return json({ access_token: `access-${n}`, refresh_token: s.refresh, token_type: "DPoP", scope: s.scope, sub: s.sub, expires_in: s.lasts });
+    s.refresh.add(`refresh-${n}`);
+    return json({ access_token: `access-${n}`, refresh_token: `refresh-${n}`, token_type: "DPoP", scope: s.scope, sub: s.sub, expires_in: s.lasts });
   };
   const routes = {
     "/.well-known/oauth-protected-resource": () => json({ resource: HOST, authorization_servers: [HOST] }),
@@ -55,10 +54,10 @@ async function setup(t, { sub = US, scope = DM_SCOPE, lasts = 3600 } = {}) {
       await s.duringToken?.();
       if (form.get("grant_type") === "authorization_code") return hash(form.get("code_verifier")) === s.par.get("code_challenge") && form.get("code") === "yes" ? give() : json({ error: "invalid_grant" }, 400);
       // Each one only works once.
-      if (form.get("refresh_token") !== s.refresh) return json({ error: "invalid_grant" }, 400);
+      if (!s.refresh.delete(form.get("refresh_token"))) return json({ error: "invalid_grant" }, 400);
       return give();
     },
-    "/revoke": (form) => { s.revoked = form.get("token"); return json({}); },
+    "/revoke": async (form) => { s.revoked = form.get("token"); s.refresh.delete(s.revoked.replace("access", "refresh")); return json({}); },
   };
   const fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -191,13 +190,9 @@ test("it's saved encrypted, and only opens with its own key and in its own place
   s.secret = randomBytes(32).toString("base64url");
   await s.start();
   await assert.rejects(ready(s), waits("CantOpen", 60 * MINUTE));
-  // It can still be forgotten, or connected again.
+  // It can still be connected again.
   await s.connect();
   await ready(s);
-  s.secret = randomBytes(32).toString("base64url");
-  await s.start();
-  await s.account.disconnect();
-  assert.equal(s.account.status().connected, false);
   await assert.rejects(s.start({ sessionKey: "short" }), /32 bytes/);
 });
 
@@ -280,14 +275,79 @@ test("with DMs switched off or nothing connected, Bluesky isn't asked", async (t
   assert.deepEqual(s.asked, [], "not even to renew");
 });
 
-test("disconnecting forgets it, even if the host doesn't answer", async (t) => {
-  for (const problem of [{}, { all: "lost" }]) {
-    const s = await setup(t);
-    await s.connect();
-    s.problem = problem;
-    await s.account.disconnect();
-    assert.equal(s.account.status().connected, false);
-    assert.equal(s.revoked, problem.all ? undefined : "access-1");
-    await assert.rejects(ready(s), waits("NotConnected", 60 * MINUTE));
+test("whatever goes wrong while connecting again, the connection we had stays and keeps working", async (t) => {
+  const s = await setup(t, { lasts: 1 });
+  await s.connect();
+  const saved = () => s.db.get("SELECT value FROM dm_account WHERE name = 'session'").value;
+  const good = s.scope;
+  for (const [what, go] of Object.entries({
+    "nobody came back": () => s.account.connect(),
+    "they said no": () => assert.rejects(s.connect({ code: undefined, error: "access_denied" }), { code: "Refused" }),
+    "a wrong code": () => assert.rejects(s.connect({ code: "no" }), { code: "NotFinished" }),
+    "a made-up answer": () => assert.rejects(s.account.finish({ state: "made-up", iss: HOST, code: "yes" }), { code: "NotFinished" }),
+    "another account": async () => { s.sub = OTHER; await assert.rejects(s.connect(), { code: "NotFinished" }); s.sub = US; },
+    "no access to chats": async () => { s.scope = "atproto"; await assert.rejects(s.connect(), { code: "NoChatAccess" }); s.scope = good; },
+    "the host can't be reached": async () => { s.problem.all = "lost"; await s.start(); await assert.rejects(s.account.connect(), { code: "Unreachable" }); s.problem = {}; },
+    "the answer got lost": async () => { s.problem["/token"] = "answer lost"; await assert.rejects(s.connect(), { code: "NotFinished" }); s.problem = {}; },
+    "taking back the new one doesn't work either": async () => { s.scope = "atproto"; s.problem["/revoke"] = "lost"; await assert.rejects(s.connect(), { code: "NoChatAccess", message: /nothing changed/ }); Object.assign(s, { scope: good, problem: {} }); },
+    "Admin closed meanwhile": async () => { await s.account.connect(); await assert.rejects(s.account.finish({ state: s.par.get("state"), iss: HOST, code: "yes" }, () => false), { status: 404 }); },
+  })) {
+    const before = saved();
+    await go();
+    assert.equal(saved(), before, what);
+    await ready(s); // It has to be renewed each time, so this asks the host.
+    assert.notEqual(saved(), before, what);
   }
+});
+
+test("a new sign-in is taken back if it isn't kept", async (t) => {
+  const s = await setup(t);
+  await s.connect();
+  await s.account.connect();
+  await assert.rejects(s.account.finish({ state: s.par.get("state"), iss: HOST, code: "yes" }, () => false));
+  assert.equal(s.revoked, "access-2");
+  await s.chat();
+  assert.equal(s.chats.at(-1).token, "access-1");
+});
+
+for (const works of [true, false])
+  test(`a renewal that was on its way can't ${works ? "replace" : "remove"} a newer connection`, async (t) => {
+    const s = await setup(t, { lasts: 1 });
+    await s.connect();
+    // Starts a renewal just before the new connection is saved, and holds the
+    // host's answer to it until after.
+    const held = Promise.withResolvers();
+    const asked = Promise.withResolvers();
+    const { encrypt } = crypto.subtle;
+    t.after(() => { delete crypto.subtle.encrypt; });
+    let renewal;
+    s.duringToken = () => {
+      s.lasts = 3600;
+      s.duringToken = () => (asked.resolve(), held.promise);
+      crypto.subtle.encrypt = async (...input) => {
+        delete crypto.subtle.encrypt;
+        renewal = ready(s).catch((error) => error.code);
+        await asked.promise;
+        return encrypt.apply(crypto.subtle, input);
+      };
+    };
+    await s.connect();
+    s.duringToken = null;
+    const newest = s.db.get("SELECT value FROM dm_account").value;
+    if (!works) s.refresh.delete("refresh-1");
+    held.resolve();
+    await renewal;
+    assert.equal(s.db.get("SELECT value FROM dm_account").value, newest);
+    await s.chat();
+    assert.equal(s.chats.at(-1).token, "access-2");
+  });
+
+test("when connecting doesn't work, the admin hears why, and nothing the host said", async (t) => {
+  const s = await setup(t);
+  s.problem.all = "lost";
+  await assert.rejects(s.account.connect(), { status: 502, code: "Unreachable" });
+  s.problem = {};
+  await assert.rejects(s.connect({ code: undefined, error: "access_denied", error_description: "made-up" }), { status: 409, code: "Refused" });
+  for (const wrong of [{ code: "no" }, { state: "made-up" }, { state: undefined }, { code: ["yes"] }, { iss: 5 }])
+    await assert.rejects(s.connect(wrong), { status: 409, code: "NotFinished", message: "Connecting didn't finish, so nothing changed. Try again." }, JSON.stringify(wrong));
 });
