@@ -355,7 +355,12 @@ test("the page our account's host reads is public, and has no private keys", asy
   assert.equal(jwks.keys.length, 1);
   for (const secret of ["d", "p", "q", "dp", "dq", "qi", "k"]) assert.ok(!(secret in jwks.keys[0]));
   assert.ok(!text.includes(JSON.parse(s.env.DM_CLIENT_KEY).d));
-  assert.equal((await s.ask("/oauth/client-metadata.json")).status, 200);
+  // The one for people signing in is answered the same way, only at its new address.
+  const people = await s.ask("/oauth-client-metadata.json");
+  assert.deepEqual([people.status, [...people.headers]], [200, [...res.headers]]);
+  assert.equal((await people.json()).client_id, "https://talksoon.at/oauth-client-metadata.json");
+  for (const [path, method] of [["/oauth/client-metadata.json", "GET"], ["/oauth-client-metadata.json", "HEAD"], ["/oauth/dm-client-metadata.json", "HEAD"]])
+    assert.equal((await s.ask(path, { method })).status, 404, `${method} ${path}`);
 });
 
 test("with a setting or key missing, or wrong, the site doesn't open", async (t) => {
