@@ -35,7 +35,9 @@ async function start(t) {
     return answer;
   } });
   s.db = openDatabase();
-  s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
+  const create = () => createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
+  s.reminders = create();
+  s.restart = () => (s.restarted = create());
   const server = await startApp({ reminders: s.reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => { server.close(); s.reminders.close(); });
   // The same as the app's own: an error has the answer's code and number.
@@ -322,6 +324,120 @@ test("after an account is deleted, only a scrambled note of it is left, for 62 d
   s.now += 2 * 24 * HOUR;
   await s.reminders.settleChanges();
   assert.deepEqual(notes(), []);
+});
+
+// The cleanup is for the date the tab saw, and the move is for a newer one.
+test("a letter moved again after its reminder was taken away keeps its newest date", async (t) => {
+  for (const when of ["saved after", "saved before, but we didn't hear"]) {
+    const s = await start(t);
+    const letter = await s.write();
+    const held = when === "saved after" && hold(s, isJuly);
+    if (!held) s.loses = "record";
+    const first = s.move(letter, july);
+    if (held) await held.started;
+    else await assert.rejects(first, { status: 503 });
+    s.loses = undefined;
+    await s.api("DELETE", "/api/reminder/waiting", { letter: letter.key, opensOn: june, timeZone: zone });
+    assert.deepEqual(await s.have(), []);
+    await s.move(letter, august);
+    assert.deepEqual(await s.have(), [august]);
+    if (held) {
+      held.go();
+      await first;
+    }
+    assert.deepEqual(await s.have(), [august], when);
+    // The daily job copies what the ledger has, also after a restart.
+    s.now += 24 * HOUR;
+    await s.reminders.settleChanges();
+    assert.deepEqual(await s.have(), [august], when);
+    await s.restart().settleChanges();
+    assert.deepEqual(s.restarted.list(robin).map(({ opensOn }) => opensOn), [august], when);
+  }
+});
+
+test("a move while its reminder is off counts, for a tab that's turning it on", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  await s.old("/api/reminder/on", letter, { on: false });
+  await assert.rejects(s.turnOn(letter, async () => {
+    const read = await s.letters.envelope(letter.key);
+    await s.move(letter, july);
+    return read;
+  }), refused);
+  assert.deepEqual(await s.have(), ["off"]);
+  await s.turnOn(letter);
+  assert.deepEqual(await s.have(), [july]);
+});
+
+// Both moves begin with no reminder here, so nothing in its row says they're
+// still going. The older one is heard back about last.
+test("a date that looks saved already is saved again if an older tab's move may still win", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  await s.api("DELETE", "/api/reminder/waiting", { letter: letter.key, opensOn: june, timeZone: zone });
+  const first = hold(s, ({ value }) => value.opensOn === august);
+  const moving = s.move(letter, august);
+  await first.started;
+  s.hold = undefined;
+  // Another app moves it, and a tab with an old number for it asks for July.
+  await s.move(letter, july);
+  assert.deepEqual(await s.have(), [july]);
+  const last = hold(s, ({ value }) => value.opensOn === june);
+  const third = s.move(letter, june);
+  await last.started;
+  await s.move(letter, july); // July is what's here, but June is on its way.
+  last.go();
+  first.go();
+  await Promise.all([moving, third]);
+  assert.deepEqual(await s.have(), [july]);
+});
+
+test("a date that's about to be saved, after turning a reminder on, counts too", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  const move = hold(s, isJuly);
+  const moving = s.move(letter, july);
+  await move.started;
+  // Another app moves it back to June, and a tab that read that turns it on.
+  await s.letters.changeDate(letter.key, { opensOn: june, timeZone: zone, now: s.now });
+  const turn = hold(s, ({ kind, value }) => kind === "reminder" && value === "on");
+  const turning = s.turnOn(letter);
+  await turn.started;
+  s.hold = undefined;
+  move.go();
+  await moving;
+  assert.deepEqual(await s.have(), [july]);
+  await s.move(letter, july); // July is what's here, but June is about to be saved.
+  turn.go();
+  await turning;
+  assert.deepEqual(await s.have(), [july]);
+});
+
+test("a move from before an account was deleted can't win after they come back", async (t) => {
+  for (const heard of [true, false]) {
+    const s = await start(t);
+    const letter = await s.write();
+    const leaving = hold(s, ({ kind }) => kind === "account");
+    const left = s.api("DELETE", "/api/me");
+    await leaving.started;
+    // Asked for after the deletion, so the deletion doesn't end it.
+    const held = hold(s, isJuly);
+    if (!heard) s.hold = undefined, s.loses = "record";
+    const moving = s.move(letter, july);
+    if (heard) await held.started;
+    else await assert.rejects(moving, { status: 503 });
+    s.loses = undefined;
+    leaving.go();
+    await left;
+    s.hold = undefined;
+    await s.api("PUT", "/api/dm", { on: true });
+    await s.move(letter, august);
+    held.go();
+    if (heard) await moving;
+    s.now += 24 * HOUR;
+    await s.reminders.settleChanges();
+    assert.deepEqual(await s.have(), [august], `${heard}`);
+  }
 });
 
 test("an account ID is only kept until the ledger has answered about its deletion", async (t) => {

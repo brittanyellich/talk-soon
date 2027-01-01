@@ -317,6 +317,21 @@ export function createReminders({
   // back, a tab from before could add it again. So we keep that it was deleted,
   // with only a keyed hash of who it was.
   const deletedAs = (did) => keyed("deleted account", did);
+  const versionsIn = (rows) => rows.filter(Boolean).map(({ restore, count }) => [restore, count]);
+  // The versions of what we have for one letter.
+  const saved = (did, letter) => versionsIn([
+    q("SELECT made_restore AS restore, made_count AS count FROM reminders WHERE did = ? AND letter = ?").get(did, letter),
+    choices.get(did, letter, "reminder"), choices.get(did, letter, "date")]);
+  // And of changes that what we have may not show: one that's still on its way, a
+  // move we never heard back about, which the ledger may have, and what was noted.
+  const notSaved = (did, letter) => [...choices.onTheirWay(did, letter), ...versionsIn([
+    q("SELECT (SELECT restore FROM office) AS restore, moving AS count FROM reminders WHERE did = ? AND letter = ? AND moving IS NOT NULL").get(did, letter),
+    choices.get(did, letter, "reread"), choices.get(deletedAs(did), undefined, "reread")])];
+  // Whether one of those is newer, and could still replace what we have.
+  const mayChange = (did, letter) => {
+    const ours = saved(did, letter).sort(compareVersions).at(-1);
+    return notSaved(did, letter).some((other) => compareVersions(other, ours) > 0);
+  };
   // We can't see whether a letter still exists, or what its date is. So someone
   // who wants to change what we have, or bring back what was deleted, first gets
   // the number of the newest change we know of. Then they read the letter, and
@@ -325,14 +340,8 @@ export function createReminders({
   // reminder, or an old date. `seen` is the number they have, or null.
   const checkSeen = (did, letter, seen) => {
     if (seen === undefined) return; // One of our own.
-    const row = q("SELECT made_restore AS restore, made_count AS count FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
-    // A move we never heard back about. The ledger may have it.
-    const moving = q("SELECT (SELECT restore FROM office) AS restore, moving AS count FROM reminders WHERE did = ? AND letter = ? AND moving IS NOT NULL").get(did, letter);
-    const versions = [row, moving, ...["reminder", "date", "reread"].map((kind) => choices.get(did, letter, kind)), choices.get(deletedAs(did), undefined, "reread")]
-      .filter(Boolean).map(({ restore, count }) => [restore, count]).concat(choices.onTheirWay(did, letter));
-    if (!versions.length) return; // Nothing here to change.
-    const newest = versions.sort(compareVersions).at(-1).join(".");
-    if (seen !== newest) throw new ReminderError(409, "This letter was changed somewhere else. Reload the page and try again.", "LetterChanged", newest);
+    const newest = [...saved(did, letter), ...notSaved(did, letter)].sort(compareVersions).at(-1)?.join(".");
+    if (newest && seen !== newest) throw new ReminderError(409, "This letter was changed somewhere else. Reload the page and try again.", "LetterChanged", newest);
   };
   const full = () => new ReminderError(409, `You already have ${MOST_WAITING} letters waiting with reminders, and that's the most we can keep.`, "TooManyReminders");
   // Whether a letter's reminder already went out, or may have.
@@ -1113,15 +1122,20 @@ export function createReminders({
       const [version, dateVersion] = await choices.versions();
       const when = { opensOn, timeZone };
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
+      // While it's off there's no date here to change. But a request to turn it on
+      // may have read the letter just before this, so that one has to read it again.
+      if (old?.done && !old.test) choices.mark(did, letter, version);
       if (old?.done || old?.test || !wanted(did)) return;
       // Nothing to do, unless it's moving to another day. Then this has to be the
       // newer change, or that one could still win.
-      if (old && old.opens_on === opensOn && old.time_zone === timeZone && old.moving === null) return;
+      if (old && old.opens_on === opensOn && old.time_zone === timeZone && !mayChange(did, letter)) return;
       checkSeen(did, letter, seen);
       if (!old && !fits(did, letter, when)) throw full();
       const before = choices.get(did, letter, "reminder");
-      // Brand new, so nobody has changed anything about it.
-      if (!old && !before && !choices.get(did, letter, "date")) return save(did, letter, when, version);
+      // Brand new, so nobody has changed anything about it. One that was taken
+      // away, or was there before they deleted their account, may still have a move
+      // on its way. Then this date has to go to the ledger too, as the newer one.
+      if (!old && !before && !choices.get(did, letter, "date") && !notSaved(did, letter).length) return save(did, letter, when, version);
       // It was taken away before, so this turns it on again.
       if (!old && before && before.value !== "on") {
         if (!(await change({ did, item: letter, kind: "reminder", value: "on", version }, () => save(did, letter, when, version)))) return;
@@ -1146,6 +1160,9 @@ export function createReminders({
       // It's already gone, so there's nothing to turn off.
       if (!on && !old && choices.get(did, letter, "reminder")?.value === "deleted") return;
       if (on && !fits(did, letter, when)) throw full();
+      // The date is saved last, and may not be the one we have. Until then, this
+      // says it's on its way.
+      if (on) choices.mark(did, letter, dateVersion);
       if (!on) {
         neverAgain("did = ? AND letter = ?", did, letter);
         q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
