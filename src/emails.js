@@ -99,7 +99,8 @@ const WHO = "Talk Soon keeps letters people write to their future selves.";
 // Leave writtenOn out when the date isn't known.
 export function letterReady({ openUrl, unsubscribeUrl, writtenOn, test = false }) {
   if (writtenOn != null && !isDate(writtenOn)) throw new Error("writtenOn must be YYYY-MM-DD");
-  return build({
+  const stop = link(unsubscribeUrl);
+  const email = build({
     subject: `${test ? "[Test] " : ""}Told you we'd talk soon.`,
     preview: "A letter from your past self is ready to open.",
     title: "Told you we'd talk soon.",
@@ -114,8 +115,12 @@ export function letterReady({ openUrl, unsubscribeUrl, writtenOn, test = false }
       `${WHO} You asked us to email this address when yours was ready, which may have been a while ago.`,
       "Your letter is in your own account. This email doesn't include any of it.",
     ],
-    stop: link(unsubscribeUrl),
+    stop,
   });
+  // For the mail app's own unsubscribe button. It only works with https.
+  return stop.startsWith("https:")
+    ? { ...email, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } }
+    : email;
 }
 
 export function confirmEmail({ confirmUrl }) {
