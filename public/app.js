@@ -862,7 +862,7 @@ function setTheme(theme) {
 const whatWeKeep = ({ agentPage, reminders }) => [
   ...(reminders ? [
     ["Your account ID and reminder choices", "Until you delete your Talk Soon account. If something goes wrong on our side, your account ID stays until the deletion is finished."],
-    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if we learn that it doesn't work, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
+    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if its mailbox doesn't exist, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
     ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent. If you change a letter's date or turn its reminder back on, we keep a separate copy of the date and time zone for about a month after that, or longer if something goes wrong."],
     ["When a DM failed", "A day, in case the problem was ours and we can try again."],
     ["The random ID of a letter you deleted, or whose date we can't read", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],

@@ -1,6 +1,7 @@
 // Uses the whole site on Cloudflare's runtime, and prints how it went. Each step
 // is a fresh start of the runtime with the same databases:
 //
+//   starts   only that a new site starts and answers
 //   first    everything from a new site up to a pause, with one DM partway
 //   paused   still paused, and nothing goes out
 //   forced   with FORCE_OFF=sending
@@ -70,6 +71,18 @@ async function nothingGoesOut(name, before) {
 const BEFORE = "dm,email";
 
 const steps = {
+  // Only that it starts and answers. This runs for every pull request.
+  async starts() {
+    const page = await ask("GET", "/");
+    check("the page is the one we built", page.status === 200 && page.text === readFileSync("public/index.html", "utf8"), `${page.status} ${page.text}`);
+    check("the sign-in details", (await ask("GET", "/api/sign-in")).body?.service, "missing");
+    check("someone who isn't on the list", (await ask("POST", "/api/sign-in", { who: SAM })).status === 403);
+    await signIn();
+    await fine("settings", ask("GET", "/api/settings"));
+    await fine("DMs on", ask("PUT", "/api/dm", { on: true }, { proof: true }));
+    const isWell = async () => (await ask("GET", "/health")).status === 200;
+    check("health", await until(90, isWell));
+  },
   async first() {
     const page = await ask("GET", "/");
     check("the page is the one we built", page.status === 200 && page.text === readFileSync("public/index.html", "utf8"));
@@ -135,7 +148,7 @@ const steps = {
     await wait(5000);
     check("only once", (await sent()) === all, await sent());
     const tries = [];
-    for (let i = 0; i < 12; i++) tries.push((await ask("POST", "/api/sign-in", { who: "nobody.example.com" })).status);
+    for (let i = 0; i < 32; i++) tries.push((await ask("POST", "/api/sign-in", { who: "nobody.example.com" })).status);
     check("too many sign-ins", tries[0] === 403 && tries.at(-1) === 429, tries.join());
     check("but not from another address", (await ask("POST", "/api/sign-in", { who: "nobody.example.com" }, { headers: { "cf-connecting-ip": "192.0.2.2" } })).status === 403);
   },

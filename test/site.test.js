@@ -357,7 +357,7 @@ test("only exactly yes opens it, and nothing else reaches or lets in anyone who 
     await ok(sam("PUT", "/api/dm", { on: true }));
     await ok(sam("PUT", "/api/reminder", { letter: LETTER, opensOn: "2027-01-05", timeZone: "UTC" }));
     s.env.OPEN_TO_EVERYONE = OPEN_TO_EVERYONE;
-    for (const answer of [await tries(s, SAM), await post(s, "/api/sign-in", { who: SAM }), await sam("GET", "/api/settings")])
+    for (const answer of [await tries(s, SAM), await post(s, "/api/sign-in", { who: SAM }), await sam("PUT", "/api/delivery", { on: true })])
       assert.deepEqual([answer.status, answer.body.error], [403, "NotOpen"], `${OPEN_TO_EVERYONE}`);
     assert.equal((await call("PUT", "/api/email", { email: "sam@example.com" })).status, 409);
     await s.until(s.now + 2 * DAY);
@@ -481,6 +481,34 @@ test("unsubscribing works whatever the setting is, and so does deleting when no 
     assert.deepEqual(codes(s), []);
     assert.equal(s.db.get("SELECT 1 FROM people"), undefined);
   }
+});
+
+test("whatever the setting is, someone signed in can see their settings, turn things off and delete, and nothing else", async (t) => {
+  for (const OPEN_TO_EVERYONE of [undefined, "Yes", "no new people"])
+    for (const [method, path, input, isDone] of [
+      ["DELETE", "/api/me", undefined, { chosen: false, email: null, dm: false }],
+      ["PUT", "/api/dm", { on: false }, { dm: false }],
+      ["PUT", "/api/delivery", { on: false }, { delivery: false }],
+      ["DELETE", "/api/email", undefined, { email: null }],
+    ]) {
+      const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
+      await ready(s);
+      const sam = await s.signIn(SAM);
+      await ok(sam("PUT", "/api/dm", { on: true }));
+      s.db.run("UPDATE people SET email = 'sam@example.com', confirmed = 1 WHERE did = ?", SAM);
+      s.env.OPEN_TO_EVERYONE = OPEN_TO_EVERYONE;
+      const why = `${OPEN_TO_EVERYONE} ${method} ${path}`;
+      const { body } = await sam("GET", "/api/settings");
+      assert.deepEqual([body.dm, body.email], [true, "sam@example.com"], why);
+      if (OPEN_TO_EVERYONE !== "no new people")
+        for (const more of [["PUT", "/api/dm", { on: true }], ["PUT", "/api/delivery", { on: true }], ["PUT", "/api/email", { email: "sam@example.com", on: false }],
+          ["PUT", "/api/reminder", { letter: LETTER, opensOn: "2027-01-05", timeZone: "UTC" }], ["GET", "/api/reminders"]])
+          assert.equal((await sam(...more)).status, 403, `${OPEN_TO_EVERYONE} ${more}`);
+      await ok(sam(method, path, input));
+      const row = s.db.get("SELECT dm, delivery, email FROM people WHERE did = ?", SAM);
+      if (path === "/api/me") assert.equal(row, undefined, why);
+      else for (const [name, value] of Object.entries(isDone)) assert.equal(name === "email" ? row.email : !!row[name], value, why);
+    }
 });
 
 test("after deleting their account someone counts as new, and only signing in adds them back", async (t) => {

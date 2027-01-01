@@ -46,7 +46,8 @@ export async function saveChoices({ api, can, want, now, resend = false, unsent 
     } catch {}
   // If we can't tell whether there's an address, it's removed to be sure.
   if (noEmail && !hadEmail && (now.email || !heard)) await removeEmail();
-  if (can.email && want.email === "") failed.push("Add an email address, or turn email off.");
+  if (can.email && want.email === "")
+    failed.push(now.email ? `Put your email address back (${now.email}), or untick Email to remove it for every letter.` : "Add an email address, or untick Email.");
   if (can.email && want.email && (resend || unsent.has(want.email) || want.email !== now.email))
     try {
       const before = now.email;

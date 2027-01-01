@@ -146,7 +146,7 @@ test("leaving the address blank still turns DMs off, and keeps the address there
   for (const email of [null, ADDRESS]) {
     const s = setup({ dm: true, email });
     const { problem } = await s.save({ dm: false, email: "" });
-    assert.equal(problem, "DMs are off. Add an email address, or turn email off.");
+    assert.equal(problem, `DMs are off. ${email ? `Put your email address back (${ADDRESS}), or untick Email to remove it for every letter.` : "Add an email address, or untick Email."}`);
     assert.deepEqual([s.server.dm, s.server.email], [false, email]);
     assert.deepEqual(s.asked.filter((name) => name.endsWith("/api/email")), []);
   }
