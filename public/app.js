@@ -847,11 +847,11 @@ function setTheme(theme) {
 // Has to match what the server really keeps, and the privacy page.
 const whatWeKeep = ({ agentPage, reminders }) => [
   ...(reminders ? [
-    ["Your account ID and reminder choices", "Until you delete your Talk Soon account."],
+    ["Your account ID and reminder choices", "Until you delete your Talk Soon account. If something goes wrong on our side, your account ID stays until the deletion is finished."],
     ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
     ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent."],
     ["When a DM failed", "A day, in case the problem was ours and we can try again."],
-    ["The random ID of a letter you deleted", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],
+    ["The random ID of a letter you deleted, or whose date we can't read", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],
     ["A separate, scrambled record of your choices", "About two months, or longer if something goes wrong. It's how we respect your choices even if we have to restore our data."],
     ["Scrambled records of the messages we sent", "A day, even if you delete your account, so we don't send too many. They say when each one went out, not what it said."],
   ] : [
@@ -859,7 +859,7 @@ const whatWeKeep = ({ agentPage, reminders }) => [
   ]),
   ...(session.kept ?? []),
   ...(agentPage ? [["Each agent you connect", "Its name and when you connected it, until you disconnect it."]] : []),
-  ["Your account ID, after you delete your Talk Soon account", "About two months, with a note that it was deleted and when. It stops old data from coming back."],
+  ["A note that an account was deleted, and when", "About two months. It has a scrambled code instead of the account ID, and stops old data from coming back."],
   [`Counts of letters sealed${reminders ? " and reminders sent" : ""}`, "These are totals. They don't say who."],
 ];
 
