@@ -177,6 +177,55 @@ test("without Cloudflare's keys, everything behind a login is closed, and it ope
   assert.equal(await s.ask("/admin", await s.token(ADMIN_LOGIN)), true);
 });
 
+test("while Cloudflare's keys can't be fetched, we ask again only every few seconds", async () => {
+  const s = setup();
+  const good = await s.token(ADMIN_LOGIN);
+  const ask = () => s.ask("/admin", good);
+  const many = async () => assert.deepEqual(await Promise.all(Array.from({ length: 50 }, ask)), Array(50).fill(false));
+  s.answer = () => new Response("Busy", { status: 503 });
+  assert.equal(await ask(), false);
+  for (let i = 0; i < 50; i++) assert.equal(await ask(), false);
+  assert.equal(s.asked.length, 1);
+  s.now += 4999;
+  await many();
+  assert.equal(s.asked.length, 1);
+  // Then once more, even if many arrive together.
+  s.now += 1;
+  await many();
+  assert.equal(s.asked.length, 2);
+  // Working again: refused until the pause is over, then open.
+  s.answer = null;
+  assert.equal(await ask(), false);
+  s.now += 5000;
+  assert.equal(await ask(), true);
+  assert.equal(await ask(), true);
+  assert.equal(s.asked.length, 3);
+});
+
+test("once the keys have been fetched again, an old failure doesn't refuse anyone", async () => {
+  const s = setup();
+  s.answer = () => new Response("Busy", { status: 503 });
+  assert.equal(await s.ask("/admin", await s.token(ADMIN_LOGIN)), false);
+  s.answer = null;
+  s.now += 5000;
+  assert.equal(await s.ask("/admin", await s.token(ADMIN_LOGIN)), true);
+  // The keys are an hour old, so these arrive while they're being fetched again.
+  s.now += 3_600_000;
+  const good = await s.token(ADMIN_LOGIN);
+  assert.deepEqual(await Promise.all(Array.from({ length: 5 }, () => s.ask("/admin", good))), Array(5).fill(true));
+});
+
+test("a token naming a key we don't have can't close the page to everyone else", async () => {
+  const s = setup();
+  const good = await s.token(ADMIN_LOGIN);
+  assert.equal(await s.ask("/admin", good), true);
+  s.answer = () => new Response("Busy", { status: 503 });
+  s.now += 60_000;
+  for (let i = 0; i < 5; i++) assert.equal(await s.ask("/admin", await s.token(ADMIN_LOGIN, {}, { key: next })), false);
+  assert.equal(s.asked.length, 2);
+  assert.equal(await s.ask("/admin", good), true);
+});
+
 test("several requests at once all get in, even the first ones", async () => {
   const s = setup();
   const good = await s.token(ADMIN_LOGIN);
