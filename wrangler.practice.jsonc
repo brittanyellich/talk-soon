@@ -1,4 +1,5 @@
-// The temporary practice site. It's deleted before launch.
+// The temporary practice site. It's deleted before launch. It can't send emails
+// or DMs yet, so it has no sender and no keys for one.
 // scripts/check-configs.js has the rules for all three files.
 {
   "name": "talk-soon-practice",
@@ -21,7 +22,6 @@
     "Ledger": { "type": "durable-object", "storage": "sqlite" }
   },
   "triggers": { "crons": ["17 9 * * *"] },
-  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hello@talksoon.at"] }],
   // Each site needs its own numbers. Workers that use the same one share a count.
   "ratelimits": [
     { "name": "SIGN_IN_STARTS", "namespace_id": "71930101", "simple": { "limit": 10, "period": 60 } },
@@ -43,11 +43,10 @@
     "SERVICE_DID": "did:web:talksoon.at",
     "ADMIN_DIDS": "<admin DIDs>",
     "OPEN_TO_EVERYONE": "no",
-    "DM_ACCOUNT_DID": "<sending account DID>",
     "LOGIN_TEAM": "<Cloudflare team name>",
     "ADMIN_LOGIN": "<Admin login ID>",
     "SITE_LOGIN": "<whole-site login ID>"
   },
   // Only the names. The values are never in a file.
-  "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ONLY_SEND_TO_EMAIL"] }
+  "secrets": { "required": ["LEDGER_KEY", "INVITED_DIDS"] }
 }

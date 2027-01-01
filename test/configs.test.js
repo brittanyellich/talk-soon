@@ -18,10 +18,10 @@ function problems(edit = () => {}, options = {}) {
     const own = site === "staging" ? "b" : "a";
     Object.assign(vars, {
       ADMIN_DIDS: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
-      DM_ACCOUNT_DID: "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb",
       LOGIN_TEAM: "example-team",
       ADMIN_LOGIN: `${own}1`.repeat(32),
     });
+    if (site !== "practice") vars.DM_ACCOUNT_DID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
     if (site !== "live") vars.SITE_LOGIN = `${own}2`.repeat(32);
   });
   const extra = { "release-kind": "normal\n" };
@@ -54,7 +54,7 @@ test("a placeholder stops a deploy of that file only", () => {
 
 test("IDs have to be in the right form", () => {
   for (const [key, value] of [
-    ["ADMIN_DIDS", ""], ["ADMIN_DIDS", "morgan.example.com"], ["ADMIN_DIDS", "did:plc:short"],
+    ["ADMIN_DIDS", "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa,did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"], ["ADMIN_DIDS", ""], ["ADMIN_DIDS", "morgan.example.com"], ["ADMIN_DIDS", "did:plc:short"],
     ["DM_ACCOUNT_DID", "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa,did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"],
     ["LOGIN_TEAM", "https://example-team.cloudflareaccess.com"], ["ADMIN_LOGIN", "abc"], ["ADMIN_LOGIN", "x <later>"],
   ])
@@ -73,7 +73,6 @@ test("any other difference fails, in each file", () => {
       [(c) => { c.durable_objects.code_update_strategy.mode = "gradual"; }, /"durable_objects"/],
       [(c) => { delete c.exports.Ledger; }, /"exports"/],
       [(c) => { delete c.triggers; }, /"triggers"/],
-      [(c) => { c.send_email[0].allowed_sender_addresses.push("other@talksoon.at"); }, /"send_email"/],
       [(c) => { c.observability.logs.invocation_logs = true; }, /"observability"/],
       [(c) => { c.observability.redact_query_string = false; }, /"observability"/],
       [(c) => { c.logpush = true; }, /"logpush"/],
@@ -106,6 +105,27 @@ test("a plain setting can't have the same name as a key", () => {
     refuses((c) => { c.practice.vars[key] = "made-up-value"; }, new RegExp(`${key} is a key`));
   // And the value that was there by mistake isn't repeated.
   assert.ok(!problems((c) => { c.practice.vars.LEDGER_KEY = "made-up-value"; }).join().includes("made-up-value"));
+});
+
+test("practice can't send anything", () => {
+  const sender = [{ name: "EMAIL", allowed_sender_addresses: ["hello@talksoon.at"] }];
+  refuses((c) => { c.practice.send_email = sender; }, /practice.*"send_email" isn't an allowed setting/);
+  refuses((c) => { c.practice.vars.DM_ACCOUNT_DID = c.live.vars.DM_ACCOUNT_DID; }, /practice.*DM_ACCOUNT_DID isn't an allowed/);
+  refuses((c) => { c.practice.vars.DM_ACCOUNT_DID = "<sending account DID>"; }, /practice.*DM_ACCOUNT_DID isn't an allowed/);
+  for (const key of ["DM_CLIENT_KEY", "DM_SESSION_KEY", "ONLY_SEND_TO_EMAIL"])
+    refuses((c) => { c.practice.secrets.required.push(key); }, /practice.*"secrets"/);
+  assert.deepEqual(parse(committed[file("practice")]).secrets.required, ["LEDGER_KEY", "INVITED_DIDS"]);
+});
+
+test("live and staging have one sender and its keys", () => {
+  for (const site of ["live", "staging"]) {
+    refuses((c) => { delete c[site].send_email; }, new RegExp(`${site}.*"send_email"`));
+    refuses((c) => { c[site].send_email[0].allowed_sender_addresses.push("other@talksoon.at"); }, new RegExp(`${site}.*"send_email"`));
+    refuses((c) => { delete c[site].vars.DM_ACCOUNT_DID; }, new RegExp(`${site}.*DM_ACCOUNT_DID is missing`));
+    for (const key of ["DM_CLIENT_KEY", "DM_SESSION_KEY"])
+      refuses((c) => { c[site].secrets.required = c[site].secrets.required.filter((name) => name !== key); }, new RegExp(`${site}.*"secrets"`));
+  }
+  refuses((c) => { c.staging.vars.DM_ACCOUNT_DID = "did:plc:cccccccccccccccccccccccc"; }, /DM_ACCOUNT_DID isn't the same/);
 });
 
 test("only practice and staging have the whole-site login and the one address", () => {

@@ -12,10 +12,12 @@ import { isDeepStrictEqual } from "node:util";
 import { readAdmins } from "../src/admins.js";
 
 const DAY = 24 * 60 * 60 * 1000;
+// `locked` sites have a login for the whole site, and email only one address.
+// `sends` is whether a site can send emails and DMs at all.
 const SITES = {
-  practice: { name: "talk-soon-practice", host: "talksoon.at", counts: "719301", locked: true },
-  live: { name: "talk-soon", host: "talksoon.at", counts: "719302", locked: false },
-  staging: { name: "talk-soon-staging", host: "staging.talksoon.at", counts: "719303", locked: true },
+  practice: { name: "talk-soon-practice", host: "talksoon.at", counts: "719301", locked: true, sends: false },
+  live: { name: "talk-soon", host: "talksoon.at", counts: "719302", locked: false, sends: true },
+  staging: { name: "talk-soon-staging", host: "staging.talksoon.at", counts: "719303", locked: true, sends: true },
 };
 const fileFor = (site) => `wrangler.${site}.jsonc`;
 const RESTORE = ["RESTORE_TO", "RESTORE_ID"];
@@ -24,7 +26,7 @@ const RESTORE = ["RESTORE_TO", "RESTORE_ID"];
 const OLDEST_DATE = "2026-12-22";
 
 // Everything except compatibility_date and vars.
-function settings({ name, counts, locked }) {
+function settings({ name, counts, locked, sends }) {
   const limit = (name, number, limit) => ({ name, namespace_id: counts + number, simple: { limit, period: 60 } });
   const database = { type: "durable-object", storage: "sqlite" };
   return {
@@ -43,7 +45,7 @@ function settings({ name, counts, locked }) {
     },
     exports: { Office: database, Ledger: database },
     triggers: { crons: ["17 9 * * *"] },
-    send_email: [{ name: "EMAIL", allowed_sender_addresses: ["hello@talksoon.at"] }],
+    ...(sends && { send_email: [{ name: "EMAIL", allowed_sender_addresses: ["hello@talksoon.at"] }] }),
     ratelimits: [
       limit("SIGN_IN_STARTS", "01", 10),
       limit("SIGN_IN_FINISHES", "02", 20),
@@ -59,8 +61,10 @@ function settings({ name, counts, locked }) {
     },
     secrets: {
       required: [
-        "LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS",
-        ...(locked ? ["ONLY_SEND_TO_EMAIL"] : []),
+        "LEDGER_KEY",
+        ...(sends ? ["DM_CLIENT_KEY", "DM_SESSION_KEY"] : []),
+        "INVITED_DIDS",
+        ...(sends && locked ? ["ONLY_SEND_TO_EMAIL"] : []),
       ],
     },
   };
@@ -83,12 +87,17 @@ const didCount = (value) => {
 };
 // The settings that start as placeholders, and what a real value looks like.
 const IDS = {
-  ADMIN_DIDS: (value) => didCount(value) > 0,
+  // Messages from staging go to everyone here, so it can only be one person.
+  ADMIN_DIDS: (value) => didCount(value) === 1,
   DM_ACCOUNT_DID: (value) => didCount(value) === 1,
   LOGIN_TEAM: (value) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(value),
   ADMIN_LOGIN: isLoginId,
   SITE_LOGIN: isLoginId,
 };
+const usesId = (site, key) =>
+  key === "SITE_LOGIN" ? SITES[site].locked : key === "DM_ACCOUNT_DID" ? SITES[site].sends : Object.hasOwn(IDS, key);
+// Every key any site has. None of them can be a plain setting, even where it isn't used.
+const KEYS = new Set(Object.values(SITES).flatMap((site) => settings({ ...site, sends: true }).secrets.required));
 const isPlaceholder = (value) => /^<[^<>]+>$/.test(value);
 
 // JSON with comments. Strings are matched first, so "https://" isn't a comment.
@@ -133,7 +142,7 @@ export function checkConfigs(files, { deploy, main = false, now = Date.now() } =
     for (const [key, value] of Object.entries(fixed))
       if (vars[key] !== value) problem(`${key} isn't what the rules expect`);
     for (const [key, isReal] of Object.entries(IDS)) {
-      if (key === "SITE_LOGIN" && !SITES[site].locked) continue;
+      if (!usesId(site, key)) continue;
       const value = vars[key];
       if (typeof value !== "string") problem(`${key} is missing`);
       else if (isPlaceholder(value)) {
@@ -142,11 +151,8 @@ export function checkConfigs(files, { deploy, main = false, now = Date.now() } =
     }
     // Deploying a plain setting with the same name as a key deletes the key.
     for (const key of Object.keys(vars))
-      if (expected.secrets.required.includes(key)) problem(`${key} is a key, so it can't be a plain setting`);
-      else if (
-        !Object.hasOwn(fixed, key) && !RESTORE.includes(key) &&
-        !(Object.hasOwn(IDS, key) && (key !== "SITE_LOGIN" || SITES[site].locked))
-      )
+      if (KEYS.has(key)) problem(`${key} is a key, so it can't be a plain setting`);
+      else if (!Object.hasOwn(fixed, key) && !RESTORE.includes(key) && !usesId(site, key))
         problem(`${key} isn't an allowed plain setting`);
     if (isLoginId(vars.SITE_LOGIN) && vars.SITE_LOGIN === vars.ADMIN_LOGIN)
       problem("the two logins have the same ID");
@@ -157,16 +163,18 @@ export function checkConfigs(files, { deploy, main = false, now = Date.now() } =
   return problems;
 }
 
-function compareSites({ practice, live, staging }, problems) {
+function compareSites(configs, problems) {
+  const { practice, live, staging } = configs;
   const same = (a, b, key) => {
-    if (a && b && a.vars[key] !== b.vars[key]) problems.push(`${key} isn't the same in every file that shares it`);
+    if (configs[a] && configs[b] && usesId(a, key) && usesId(b, key) && configs[a].vars[key] !== configs[b].vars[key])
+      problems.push(`${key} isn't the same in every file that shares it`);
   };
   for (const key of ["ADMIN_DIDS", "DM_ACCOUNT_DID", "LOGIN_TEAM"]) {
-    same(practice, live, key);
-    same(practice, staging, key);
+    same("practice", "live", key);
+    same("live", "staging", key);
   }
   // One permanent login for one address.
-  same(practice, live, "ADMIN_LOGIN");
+  same("practice", "live", "ADMIN_LOGIN");
   for (const key of ["ADMIN_LOGIN", "SITE_LOGIN"])
     if (practice && staging && isLoginId(staging.vars[key]) && staging.vars[key] === practice.vars[key])
       problems.push(`${key} has to be different for staging`);
