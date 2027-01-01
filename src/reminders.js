@@ -3,7 +3,7 @@ import { goneForGood } from "./bounces.js";
 import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
 import { SWITCHES } from "./ledger.js";
-import { MOST_WAITING, countConfirmation, countNote, createSendLimits, tidyConfirmations } from "./limits.js";
+import { MOST_WAITING, countConfirmation, countNote, countedNow, createSendLimits, tidyConfirmations } from "./limits.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 import { createSwitches } from "./switches.js";
@@ -284,18 +284,25 @@ export function createReminders({
          done = excluded.done WHERE test = 0`).run(
       did, letter, late ? "" : opensOn, late ? "" : timeZone, late ? 0 : at, late ? 1 : 0, ...version);
   };
+  // Letters that count as waiting: their day hasn't come, or it has and the
+  // reminder hasn't gone out, or they're moving to a new day. The last two can
+  // start waiting again, so they keep their place.
+  const WAITING = `test = 0 AND (done = 0 OR moving IS NOT NULL OR EXISTS (SELECT 1 FROM deliveries d
+    WHERE d.did = reminders.did AND d.letter = reminders.letter AND d.status IN ('pending', 'sending', 'stopping', 'reporting')))`;
   const room = (did) =>
-    Math.max(0, MOST_WAITING - q("SELECT count(*) AS n FROM reminders WHERE did = ? AND done = 0 AND test = 0").get(did).n);
+    Math.max(0, MOST_WAITING - q(`SELECT count(*) AS n FROM reminders WHERE did = ? AND ${WAITING}`).get(did).n);
   // One that's already waiting, or whose moment has passed, doesn't need room.
   const fits = (did, letter, when) => room(did) > 0 || nudgeAt(when) <= now() ||
-    !!q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND done = 0").get(did, letter);
+    !!q(`SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND ${WAITING}`).get(did, letter);
   const full = () => new ReminderError(409, `You already have ${MOST_WAITING} letters waiting with reminders, and that's the most we can keep.`, "TooManyReminders");
+  // Whether a letter's reminder already went out, or may have.
+  const wentOut = (did, letter) =>
+    q("SELECT status, outcome FROM deliveries WHERE did = ? AND letter = ?").all(did, letter).some(({ status, outcome }) =>
+      ["sent", "unsure"].includes(status) || (status === "reporting" && ["sent", "unsure"].includes(outcome)));
   // For a letter that's getting a new day after its old one came. Ends whatever
   // is left from the old day. False if the reminder already went out, or may have.
   const endOldDay = (did, letter) => {
-    const rows = q("SELECT status, outcome FROM deliveries WHERE did = ? AND letter = ?").all(did, letter);
-    const over = rows.some(({ status, outcome }) =>
-      ["sent", "unsure"].includes(status) || (status === "reporting" && ["sent", "unsure"].includes(outcome)));
+    const over = wentOut(did, letter);
     stopLetter(did, letter);
     if (over) q("UPDATE deliveries SET status = 'off' WHERE did = ? AND letter = ? AND status = 'pending'").run(did, letter);
     else q("DELETE FROM deliveries WHERE did = ? AND letter = ? AND status IN ('pending', 'off', 'failed')").run(did, letter);
@@ -505,7 +512,8 @@ export function createReminders({
           key: keyOf(row),
           to,
           askLedger,
-          stillAllowed,
+          // The last thing before it's handed over.
+          stillAllowed: () => stillAllowed() && (limits.handingOver(row), true),
           ...(design && { email: design }),
           text: `${row.test ? "[Test] " : ""}Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
         });
@@ -572,6 +580,7 @@ export function createReminders({
       q("UPDATE deliveries SET status = 'off' WHERE did = ? AND letter = ? AND status = 'pending'").run(did, item);
       stopLetter(did, item);
     },
+    // False if there's no room for it to wait again.
     date: ({ did, item, value }) => (version) => {
       const row = q("SELECT done FROM reminders WHERE did = ? AND letter = ? AND test = 0").get(did, item);
       if (!row) return;
@@ -580,7 +589,9 @@ export function createReminders({
       if (row.done) {
         const left = q("SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND status <> 'off'").get(did, item);
         const off = ["off", "deleted"].includes(choices.get(did, item, "reminder")?.value);
-        if (!left || off || !endOldDay(did, item)) return;
+        if (!left || off) return;
+        if (!wentOut(did, item) && !fits(did, item, value)) return false;
+        if (!endOldDay(did, item)) return;
       }
       save(did, item, value, version);
     },
@@ -620,14 +631,18 @@ export function createReminders({
   const changeDate = async (did, letter, when, version, add = false) => {
     let refused = false;
     const thing = { did, item: letter, kind: "date", value: when, version };
+    // Its day may come, and its reminder fail, while the ledger is saving this.
+    // If we never hear back, it keeps its place until the daily job settles it.
+    q("UPDATE reminders SET moving = ? WHERE did = ? AND letter = ? AND done = 0 AND test = 0").run(version[1], did, letter);
     await change(thing, (at) => {
-      if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, letter)) makes.date(thing)(at);
+      if (q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, letter)) refused = makes.date(thing)(at) === false;
       else if (add && wanted(did)) {
         // Others may have been added while the ledger was saving this.
         refused = !fits(did, letter, when);
         if (!refused) save(did, letter, when, version);
       }
     });
+    q("UPDATE reminders SET moving = NULL WHERE did = ? AND letter = ? AND moving = ?").run(did, letter, version[1]);
     if (refused) throw full();
   };
   // Straight away, before the ledger knows: whatever is on its way out isn't
@@ -639,7 +654,8 @@ export function createReminders({
   const cantEmail = () => new ReminderError(503, "We can't send emails right now. Try again later.");
   // For an email that isn't a reminder, so the ledger has nothing to claim. But
   // sending has to be on. `allowed` is checked right before it goes.
-  const sendNow = async ({ allowed, ...message }) => {
+  // `counted` is its row in the limits.
+  const sendNow = async ({ allowed, counted, ...message }) => {
     const mark = switches.mark("email");
     if (isWaiting("email") || !mark || !reaches("email", message.to)) throw cantEmail();
     let sending = false;
@@ -650,7 +666,8 @@ export function createReminders({
           sending = (await switches.check()).sending.on === true;
           if (!sending) throw cantEmail();
         },
-        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to) && allowed(),
+        stillAllowed: () => sending && switches.mark("email") === mark && !isWaiting("email") && reaches("email", message.to) && allowed() &&
+          (countedNow(db, counted, now()), true),
       });
     } catch (problem) {
       // Something else may have found out first, while this one was waiting.
@@ -839,7 +856,7 @@ export function createReminders({
         // Before the ledger hears about it, or a refusal would lose the old one.
         const old = person(did);
         const replaces = !!old?.confirmed && !!old.email && old.email !== value;
-        together(() => countConfirmation(db, { did, email: value, now: now(), hash: keyed, emailsPerDay, replaces, dms: !!dm }));
+        const counted = together(() => countConfirmation(db, { did, email: value, now: now(), hash: keyed, emailsPerDay, replaces, dms: !!dm }));
         // Only now, because a change that's refused mustn't stop a reminder.
         stopSending(did, ["email"]);
         let kept = false;
@@ -851,7 +868,7 @@ export function createReminders({
           if (kept) return;
           before = old?.confirmed ? old.email : null;
           // Confirmed while the ledger was saving this.
-          if (!replaces && before !== null && before !== value) countNote(db, now());
+          if (!replaces && before !== null && before !== value) counted.note = countNote(db, now());
           q(`INSERT INTO people (did, email, token, token_ends, email_since) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
                token = excluded.token, token_ends = excluded.token_ends,
@@ -867,6 +884,7 @@ export function createReminders({
             await sendNow({
               key: `changed/${hash(token)}`,
               to: before,
+              counted: counted.note,
               // `deleted` is for a deletion from before this, saved here since.
               allowed: () => !ended("deleted"),
               email: designs.changed,
@@ -879,6 +897,7 @@ export function createReminders({
           await sendNow({
             key: `confirm/${hash(token)}`,
             to: value,
+            counted: counted.confirmation,
             allowed: () => !ended("email") && person(did).token === hash(token), // Only the newest link.
             email: designs.confirm,
             text: `Confirm this address for Talk Soon reminders: ${confirmUrl}`,
@@ -1097,7 +1116,11 @@ export function createReminders({
       await settle();
     },
     // Once a day, before tick(): settles changes that were interrupted.
-    settleChanges: () => choices.repair({ things, missing, settle: settleChange }),
+    settleChanges: async () => {
+      const { count } = q("SELECT count FROM office").get();
+      await choices.repair({ things, missing, settle: settleChange });
+      q("UPDATE reminders SET moving = NULL WHERE moving <= ?").run(count);
+    },
     clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),
     close: () => db.close(),
   };

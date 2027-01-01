@@ -102,7 +102,9 @@ export const STEPS = [
      attempt TEXT PRIMARY KEY, person TEXT NOT NULL, channel TEXT NOT NULL,
      sent INTEGER NOT NULL) STRICT;
    CREATE INDEX sent_reminders_person ON sent_reminders (person, sent);
-   CREATE INDEX sent_reminders_channel ON sent_reminders (channel, sent);`,
+   CREATE INDEX sent_reminders_channel ON sent_reminders (channel, sent);
+   -- Set while the ledger is saving a new date, so the letter keeps its place.
+   ALTER TABLE reminders ADD COLUMN moving INTEGER;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

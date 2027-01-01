@@ -491,3 +491,216 @@ test("a reminder held back by the site's own limit is late, even for someone who
   t.now = NINE + DAY + 31 * MINUTE;
   assert.equal(isLate(t), true);
 });
+
+// Moves the clock on once, while the ledger is answering `name`.
+const slowly = (s, name, time) => {
+  const real = s.ledger[name];
+  s.ledger[name] = async (input) => {
+    s.ledger[name] = real;
+    s.now += time;
+    return real(input);
+  };
+};
+// The most that went out in any 24 hours.
+const mostInADay = (list) => Math.max(...list.map((a) => list.filter((b) => b.at > a.at - DAY && b.at <= a.at).length));
+
+test("a day starts when a reminder is handed over, not while the ledger is being asked", async () => {
+  for (const [limit, who] of [[{}, "the person"], [{ dmsPerDay: 20 }, "the site"], [{ dmsPerDay: 20 }, "two people"]]) {
+    const s = setup(limit);
+    for (const did of [robin, sam]) await s.reminders.setDm(did, true);
+    await s.add(robin, 0, who === "two people" ? 10 : 21);
+    if (who === "two people") await s.add(sam, 10, 21);
+    slowly(s, "claim", 2000);
+    await s.at(NINE);
+    assert.equal(s.sent(), 20);
+    s.start();
+    await s.at(NINE + DAY);
+    assert.equal(s.sent(), 20, who);
+    await s.at(NINE + DAY + MINUTE);
+    assert.equal(s.sent(), 21);
+    assert.equal(mostInADay(s.went()), 20, who);
+  }
+});
+
+test("someone's reminders aren't late until there's really room again", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 21);
+  slowly(s, "claim", 2000);
+  await s.at(NINE);
+  assert.equal(s.reminders.oldestWaiting(), NINE + DAY + 2000);
+  assert.equal(s.reminders.nextDue(), NINE + DAY + 2000);
+});
+
+test("a crash while the ledger is being asked still counts, from when it was asked", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 1);
+  s.now = NINE;
+  let asked;
+  const stuck = new Promise((resolve) => (asked = resolve));
+  s.ledger.claim = () => (asked(), new Promise(() => {}));
+  s.reminders.tick();
+  await stuck;
+  assert.deepEqual(s.db.all("SELECT sent FROM sent_reminders").map((r) => r.sent), [NINE]);
+});
+
+test("confirmations and notes count from when they're handed over", async () => {
+  const s = setup({ emailsPerDay: 20 });
+  await s.email(robin, "a@example.com");
+  s.now += DAY;
+  slowly(s, "record", 3000);
+  await s.reminders.setEmail(robin, "b@example.com");
+  const [note, confirmation] = s.outbox().slice(-2);
+  const sent = (which) => s.db.all(`SELECT sent FROM confirmation_emails WHERE sent > ? AND person ${which} ''`, s.now - DAY).map((r) => r.sent);
+  assert.match(note.key, /^changed\//);
+  assert.deepEqual(sent("="), [note.at]);
+  assert.deepEqual(sent("<>"), [confirmation.at]);
+  assert.equal(note.at, s.now);
+});
+
+test("an address can't be changed if the limit is too small for both emails", async () => {
+  for (const emailsPerDay of [1, 2, 3]) {
+    const s = setup({ emailsPerDay });
+    await s.email(robin, "a@example.com");
+    s.now += DAY + 1;
+    let asked = 0;
+    const { record } = s.ledger;
+    s.ledger.record = (input) => (asked++, record(input));
+    await assert.rejects(s.reminders.setEmail(robin, "b@example.com"), { status: 429 });
+    assert.deepEqual([s.outbox().length, asked], [1, 0], `${emailsPerDay}`);
+    const { email, confirmed } = s.db.get("SELECT email, confirmed FROM people WHERE did = ?", robin);
+    assert.deepEqual([email, confirmed], ["a@example.com", 1]);
+  }
+  const s = setup({ emailsPerDay: 4 });
+  await s.email(robin, "a@example.com");
+  s.now += DAY + 1;
+  await s.email(robin, "b@example.com");
+  assert.equal(s.outbox().length, 3);
+});
+
+const august = { ...when, opensOn: "2027-08-01" };
+const waiting = (s) => s.reminders.list(robin).filter((r) => !r.done).length;
+// As many as there's room for, up to `most`.
+const fill = async (s, most = 501) => {
+  let added = 0;
+  for (; added < most; added++)
+    try {
+      await s.add(robin, added + 1, added + 2, { ...when, opensOn: "2027-09-01" });
+    } catch (error) {
+      assert.equal(error.code, "TooManyReminders");
+      break;
+    }
+  return added;
+};
+// The first letter's old day comes while the ledger is saving its new one.
+async function moving({ fails = false, lost = false } = {}) {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 1);
+  if (!fails) await s.reminders.setSwitch("sending", false);
+  const { record } = s.ledger;
+  s.ledger.record = async (input) => {
+    s.ledger.record = record;
+    if (!lost) await comes();
+    const answer = await record(input);
+    if (lost) throw new Error("Lost");
+    return answer;
+  };
+  // Ends up as "failed", or stays "pending".
+  async function comes() {
+    if (fails) s.problem = refused({ refused: false, final: true, early: true });
+    await s.at(NINE);
+    s.problem = null;
+    assert.deepEqual(s.reminders.list(robin).map((r) => [r.done, r.deliveries[0].status]), [[true, fails ? "failed" : "pending"]]);
+    s.added = await fill(s);
+  }
+  return Object.assign(s, { comes });
+}
+const first = (s) => s.reminders.list(robin).find((r) => r.letter === key(0));
+
+test("a letter keeps its place if its old day comes while it's moving to a new one", async () => {
+  for (const fails of [false, true]) {
+    const s = await moving({ fails });
+    await s.reminders.set(robin, key(0), august);
+    assert.equal(s.added, 499);
+    assert.equal(waiting(s), 500);
+    assert.equal(first(s).opensOn, august.opensOn);
+    await s.reminders.setSwitch("sending", true);
+    await s.at(NINE + HOUR);
+    assert.equal(s.sent(), 0, "the old day's reminder doesn't go out");
+    await s.reminders.remove(robin, key(1));
+    assert.equal(s.reminders.room(robin), 1, "only one place each");
+    await s.at(Date.parse("2027-08-01T16:00:00Z"));
+    assert.equal(s.sent(), 1);
+    assert.equal(s.reminders.room(robin), 2);
+  }
+});
+
+test("it keeps its place until the daily job, if we never heard from the ledger", async () => {
+  for (const fails of [false, true]) {
+    const s = await moving({ fails, lost: true });
+    await assert.rejects(s.reminders.set(robin, key(0), august), { status: 503 });
+    s.start();
+    await s.comes();
+    assert.equal(s.added, 499);
+    await s.reminders.settleChanges();
+    assert.equal(first(s).opensOn, august.opensOn);
+    assert.equal(waiting(s), 500);
+    await s.reminders.setSwitch("sending", true);
+    await s.at(NINE + HOUR);
+    assert.equal(s.sent(), 0);
+    await s.reminders.remove(robin, key(0));
+    assert.equal(s.reminders.room(robin), 1);
+  }
+});
+
+test("a place is only kept until the move is settled", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 2);
+  const kept = () => s.db.get("SELECT count(moving) AS n FROM reminders").n;
+  await s.reminders.set(robin, key(0), august);
+  assert.equal(kept(), 0);
+  const { record } = s.ledger;
+  s.ledger.record = async () => { throw new Error("Lost"); };
+  await assert.rejects(s.reminders.set(robin, key(1), august), { status: 503 });
+  s.ledger.record = record;
+  assert.equal(kept(), 1);
+  await s.at(NINE);
+  assert.equal(s.sent(), 1);
+  assert.equal(s.reminders.room(robin), 498);
+  await s.reminders.settleChanges();
+  assert.deepEqual([kept(), s.reminders.room(robin)], [0, 499]);
+});
+
+test("a letter that lost its place doesn't wait again, even from the daily job", async () => {
+  const s = await moving({ fails: true, lost: true });
+  await assert.rejects(s.reminders.set(robin, key(0), august), { status: 503 });
+  s.db.run("UPDATE reminders SET moving = NULL");
+  await s.comes();
+  assert.equal(s.added, 500);
+  await s.reminders.settleChanges();
+  assert.equal(waiting(s), 500);
+  assert.deepEqual([first(s).done, first(s).deliveries[0].status], [true, "failed"]);
+
+  const t = await moving({ fails: true });
+  const { record } = t.ledger;
+  t.ledger.record = async (input) => {
+    t.db.run("UPDATE reminders SET moving = NULL");
+    return record(input);
+  };
+  await assert.rejects(t.reminders.set(robin, key(0), august), { code: "TooManyReminders" });
+  assert.equal(waiting(t), 500);
+});
+
+test("letters whose day has come keep their places until their reminders go out", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 30);
+  await s.at(NINE);
+  assert.equal(s.sent(), 20);
+  assert.equal(s.reminders.room(robin), 490);
+  await s.at(NINE + DAY);
+  assert.equal(s.reminders.room(robin), 500);
+});
