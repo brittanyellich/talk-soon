@@ -27,7 +27,9 @@ export function createDmSender({ did: us, prepare, now = Date.now, timeout = 30_
     const named = typeof body?.error === "string" && /^[A-Za-z]{1,60}$/.test(body.error) ? body.error : `Http${status}`;
     if (status === 429) return wait("SlowDown", slowDown(headers, now()));
     if (wantsNonce(answer)) return problem("Refused", { refused: true, code: "NewNonce" });
-    if (status === 401 || status === 403) return wait(named, HOUR);
+    // 401 is about our sign-in. 403 may be about the person, and then everyone
+    // else's DMs mustn't wait.
+    if (status === 401) return wait(named, HOUR);
     if (status >= 400 && status < 500 && status !== 408) return problem("Refused", FINAL.has(named) ? { final: true, code: named } : { refused: true, code: named });
     if (sending) return problem("No clear answer");
     return [502, 503, 504].includes(status) ? wait(named, 10 * MINUTE) : problem("Refused", { refused: true, code: named });

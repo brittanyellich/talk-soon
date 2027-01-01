@@ -120,7 +120,7 @@ DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, a
 | Accepted, with a message ID | Sent |
 | This person blocked us, doesn't allow it or can't be found | Failed, and not tried again |
 | Slow down, our sign-in isn't accepted, or Bluesky can't be reached before the message is handed over | Not sent. All DMs wait |
-| Any other clear no | Not sent, and tried again later |
+| Any other clear no, such as a 403, which may be about this person | Not sent, and tried again later |
 | A server error or no answer after the message is handed over | "Not sure": we look for it, and never send it again |
 
 Not known yet: sending limits for a new account, and how often its DMs land in "requests". Needs a live test with approval.
