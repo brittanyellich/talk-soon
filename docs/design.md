@@ -33,7 +33,7 @@ The home page is at `#/`, and the logo opens it. Someone who's signed in and vis
 
 ## Records
 
-The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. Nothing is published under it and its DNS isn't set up. `src/shared/lexicons.js` builds these from it.
+The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. Nothing is published under it and its DNS isn't set up. `src/shared/lexicons.js` builds these from it. Every letter has an opening date. Once people have letters, only optional fields can be added. `test/records.test.js` keeps a copy of the format and fails if it changes.
 
 | Name | Kind | Contents |
 |---|---|---|
