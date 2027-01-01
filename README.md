@@ -104,6 +104,10 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 
 ## Artwork and design
 
-`design/` has the full-size artwork. The app uses the smaller copies in `public/`. The logo and Ernest's signature are drawn from the font [Leckerli One](licenses/leckerli-one-OFL.txt).
+`design/` has the full-size artwork. The app uses the smaller copies in `public/`. The logo and Ernest's signature are drawn from the font [Leckerli One](licenses/leckerli-one-OFL.txt), under the SIL Open Font License.
 
 See [the design](docs/design.md) for the reasons behind it all. Parts of it were written before the site went live.
+
+## License
+
+The code and the artwork are under the [MIT License](LICENSE).
