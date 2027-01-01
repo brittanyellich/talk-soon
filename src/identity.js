@@ -1,4 +1,5 @@
 import { formatDidKey, multibaseToBytes } from "@atproto/crypto";
+import { refuseRedirects } from "./shared/requests.js";
 
 // Looks up who a handle or DID belongs to. Every address here was chosen by
 // someone else, so these requests are kept small, short and public-only.
@@ -7,8 +8,8 @@ const NOT_PUBLIC = /(^|\.)(localhost|local|internal|test|example|invalid|onion|a
 const isHost = (host) =>
   host.length <= 253 && /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/.test(host) && !NOT_PUBLIC.test(host);
 
-async function get(url, { fetch, headers }) {
-  const res = await fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(5000) });
+async function get(url, { send, headers }) {
+  const res = await send(url, { headers, signal: AbortSignal.timeout(5000) });
   if (res.status !== 200) {
     await res.body?.cancel();
     throw new Error("Lookup failed");
@@ -35,24 +36,25 @@ function didKey({ type, publicKeyMultibase }) {
 
 // `localHandles` is an account host on this computer that knows the made-up
 // handles. Only for testing.
-export function createIdentity({ plcUrl = "https://plc.directory", localHandles, fetch = globalThis.fetch }) {
+export function createIdentity({ plcUrl = "https://plc.directory", localHandles, fetch }) {
+  const send = refuseRedirects(fetch);
   const document = async (did) => {
     if (!isDid(did)) throw new Error("Unknown kind of DID");
     const host = did.startsWith("did:web:") && did.slice(8);
     if (host && !isHost(host)) throw new Error("Not a public host");
-    const doc = JSON.parse(await get(host ? `https://${host}/.well-known/did.json` : `${plcUrl}/${did}`, { fetch }));
+    const doc = JSON.parse(await get(host ? `https://${host}/.well-known/did.json` : `${plcUrl}/${did}`, { send }));
     if (doc?.id !== did) throw new Error("Wrong DID");
     return doc;
   };
   const didOf = async (handle) => {
     if (localHandles)
-      return JSON.parse(await get(`${localHandles}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`, { fetch })).did;
+      return JSON.parse(await get(`${localHandles}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`, { send })).did;
     if (!isHost(handle)) return null;
     const txt = await get(`https://cloudflare-dns.com/dns-query?type=TXT&name=_atproto.${handle}`, {
-      fetch, headers: { accept: "application/dns-json" } }).then(JSON.parse).catch(() => null);
+      send, headers: { accept: "application/dns-json" } }).then(JSON.parse).catch(() => null);
     const found = (txt?.Answer ?? []).map((a) => /^"?did=(did:[^"]+)"?$/.exec(a.data)?.[1]).filter(Boolean);
     if (found.length) return new Set(found).size === 1 ? found[0] : null;
-    return (await get(`https://${handle}/.well-known/atproto-did`, { fetch })).trim();
+    return (await get(`https://${handle}/.well-known/atproto-did`, { send })).trim();
   };
   return {
     // The DID for what someone typed, or null.

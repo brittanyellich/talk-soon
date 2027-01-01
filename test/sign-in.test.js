@@ -214,12 +214,51 @@ test("only invited people can sign in, and an invitation can be taken back", asy
   const invited = new Set([ROBIN]);
   const { call, token, signIn } = await app(t, { invited });
   assert.deepEqual((await call("POST", "/api/sign-in", { input: { who: "robin.test" } })).body, { did: ROBIN });
-  assert.equal((await call("POST", "/api/sign-in", { input: { who: "stranger.test" } })).status, 403);
-  assert.equal((await call("POST", "/api/sign-in", { input: { who: "typo.test" } })).status, 404);
   assert.equal((await call("POST", "/api/session", { input: { token: await token(SAM) } })).status, 403);
   const robin = await signIn(ROBIN);
   invited.clear();
   assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie: robin })).status, 403);
+});
+
+test("everyone who isn't invited gets exactly the same answer, whether or not they exist", async (t) => {
+  const stranger = "did:plc:" + "c4".repeat(12);
+  const pages = {
+    "https://stranger.example.com/.well-known/atproto-did": () => new Response(stranger),
+    "https://broken.example.com/.well-known/atproto-did": () => new Response("Broken", { status: 500 }),
+    "https://moved.example.com/.well-known/atproto-did": () => { throw new TypeError("redirected"); },
+    "https://silent.example.com/.well-known/atproto-did": () => { throw new DOMException("Too slow", "TimeoutError"); },
+    "https://endless.example.com/.well-known/atproto-did": () => new Response("x".repeat(70_000)),
+    "https://nonsense.example.com/.well-known/atproto-did": () => new Response("<html>"),
+  };
+  const real = createIdentity({ fetch: async (url) => (pages[url] ?? (() => new Response("", { status: 404 })))() });
+  const { identity, token, origin } = await app(t, { invited: new Set([ROBIN]) });
+  const refused = async (path, input) => {
+    const res = await fetch(origin + path, { method: "POST", headers: { origin }, body: JSON.stringify(input) });
+    const headers = [...res.headers].filter(([name]) => name !== "date");
+    return { status: res.status, words: res.statusText, headers, body: await res.text() };
+  };
+  const unfound = identity.find;
+  identity.find = real.find;
+  const first = await refused("/api/sign-in", { who: "stranger.example.com" });
+  assert.equal(first.status, 403);
+  assert.equal(JSON.parse(first.body).error, "NotInvited");
+  for (const who of [
+    "nobody.example.com", ...["broken", "moved", "silent", "endless", "nonsense"].map((name) => `${name}.example.com`),
+    stranger, "did:plc:" + "d5".repeat(12), "did:web:nobody.example.com", "did:plc:short", "did:key:zMadeUp",
+    "not a handle", "localhost", "10.0.0.1", "", undefined, null, 7, {}, ["robin.test"],
+  ]) assert.deepEqual(await refused("/api/sign-in", { who }), first, `${JSON.stringify(who)}`);
+  // And again after they've been to their host.
+  assert.deepEqual(await refused("/api/session", { token: await token(SAM) }), first);
+  identity.find = unfound;
+  assert.equal((await refused("/api/sign-in", { who: "robin.test" })).status, 200);
+});
+
+test("once it's open to everyone, a handle we can't find gets its own answer", async () => {
+  const { identity, sessions } = await setup();
+  const { routes } = createRealSignIn({ origin: "https://talksoon.at", service: SERVICE, identity, invited: new Set(), everyone: true, sessions });
+  const request = new Request("https://talksoon.at/api/sign-in", { method: "POST", headers: { origin: "https://talksoon.at" } });
+  assert.deepEqual(await routes["POST /api/sign-in"](request, { who: "sam.test" }), { value: { did: SAM } });
+  await assert.rejects(routes["POST /api/sign-in"](request, { who: "typo.test" }), { status: 404, code: "NotFound" });
 });
 
 test("a new address, turning delivery on and deleting need a new proof, for the same person", async (t) => {
@@ -262,7 +301,7 @@ test("looking someone up only goes to public addresses, stays small, and won't b
   const pages = { [`https://plc.directory/${ROBIN}`]: JSON.stringify(doc), "https://robin.example.com/.well-known/atproto-did": `${ROBIN}\n` };
   const fetch = async (url, options) => {
     asked.push(url);
-    assert.equal(options.redirect, "manual");
+    assert.equal(options.redirect, "error");
     return pages[url] ? new Response(pages[url]) : new Response("", { status: url.includes("moved") ? 302 : 404 });
   };
   const identity = createIdentity({ fetch });

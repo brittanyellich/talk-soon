@@ -28,8 +28,12 @@ export function createRealSignIn({ origin, service, sessions, identity, invited,
   const cookieOf = (request) => (request.headers.get("cookie") ?? "").split(/; */).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
   const setCookie = (value, age) =>
     ({ "set-cookie": `${name}=${value}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Strict${local ? "" : "; Secure"}` });
+  // Someone who isn't invited and someone who doesn't exist get the same answer,
+  // so trying handles says nothing more than who can sign in.
+  const notInvited = () =>
+    problem(403, "We couldn't find an invitation for that account. Talk Soon is invitation only for now. Check the handle and try again.", "NotInvited");
   const mayUse = (did) => {
-    if (!everyone && !invited.has(did)) throw problem(403, "Talk Soon is invitation only for now.", "NotInvited");
+    if (!everyone && !invited.has(did)) throw notInvited();
   };
   const fromOurPage = (request) => {
     if (request.headers.get("origin") !== origin) throw problem(403, "Wrong origin");
@@ -40,6 +44,7 @@ export function createRealSignIn({ origin, service, sessions, identity, invited,
     // Before anyone is sent to their account host.
     "POST /api/sign-in": async (request, { who }) => {
       const did = await identity.find(who);
+      if (!did && !everyone) throw notInvited();
       if (!did) throw problem(404, "We couldn't find that account. Check the handle and try again.", "NotFound");
       mayUse(did);
       return { value: { did } };
