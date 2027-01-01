@@ -313,6 +313,10 @@ export function createReminders({
   // One that's already waiting, or whose moment has passed, doesn't need room.
   const fits = (did, letter, when) => room(did) > 0 || nudgeAt(when) <= now() ||
     !!q(`SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND ${WAITING}`).get(did, letter);
+  // After an account is deleted, nothing here says what was in it. If they come
+  // back, a tab from before could add it again. So we keep that it was deleted,
+  // with only a keyed hash of who it was.
+  const deletedAs = (did) => keyed("deleted account", did);
   // We can't see whether a letter still exists, or what its date is. So someone
   // who wants to change what we have, or bring back what was deleted, first gets
   // the number of the newest change we know of. Then they read the letter, and
@@ -324,7 +328,7 @@ export function createReminders({
     const row = q("SELECT made_restore AS restore, made_count AS count FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
     // A move we never heard back about. The ledger may have it.
     const moving = q("SELECT (SELECT restore FROM office) AS restore, moving AS count FROM reminders WHERE did = ? AND letter = ? AND moving IS NOT NULL").get(did, letter);
-    const versions = [row, moving, ...["reminder", "date", "reread"].map((kind) => choices.get(did, letter, kind))]
+    const versions = [row, moving, ...["reminder", "date", "reread"].map((kind) => choices.get(did, letter, kind)), choices.get(deletedAs(did), undefined, "reread")]
       .filter(Boolean).map(({ restore, count }) => [restore, count]).concat(choices.onTheirWay(did, letter));
     if (!versions.length) return; // Nothing here to change.
     const newest = versions.sort(compareVersions).at(-1).join(".");
@@ -697,6 +701,7 @@ export function createReminders({
     account: ({ did }) => (version) => {
       stopped(did, "deleted");
       q("DELETE FROM choices WHERE did = ? AND (restore, count) < (?, ?)").run(did, ...version);
+      choices.mark(deletedAs(did), "", version);
       q("DELETE FROM reminders WHERE did = ? AND (made_restore, made_count) < (?, ?)").run(did, ...version);
       q(`DELETE FROM deliveries WHERE did = ? AND NOT EXISTS
          (SELECT 1 FROM reminders r WHERE r.did = deliveries.did AND r.letter = deliveries.letter)`).run(did);
@@ -711,7 +716,7 @@ export function createReminders({
   const change = (thing, apply = settleChange(thing)) => choices.change({ ...thing, apply });
   // Everything here that the ledger could know about.
   const things = () => [
-    ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices UNION SELECT did FROM agents").all()
+    ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices WHERE kind <> 'reread' UNION SELECT did FROM agents").all()
       .flatMap(({ did }) => ["account", "delivery", "dm", "address"].map((kind) => ({ did, kind }))),
     ...q("SELECT did, letter AS item FROM reminders WHERE test = 0 UNION SELECT did, item FROM choices WHERE kind IN ('reminder', 'date')").all()
       .flatMap(({ did, item }) => ["reminder", "date"].map((kind) => ({ did, item, kind }))),

@@ -31,7 +31,8 @@ async function start(t) {
     if (name === "record") await s.hold?.(...input);
     return ledger[name](...input);
   } });
-  s.reminders = createReminders({ startOn: true, db: openDatabase(), now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
+  s.db = openDatabase();
+  s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
   const server = await startApp({ reminders: s.reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => { server.close(); s.reminders.close(); });
   // The same as the app's own: an error has the answer's code and number.
@@ -265,6 +266,61 @@ test("one that isn't waiting for that date leaves no mark", async (t) => {
   assert.deepEqual(await s.have(), [june, june]);
 });
 
+test("a tab from before someone deleted their account can't bring anything back", async (t) => {
+  const s = await start(t);
+  const gone = await s.write();
+  const moved = await s.write();
+  const same = await s.write();
+  await s.letters.remove(gone.key);
+  await s.letters.changeDate(moved.key, { opensOn: july, timeZone: zone, now: s.now });
+  await s.api("DELETE", "/api/me");
+  await s.api("PUT", "/api/dm", { on: true }); // They come back.
+  s.now += 9 * HOUR;
+  for (const ask of [s.set, s.turnOn]) assert.equal(await ask(gone), null);
+  await assert.rejects(s.old("/api/reminder", gone), refused);
+  assert.deepEqual(await s.have(), []);
+  assert.equal((await s.set(moved)).opensOn, july);
+  assert.equal((await s.set(same)).opensOn, june);
+  assert.deepEqual((await s.have()).sort(), [june, july]);
+  // A new letter still gets its reminder.
+  await s.write();
+  assert.deepEqual((await s.have()).sort(), [june, june, july]);
+});
+
+test("an account deletion that's still being saved counts too", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  const moved = await s.letters.changeDate(letter.key, { opensOn: july, timeZone: zone, now: s.now });
+  const held = hold(s, ({ kind }) => kind === "account");
+  let deleting;
+  await assert.rejects(s.set(moved, async () => {
+    deleting = s.api("DELETE", "/api/me");
+    await held.started;
+    return moved;
+  }), refused);
+  held.go();
+  await deleting;
+  assert.deepEqual(await s.have(), []);
+});
+
+test("after an account is deleted, only a scrambled note of it is left, for 62 days", async (t) => {
+  const s = await start(t);
+  await s.write();
+  await s.api("DELETE", "/api/me");
+  const all = () => s.db.all("SELECT name FROM sqlite_schema WHERE type = 'table'").flatMap(({ name }) => s.db.all(`SELECT * FROM "${name}"`).map((row) => ({ ...row, table: name })));
+  const notes = () => s.db.all("SELECT * FROM choices");
+  assert.equal(notes().length, 1);
+  assert.doesNotMatch(JSON.stringify(all()), new RegExp(robin));
+  // The daily job doesn't take it for a person, or start its time again.
+  const [note] = notes();
+  s.now += 61 * 24 * HOUR;
+  await s.reminders.settleChanges();
+  assert.deepEqual(notes(), [note]);
+  s.now += 2 * 24 * HOUR;
+  await s.reminders.settleChanges();
+  assert.deepEqual(notes(), []);
+});
+
 test("a deletion that's still being saved counts too", async (t) => {
   const s = await start(t);
   const letter = await s.write();
@@ -377,8 +433,7 @@ test("the app always asks this way, and deletes the letter before its reminder",
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const asks = [...app.matchAll(/api\("PUT", "\/api\/reminder(\/on)?"/g)];
   assert.equal(asks.length, 4);
-  // The fourth is for a letter that was just written, so nothing else knows it.
-  assert.equal([...app.matchAll(/ask: \(when\) => api\("PUT", "\/api\/reminder/g)].length, 3);
+  assert.equal([...app.matchAll(/ask: \(when\) => api\("PUT", "\/api\/reminder/g)].length, 4);
   const remove = app.slice(app.indexOf("async function deleteLetter("));
   assert.ok(remove.indexOf("await letters.remove(key)") < remove.indexOf('api("DELETE", "/api/reminder"'));
   for (const file of ["pretend.js", "real-session.js"])

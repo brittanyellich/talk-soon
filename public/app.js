@@ -689,10 +689,9 @@ async function writePage(person, choice) {
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
       if (!canRemind) note += " We can't send reminders yet, so come back then to open it.";
       try {
-        await api("PUT", "/api/reminder", {
-          letter: letter.key,
-          opensOn: letter.opensOn,
-          timeZone: letter.timeZone,
+        await askForReminder(letter, {
+          ask: (when) => api("PUT", "/api/reminder", { letter: letter.key, ...when }),
+          read: () => letters.envelope(letter.key),
         });
       } catch (error) {
         if (error.code === "TooManyReminders") note += ` ${error.message} We'll add one for this letter on a later visit, once there's room.`;

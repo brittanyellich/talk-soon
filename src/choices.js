@@ -107,7 +107,7 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
   // Makes one change in both places. False if something newer won.
   async function change(input) {
     const { did, item, kind, value, version } = input;
-    const mine = { did, item, version, over: false };
+    const mine = { did, item, kind, version, over: false };
     going.add(mine);
     try {
       const officeFirst = value === "on";
@@ -145,11 +145,13 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     ready,
     get,
     change,
-    // The versions of changes to one thing that are still on their way.
-    onTheirWay: (did, item) => [...going].filter((other) => other.did === did && other.item === item).map(({ version }) => version),
+    // The versions of changes to one letter that are still on their way. Deleting
+    // the account changes them all.
+    onTheirWay: (did, item) => [...going].filter((other) => other.did === did && (other.item === item || other.kind === "account")).map(({ version }) => version),
     // Notes that a letter changed in a way the ledger doesn't have, or may not. It
     // isn't anyone's choice: it only makes an older request read the letter again.
-    // The ledger never hears of it, and it's forgotten like a deletion.
+    // The ledger never hears of it, and it's forgotten like a deletion. With no
+    // `item`, it's about everything the person had.
     mark: (did, item, version) =>
       db.run(`INSERT INTO choices (did, item, kind, restore, count, value, noted, saved) VALUES (?, ?, 'reread', ?, ?, 'deleted', 1, ?)
         ON CONFLICT (did, item, kind) DO UPDATE SET restore = excluded.restore, count = excluded.count, saved = excluded.saved
