@@ -79,7 +79,7 @@ const steps = {
     check("someone who isn't on the list", (await ask("POST", "/api/sign-in", { who: SAM })).status === 403);
     await signIn();
     await fine("settings", ask("GET", "/api/settings"));
-    await fine("DMs on", ask("PUT", "/api/dm", { on: true }, { proof: true }));
+    await fine("turning DMs off", ask("PUT", "/api/dm", { on: false }));
     const isWell = async () => (await ask("GET", "/health")).status === 200;
     check("health", await until(90, isWell));
   },
