@@ -19,3 +19,24 @@ export function goneForGood(event, sendingDomain) {
   const at = typeof metadata?.eventTimestamp === "string" ? Date.parse(metadata.eventTimestamp) : NaN;
   return typeof address === "string" && address && Number.isFinite(at) ? { address, at } : null;
 }
+
+// How long to wait before each new try, in seconds. Cloudflare tries an event
+// again 3 times and then deletes it, so together these cover half a day.
+const WAITS = [60, 60 * 60, 12 * 60 * 60];
+
+// Goes through the events Cloudflare's queue gives us. `tell(event)` gives true
+// once that one is dealt with. Nothing is thrown, because Cloudflare logs that
+// and would give us the whole batch again. An error's message may have an
+// address in it, so only its name is logged.
+export async function readEvents(messages, tell, log = console.error) {
+  for (const message of messages) {
+    let done = false;
+    try {
+      done = (await tell(message.body)) === true;
+    } catch (error) {
+      log(`email event failed: ${error?.name}`);
+    }
+    if (done) message.ack();
+    else message.retry({ delaySeconds: WAITS[message.attempts - 1] ?? WAITS.at(-1) });
+  }
+}

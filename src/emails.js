@@ -3,7 +3,8 @@ import { isDate } from "./shared/dates.js";
 
 // The words and design of each email. Nothing here sends one: email-sender.js does.
 // No email may include or hint at what a letter says.
-export const FROM = "Talk Soon <hello@talksoon.at>";
+export const SENDING_DOMAIN = "talksoon.at";
+export const FROM = `Talk Soon <hello@${SENDING_DOMAIN}>`;
 
 // Sent inside the email, so opening it never contacts a server.
 const image = (name, content) => ({
