@@ -65,6 +65,9 @@ test("any other difference fails", () => {
     [(c) => { c.compatibility_date = "2026-12-21"; }, /"compatibility_date"/],
     [(c) => { c.vars.ORIGIN = "https://example.com"; }, /ORIGIN/],
     [(c) => { c.vars.SERVICE_DID = "did:web:example.com"; }, /SERVICE_DID/],
+    [(c) => { delete c.vars.EMAILS_PER_DAY; }, /EMAILS_PER_DAY/],
+    [(c) => { c.vars.EMAILS_PER_DAY = "2000"; }, /EMAILS_PER_DAY/],
+    [(c) => { c.vars.EMAILS_PER_DAY = 200; }, /EMAILS_PER_DAY/],
     [(c) => { delete c.vars; }, /"vars" is missing/],
   ])
     refuses(edit, pattern);

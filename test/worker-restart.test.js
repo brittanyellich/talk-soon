@@ -23,7 +23,7 @@ const ENV = {
   ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US,
   LEDGER_KEY: "made-up key ".repeat(4), DM_SESSION_KEY: randomBytes(32).toString("base64url"),
   DM_CLIENT_KEY: JSON.stringify((await JoseKey.generate(["ES256"], "made-up")).privateJwk),
-  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, ADMIN_OPEN_ON: "2027-01-04",
+  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, EMAILS_PER_DAY: "200", ADMIN_OPEN_ON: "2027-01-04",
 };
 
 async function setup(t, { env = {}, counters } = {}) {
