@@ -4,7 +4,7 @@
   "name": "talk-soon",
   "main": "dist/worker.js",
   "compatibility_date": "2026-12-31",
-  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   // No "routes": the address is connected in the dashboard, so a deploy can't change it.
@@ -45,5 +45,5 @@
     "DM_ACCOUNT_DID": "<sending account DID>"
   },
   // Only the names. The values are never in a file.
-  "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS"] }
+  "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"] }
 }

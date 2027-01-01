@@ -72,6 +72,17 @@ test("looking someone up never follows a redirect, for every kind of request we 
     }
 });
 
+// Besides those: answering requests, passing one on to the office, reading our own
+// files, and passing a setting on to dm-account.js. None of them goes outside.
+const FINE = {
+  "office.js": ['    db, did, origin, clientKey, sessionKey: need(env, "DM_SESSION_KEY"), identity, now, fetch,'],
+  "worker.js": [
+    "          const res = await env.ASSETS.fetch(`https://assets.invalid/${file}`);",
+    "  fetch(request) {",
+    "  fetch(request, env) {",
+    "      app: createSiteHealth({ host, health: () => officeOf(env).health(), office: (request) => officeOf(env).fetch(request) }),",
+  ],
+};
 // What's left of a file's uses of `fetch` once the allowed ones are gone: taking
 // it as a setting, and handing it to refuseRedirects.
 const ownRequests = (source) => {
@@ -90,7 +101,7 @@ const ownRequests = (source) => {
 test("no other server file sends a request itself", () => {
   const files = readdirSync(new URL("../src", import.meta.url), { recursive: true }).filter((f) => /\.[cm]?js$/.test(f) && f !== "shared/requests.js");
   assert.ok(files.includes("identity.js") && files.includes("shared/letters.js"));
-  for (const file of files) assert.deepEqual(ownRequests(readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8")), [], file);
+  for (const file of files) assert.deepEqual(ownRequests(readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8")), FINE[file] ?? [], file);
   // And the check itself notices.
   for (const bad of [
     "await fetch(url)", "const send = fetch;", "globalThis.fetch(url)", 'globalThis["fetch"](url)', "fetch?.(url)", "new Client({ fetch })",

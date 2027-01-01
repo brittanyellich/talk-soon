@@ -15,7 +15,7 @@ const TYPES = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
 };
-const FILES = new Map([
+export const FILES = new Map([
   ...["ernest.webp", "ernest-wave.webp", "ernest-smile.webp", "post.webp", "preview.png", "favicon.ico", "site.webmanifest",
     ...[16, 32, 48, 180, 192, 512].map((size) => `icon-${size}.png`)].map((n) => [
     `/${n}`,
@@ -268,7 +268,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const did = agentOwner(request);
     if (!did) return refuse();
     const result = await answer(message, {
-      did, reminders, log, instructions: guide.instructions, now: clock.now(), appUrl: `http://${request.headers.get("host")}`,
+      did, reminders, log, instructions: guide.instructions, now: clock.now(), appUrl: signIn.origin ?? `http://${request.headers.get("host")}`,
       call: async (_, name, input) => callHost(did, name, input),
     });
     return result ? reply(200, result) : new Response(null, { status: 202 });

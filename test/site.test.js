@@ -1,0 +1,414 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { JoseKey } from "@atproto/jwk-jose";
+import { createFront } from "../src/front.js";
+import { createIdentity } from "../src/identity.js";
+import { createLedger } from "../src/ledger.js";
+import { createLimits, memoryCounters } from "../src/limits.js";
+import { openDatabase } from "../src/node-database.js";
+import { createOffice } from "../src/office.js";
+import { createSiteHealth } from "../src/site-health.js";
+import { createInternet, ROBIN, SAM, US } from "./made-up/internet.js";
+
+// The online site as worker.js puts it together, with a made-up alarm clock,
+// email service and internet in place of the real ones.
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const DAY = 24 * 60 * MINUTE;
+const LETTER = "3kabcdefghij2";
+const ADDRESS = "robin@example.com";
+const ENV = {
+  ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US,
+  LEDGER_KEY: "made-up key ".repeat(4), DM_SESSION_KEY: randomBytes(32).toString("base64url"),
+  DM_CLIENT_KEY: JSON.stringify((await JoseKey.generate(["ES256"], "made-up")).privateJwk),
+  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, ADMIN_OPEN_ON: "2027-01-04",
+};
+
+async function setup(t, { env = {}, counters } = {}) {
+  const s = { now: Date.parse("2027-01-04T20:00:00Z"), alarm: null, sets: 0, broken: {}, logs: [], emails: [], db: openDatabase(), env: { ...ENV, ...env } };
+  const now = () => s.now;
+  const log = (line) => s.logs.push(line);
+  const ledgerDb = openDatabase();
+  s.internet = await createInternet({ now });
+  const mail = { async send(message) { await s.meanwhile?.(message); s.emails.push(message); return { messageId: `e${s.emails.length}` }; } };
+  const limits = () => createLimits({ counters: counters ?? memoryCounters(now), log });
+  // What Cloudflare does when it starts both parts again. Only what's in the
+  // databases, the alarm and the settings is still there.
+  s.start = async () => {
+    s.ledger = createLedger({ db: ledgerDb, now, key: s.env.LEDGER_KEY, forceOff: () => s.env.FORCE_OFF });
+    const asked = (name) => async (...input) => {
+      if (s.broken.ledger) throw new Error("Made-up secret words");
+      await s.asking?.(...input);
+      return structuredClone(s.ledger[name](...input));
+    };
+    const office = (s.office = await createOffice({
+      env: s.env, db: s.db, now, ledger: { meet: asked("meet"), ask: asked("ask") }, mail, log, limits: limits(), fetch: s.internet.fetch,
+      identity: createIdentity({ fetch: s.internet.fetch }),
+      alarms: { get: async () => s.alarm, set: async (at) => { s.sets++; s.alarm = at; } },
+      read: (file) => readFile(new URL(`../${file === "dist/session.js" ? "public/app.js" : file}`, import.meta.url)),
+    }));
+    const front = createFront({ limits: limits(), app: createSiteHealth({
+      host: "talksoon.at", now, office: office.answer,
+      health: async () => { if (s.broken.office) throw new Error("Made-up secret words"); return office.health(); },
+    }) });
+    s.ask = (path, { headers, ...init } = {}) =>
+      front(new Request(`https://talksoon.at${path}`, { ...init, headers: { host: "talksoon.at", "cf-connecting-ip": "192.0.2.1", ...headers } }));
+  };
+  // What it does when the alarm is due.
+  s.ring = async () => {
+    assert.ok(s.alarm !== null, "no alarm is set");
+    s.now = Math.max(s.now, s.alarm);
+    s.alarm = null;
+    await s.office.alarm();
+  };
+  // Rings as often as it would, until then.
+  s.until = async (time) => {
+    while (s.alarm !== null && s.alarm <= time) await s.ring();
+    s.now = Math.max(s.now, time);
+  };
+  s.health = async () => { const res = await s.ask("/health"); return [res.status, await res.text()]; };
+  s.signIn = async (did = ROBIN) => {
+    const origin = s.env.ORIGIN;
+    const res = await s.ask("/api/session", { method: "POST", headers: { origin }, body: JSON.stringify({ token: await s.internet.proof(did) }) });
+    assert.equal(res.status, 200);
+    const cookie = res.headers.get("set-cookie").split(";")[0];
+    return async (method, path, input) => {
+      const res = await s.ask(path, {
+        method, headers: { cookie, "x-person": did, origin, "x-sign-in-proof": await s.internet.proof(did) },
+        ...(input && { body: JSON.stringify(input) }),
+      });
+      return { status: res.status, body: await res.json(), retry: res.headers.get("retry-after") };
+    };
+  };
+  await s.start();
+  t.after(() => { s.db.close(); ledgerDb.close(); });
+  return s;
+}
+const ok = async (answer) => { const { status, body } = await answer; assert.equal(status, 200, JSON.stringify(body)); return body; };
+// As the page does it: with the number that's shown now.
+const turn = async (call, name, on) =>
+  ok(call("PUT", "/api/admin/switch", { name, on, number: (await ok(call("GET", "/api/admin"))).switches[name].number }));
+
+// Connects our account, turns everything on, and sets up both kinds of reminder.
+async function ready(s) {
+  const call = await s.signIn();
+  await ok(call("POST", "/api/admin/dm-account/connect", {}));
+  await ok(call("POST", "/api/admin/dm-account/finish", s.internet.yes()));
+  for (const name of ["sending", "dms"]) assert.equal((await turn(call, name, true)).on, true);
+  await ok(call("PUT", "/api/dm", { on: true }));
+  await ok(call("PUT", "/api/email", { email: ADDRESS }));
+  const [, token] = /#\/confirm\/([\w-]+)/.exec(s.emails.at(-1).text);
+  await ok(call("POST", "/api/confirm", { token }));
+  s.emails.length = 0;
+  await s.until(s.now + MINUTE);
+  return call;
+}
+const addTest = (call, letter = LETTER) => ok(call("POST", "/api/admin/test", { letter, timeZone: "UTC" }));
+const statuses = async (call) => (await ok(call("GET", "/api/admin"))).tests.map(({ deliveries }) => deliveries.map((d) => `${d.channel} ${d.status}`).join());
+
+test("from a new site to the first DM and email", async (t) => {
+  const s = await setup(t);
+  assert.deepEqual([s.alarm, await s.health()], [null, [503, "running late"]]);
+  const home = await s.ask("/");
+  assert.equal(home.status, 200);
+  assert.doesNotMatch(await home.text(), /data-reminders/, "it can send both");
+  // The first request starts the alarm, and that runs the daily job.
+  assert.equal(s.alarm, s.now);
+  const call = await ready(s);
+  assert.deepEqual(await s.health(), [200, "OK"]);
+  await addTest(call);
+  assert.equal(s.alarm, s.now + 5 * MINUTE);
+  await s.ring();
+  assert.deepEqual(await statuses(call), ["dm sent,email sent"]);
+  assert.deepEqual([s.internet.dms.map((m) => m.to), s.emails.map((m) => m.to)], [[ROBIN], [ADDRESS]]);
+  assert.equal(s.db.get("SELECT count(*) AS n FROM deliveries WHERE due IS NOT NULL").n, 0);
+  // Nothing goes out again.
+  await s.until(s.now + 3 * DAY);
+  assert.deepEqual([s.internet.tries, s.emails.length], [1, 1]);
+});
+
+test("the alarm goes on by itself every day, and pages don't keep setting it", async (t) => {
+  const s = await setup(t);
+  await s.ask("/");
+  await s.ring();
+  for (let i = 0; i < 3; i++) {
+    const before = s.now;
+    await s.ring();
+    assert.ok(s.now - before > DAY - 2 * MINUTE);
+    s.now += MINUTE;
+    assert.deepEqual(await s.health(), [200, "OK"]);
+  }
+  const { sets } = s;
+  for (let i = 0; i < 5; i++) await s.ask("/");
+  assert.equal(s.sets, sets);
+});
+
+test("a new site has everything off, whatever it's given", async (t) => {
+  const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes", START_ON: "yes" } });
+  const call = await s.signIn();
+  const { switches } = await ok(call("GET", "/api/admin"));
+  assert.deepEqual(Object.entries(switches).map(([name, { on }]) => [name, on]), [["sending", false], ["dms", false]]);
+  s.db.run("INSERT INTO people (did, dm, email, confirmed) VALUES (?, 1, ?, 1)", ROBIN, ADDRESS);
+  await addTest(call);
+  await s.until(s.now + DAY);
+  assert.deepEqual([s.internet.tries, s.emails.length], [0, 0]);
+});
+
+test("turning a switch on, or connecting the account, wakes up what was waiting", async (t) => {
+  const s = await setup(t);
+  const call = await ready(s);
+  await turn(call, "sending", false);
+  await addTest(call);
+  await s.until(s.now + 60 * MINUTE);
+  assert.deepEqual(await statuses(call), ["dm pending,email pending"]);
+  assert.ok(s.alarm > s.now + 60 * MINUTE, "nothing to do until tomorrow");
+  await turn(call, "sending", true);
+  assert.ok(s.alarm <= s.now + SECOND);
+  await s.ring();
+  assert.deepEqual(await statuses(call), ["dm sent,email sent"]);
+
+  // The sign-in is gone, so DMs wait for an hour. Connecting ends that.
+  s.db.run("DELETE FROM dm_account");
+  await addTest(call, "3kabcdefghij3");
+  await s.until(s.now + 6 * MINUTE);
+  assert.match((await statuses(call)).join(), /dm pending,email sent/);
+  assert.ok(s.alarm > s.now + 30 * MINUTE);
+  await ok(call("POST", "/api/admin/dm-account/connect", {}));
+  await ok(call("POST", "/api/admin/dm-account/finish", s.internet.yes()));
+  assert.ok(s.alarm <= s.now + SECOND);
+  await s.ring();
+  assert.equal(s.internet.dms.length, 2);
+  assert.equal(s.emails.length, 2);
+});
+
+test("paused, then restarted with one due and one partway: still paused, and nothing goes out", async (t) => {
+  const s = await setup(t);
+  const call = await ready(s);
+  await addTest(call);
+  await addTest(call, "3kabcdefghij3");
+  // The DM service never answers, and everything stops while we wait for it.
+  let reached;
+  const waiting = new Promise((resolve) => { reached = resolve; });
+  s.internet.says = (name) => name === "sendMessage" && (reached(), new Promise(() => {}));
+  s.now = s.alarm;
+  s.alarm = null;
+  s.office.alarm();
+  await waiting;
+  assert.equal((await turn(call, "sending", false)).on, false);
+  assert.deepEqual([s.internet.tries, s.emails.length], [1, 0]);
+
+  s.internet.says = null;
+  for (let i = 0; i < 3; i++) {
+    await s.start();
+    await s.ask("/");
+    await s.until(s.now + 20 * MINUTE);
+    const { switches } = await ok(call("GET", "/api/admin"));
+    assert.deepEqual([switches.sending.on, switches.sending.saved], [false, true]);
+  }
+  assert.deepEqual([s.internet.tries, s.internet.dms.length, s.emails.length], [1, 0, 0]);
+  await turn(call, "sending", true);
+  await s.until(s.now + 5 * MINUTE);
+  // The one that was partway may have gone out, so it's never sent again.
+  assert.deepEqual(s.emails.length, 2);
+  assert.deepEqual([s.internet.tries, s.internet.dms.length], [2, 1]);
+});
+
+test("FORCE_OFF works whatever else is set, and sending stays off without it", async (t) => {
+  for (const FORCE_OFF of ["sending", "", "yes", "sending,dms"]) {
+    const s = await setup(t);
+    const call = await ready(s);
+    await addTest(call);
+    s.env = { ...s.env, FORCE_OFF, ADMIN_OPEN_ON: undefined };
+    await s.start();
+    await s.ask("/");
+    await s.until(s.now + 60 * MINUTE);
+    assert.equal((await call("GET", "/api/admin")).status, 404);
+    s.env = { ...s.env, ADMIN_OPEN_ON: "2027-01-04" };
+    await s.start();
+    const held = (await ok(call("GET", "/api/admin"))).switches.sending;
+    assert.deepEqual([held.on, held.saved, held.forced], [false, true, true], FORCE_OFF);
+    assert.equal((await turn(call, "sending", true)).on, false);
+    delete s.env.FORCE_OFF;
+    await s.start();
+    await s.until(s.now + 60 * MINUTE);
+    const after = (await ok(call("GET", "/api/admin"))).switches.sending;
+    assert.deepEqual([after.on, after.forced], [false, false]);
+    assert.deepEqual([s.internet.tries, s.emails.length], [0, 0], FORCE_OFF);
+  }
+});
+
+test("before it's open to everyone, a leftover OPEN_TO_EVERYONE changes nothing", async (t) => {
+  for (const ALLOWED_EMAILS of [ADDRESS, undefined, "", `${ADDRESS},bad@example..com`]) {
+    const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes", ALLOWED_EMAILS } });
+    // Someone who isn't on the list still can't sign in.
+    const token = await s.internet.proof(SAM);
+    for (const [path, input] of [["/api/session", { token }], ["/api/sign-in", { who: SAM }]])
+      assert.equal((await s.ask(path, { method: "POST", headers: { origin: ENV.ORIGIN }, body: JSON.stringify(input) })).status, 403);
+    const call = await s.signIn();
+    await ok(call("POST", "/api/admin/dm-account/connect", {}));
+    await ok(call("POST", "/api/admin/dm-account/finish", s.internet.yes()));
+    for (const name of ["sending", "dms"]) await turn(call, name, true);
+    const listed = ALLOWED_EMAILS === ADDRESS;
+    assert.equal((await call("PUT", "/api/email", { email: "sam@example.com" })).status, 409);
+    assert.equal((await call("PUT", "/api/email", { email: ADDRESS })).status, listed ? 200 : 409);
+    // Nor do saved choices from someone who isn't on it reach them.
+    s.db.run("INSERT INTO people (did, dm, email, confirmed) VALUES (?, 1, 'sam@example.com', 1)", SAM);
+    s.db.run("INSERT INTO reminders (did, letter, opens_on, time_zone, send_at) VALUES (?, ?, '2027-01-04', 'UTC', ?)", SAM, LETTER, s.now);
+    await s.until(s.now + DAY);
+    assert.deepEqual([s.internet.dms, s.emails.map((m) => m.to)], [[], listed ? [ADDRESS] : []]);
+  }
+});
+
+test("Admin is only open on its day, and the rest doesn't depend on it", async (t) => {
+  for (const ADMIN_OPEN_ON of [undefined, "", "2027-01-05", "yes", "2027-1-4"]) {
+    const s = await setup(t, { env: { ADMIN_OPEN_ON } });
+    const call = await s.signIn();
+    for (const [method, path, input] of [["GET", "/api/admin"], ["PUT", "/api/admin/switch", { name: "sending", on: true }], ["POST", "/api/admin/dm-account/connect", {}], ["POST", "/api/admin/dm-account/finish", {}]])
+      assert.equal((await call(method, path, input)).status, 404, `${ADMIN_OPEN_ON} ${path}`);
+    assert.equal((await s.ask("/admin")).status, 404);
+    await s.until(s.now + MINUTE);
+    assert.deepEqual(await s.health(), [200, "OK"]);
+    assert.equal((await call("GET", "/api/settings")).status, 200);
+  }
+  // It closes by itself at midnight, Pacific time.
+  const s = await setup(t);
+  const call = await s.signIn();
+  s.now = Date.parse("2027-01-05T07:59:59Z");
+  assert.equal((await call("GET", "/api/admin")).status, 200);
+  s.now += SECOND;
+  assert.equal((await call("GET", "/api/admin")).status, 404);
+});
+
+test("the page our account's host reads is public, and has no private keys", async (t) => {
+  const s = await setup(t, { env: { ADMIN_OPEN_ON: undefined } });
+  const res = await s.ask("/oauth/dm-client-metadata.json");
+  const text = await res.text();
+  const { client_id, redirect_uris, jwks } = JSON.parse(text);
+  assert.deepEqual([res.status, client_id, redirect_uris], [200, "https://talksoon.at/oauth/dm-client-metadata.json", ["https://talksoon.at/admin"]]);
+  assert.equal(jwks.keys.length, 1);
+  for (const secret of ["d", "p", "q", "dp", "dq", "qi", "k"]) assert.ok(!(secret in jwks.keys[0]));
+  assert.ok(!text.includes(JSON.parse(s.env.DM_CLIENT_KEY).d));
+  assert.equal((await s.ask("/oauth/client-metadata.json")).status, 200);
+});
+
+test("with a setting or key missing, or wrong, the site doesn't open", async (t) => {
+  for (const name of ["ORIGIN", "SERVICE_DID", "INVITED_DIDS", "ADMIN_DIDS", "DM_ACCOUNT_DID", "LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"])
+    for (const value of [undefined, "", " "]) await assert.rejects(setup(t, { env: { [name]: value } }), /missing|short|read/, `${name} ${value}`);
+  await assert.rejects(setup(t, { env: { INVITED_DIDS: `${ROBIN},robin.example.com` } }), /isn't a DID/);
+  await assert.rejects(setup(t, { env: { ORIGIN: "http://talksoon.at" } }));
+  await assert.rejects(setup(t, { env: { DM_SESSION_KEY: "short" } }), /32 bytes/);
+  // What's wrong with a key is never quoted.
+  await assert.rejects(setup(t, { env: { DM_CLIENT_KEY: "made-up-secret" } }), (error) => !/made-up-secret/.test(`${error.stack}${error.cause}`));
+});
+
+test("when the ledger doesn't answer: an alarm is always set again, and never in a rush", async (t) => {
+  const s = await setup(t);
+  s.broken.ledger = true;
+  await s.ask("/");
+  let rings = 0;
+  const end = s.now + 60 * MINUTE;
+  while (s.now < end) {
+    await s.ring();
+    rings++;
+    // A visitor can't make it sooner, even after a restart.
+    const { alarm } = s;
+    await s.start();
+    await s.ask("/");
+    assert.equal(s.alarm, alarm);
+  }
+  assert.ok(rings >= 5 && rings <= 60, `${rings}`);
+  assert.equal((await s.ask("/api/sign-in")).status, 503);
+  assert.deepEqual(await s.health(), [503, "running late"]);
+  s.broken.ledger = false;
+  await s.ring();
+  await s.until(s.now + 11 * MINUTE);
+  assert.deepEqual(await s.health(), [200, "OK"]);
+  // What went wrong never reaches the log.
+  assert.ok(s.logs.length && s.logs.every((line) => /^(alarm|daily job) failed: \w*$/.test(line)), s.logs[0]);
+});
+
+test("an office the ledger doesn't know stays closed, slowly, and health says so", async (t) => {
+  const s = await setup(t);
+  await ready(s);
+  s.db = openDatabase(); // The main database was lost, and this one is empty.
+  s.alarm = null;
+  await s.start();
+  assert.equal((await s.ask("/api/sign-in")).status, 503);
+  let rings = 0;
+  const end = s.now + 6 * 60 * MINUTE;
+  while (s.now < end) { await s.ring(); await s.ask("/"); rings++; }
+  assert.ok(rings <= 40, `${rings}`);
+  assert.deepEqual(await s.health(), [503, "running late"]);
+});
+
+test("the daily job puts back an alarm that was lost", async (t) => {
+  const s = await setup(t);
+  await s.ask("/");
+  await s.ring();
+  s.alarm = null;
+  s.now += MINUTE;
+  assert.deepEqual(await s.health(), [503, "running late"]);
+  assert.equal(await s.office.daily(), true);
+  assert.ok(s.alarm > s.now);
+});
+
+test("health keeps its answer for a minute, and never says why", async (t) => {
+  const s = await setup(t);
+  await s.ask("/");
+  await s.ring();
+  s.broken.office = true;
+  assert.deepEqual(await s.health(), [503, "running late"]);
+  s.broken.office = false;
+  s.now += MINUTE - 1;
+  assert.deepEqual(await s.health(), [503, "running late"]);
+  s.now += 1;
+  assert.deepEqual(await s.health(), [200, "OK"]);
+  // A reminder that's late, whatever it's waiting for.
+  s.db.run("INSERT INTO deliveries (did, letter, channel, status, next_try, due) VALUES (?, ?, 'dm', 'pending', ?, ?)", ROBIN, LETTER, s.now + DAY, s.now - 31 * MINUTE);
+  assert.deepEqual((await s.office.health()).reasons, ["A reminder is more than 30 minutes late."]);
+  s.db.run("UPDATE deliveries SET status = 'off'");
+  assert.deepEqual((await s.office.health()).reasons, []);
+  assert.equal((await s.ask("/health", { method: "POST" })).status, 404);
+  assert.equal((await s.ask("/health", { headers: { host: "elsewhere.example" } })).status, 403);
+});
+
+test("while the alarm is running, health knows", async (t) => {
+  const s = await setup(t);
+  await s.ask("/");
+  await s.ring();
+  await s.start();
+  let inside;
+  s.asking = (_, name) => { if (name === "state" && !inside) { s.asking = null; inside = s.office.health(); } };
+  await s.ring();
+  assert.deepEqual((await inside).reasons, []);
+});
+
+test("every request is counted first, and a missing counter only closes what needs one", async (t) => {
+  const s = await setup(t);
+  const answers = [];
+  for (let i = 0; i < 601; i++) answers.push((await s.ask("/nothing")).status);
+  assert.deepEqual([answers.slice(0, 600).every((n) => n === 404), answers[600]], [true, 429]);
+  assert.equal((await s.ask("/health")).status, 429);
+  assert.equal((await s.ask("/", { headers: { "cf-connecting-ip": "192.0.2.2" } })).status, 200);
+  const broken = await setup(t, { counters: {} });
+  assert.equal((await broken.ask("/")).status, 200);
+  assert.equal((await broken.ask("/api/sign-in", { method: "POST" })).status, 503);
+});
+
+test("someone signed in is counted by account, but can always turn things off", async (t) => {
+  const s = await setup(t);
+  const call = await s.signIn();
+  // From a new address each time, so only the account counts.
+  let n = 0;
+  const { ask } = s;
+  s.ask = (path, init) => ask(path, { ...init, headers: { ...init?.headers, "cf-connecting-ip": `192.0.2.${++n % 250}` } });
+  for (let i = 0; i < 300; i++) assert.equal((await call("GET", "/api/settings")).status, 200);
+  const { status, retry } = await call("GET", "/api/settings");
+  assert.deepEqual([status, retry], [429, "60"]);
+  assert.equal((await call("PUT", "/api/delivery", { on: false })).status, 200);
+  assert.equal((await call("PUT", "/api/admin/switch", { name: "sending", on: false })).status, 200);
+  assert.equal((await call("DELETE", "/api/reminder", { letter: LETTER })).status, 200);
+  assert.equal((await call("DELETE", "/api/session")).status, 200);
+});
