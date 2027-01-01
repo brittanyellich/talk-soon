@@ -79,6 +79,7 @@ function newPerson() {
     isAdmin: false,
     agentPage: false,
     draft: newDraft(),
+    sealing: null, // Done once the letter being sealed is saved, or couldn't be.
     pastDraft: "",
     // Addresses whose confirmation link may not have been sent. See saveChoices.
     unsent: new Set(),
@@ -697,6 +698,9 @@ addEventListener("storage", (event) => isAboutDraft(event) && current && showSav
 
 async function writePage(person, choice) {
   const { api, letters, go } = person;
+  // They left while it was being sealed. Find out how that went first, so they
+  // can't change a letter that's on its way.
+  await person.sealing;
   // It may have been saved in another tab since this one opened.
   if (!person.draft.text.trim() && person.mayKeep()) person.draft = drafts.find(person.did) ?? person.draft;
   // A stamp picked on the home page. It's in the address so it lasts through
@@ -711,6 +715,7 @@ async function writePage(person, choice) {
   // Finds out now, not after writing, if Spaces won't work.
   const already = await letters.list();
   const settings = await api("GET", "/api/settings");
+  await person.sealing; // Again, in case they sealed it from the last page since.
   const draft = person.draft;
   const saved = el("p", { class: "soft", id: "saved", role: "status" });
   const keep = () => {
@@ -731,21 +736,32 @@ async function writePage(person, choice) {
   // account has letters but no choices, so theirs stay off until they choose.
   const how = reminderChoices(person, { ...settings, suggestDm: !already.length });
   const error = errorLine();
+  // Nothing can change from the click until it's sealed, so what's sealed is what
+  // they saw, and nothing they add can be deleted with it. If it fails, they can
+  // carry on writing.
+  const lock = (on) => (text.readOnly = date.node.disabled = on);
+  const seal = async () => {
+    const [words, opensOn] = [text.value, date.value()];
+    lock(true);
+    try {
+      const reminders = await how.save({ instead: sealWithout });
+      const letter = await letters.seal({ text: words, opensOn, timeZone: zone, now: now() });
+      drafts.removeLetter(draft.id);
+      person.draft = newDraft();
+      showSaved();
+      return { letter, reminders };
+    } catch (error) {
+      lock(false);
+      throw error;
+    }
+  };
   return [
     el("h1", {}, "Dear future me"),
     el("form", { noValidate: true, onsubmit: act(error, async () => {
       if (!text.value.trim()) throw new Error("Write something first.");
-      const reminders = await how.save({ instead: sealWithout });
-      const letter = await letters.seal({
-        text: text.value,
-        opensOn: date.value(),
-        timeZone: zone,
-        now: now(),
-      });
-      // Typing more while the rest finishes can't bring it back.
-      drafts.removeLetter(draft.id);
-      person.draft = newDraft();
-      showSaved();
+      const sealing = seal();
+      person.sealing = sealing.catch(() => {}); // `act` says what went wrong.
+      const { letter, reminders } = await sealing;
       // Adds one to a total. Never says which letter.
       api("POST", "/api/sealed").catch(() => {});
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;

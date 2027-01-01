@@ -176,9 +176,15 @@ test("the page deletes it at the right moment", () => {
   inOrder(part("async function leave(", "\n}"), "drafts.remove();", "session.signOut();", "drafts.remove();", "await");
   // Only once the letter is in their account, and before asking for a reminder.
   const write = part("async function writePage(", "\n}\n");
-  inOrder(write, "await letters.seal(", "drafts.removeLetter(draft.id);", "person.draft = newDraft();", "await");
-  const until = write.slice(write.indexOf("onsubmit"), write.indexOf("await letters.seal("));
+  const seal = part("  const seal = async", "\n  };\n");
+  inOrder(seal, "[text.value, date.value()]", "lock(true);", "await how.save(", "await letters.seal({ text: words, opensOn,", "drafts.removeLetter(draft.id);", "person.draft = newDraft();", "return", "catch", "lock(false);", "throw error;");
+  const until = seal.slice(0, seal.indexOf("await letters.seal("));
   assert.doesNotMatch(until, /drafts\./, "a letter that couldn't be sealed stays");
+  assert.doesNotMatch(seal.slice(seal.indexOf("catch")), /drafts\./);
+  assert.match(write, /lock = \(on\) => \(text\.readOnly = date\.node\.disabled = on\);/);
+  inOrder(write, "const sealing = seal();", "person.sealing = sealing.catch(", "await sealing;", "askForReminder(");
+  // Coming back to Write while it's being sealed waits to hear how that went.
+  inOrder(write, "await person.sealing;", "drafts.find(", 'await api("GET", "/api/settings");', "await person.sealing;", "const draft = person.draft;");
   inOrder(part("function deletePage(", "\n}\n"), 'await api("DELETE", "/api/me");', "drafts.remove();", "await");
   // On every page, before finding out who's signed in.
   inOrder(app, "drafts.tidy();", "session = await createSession(");
