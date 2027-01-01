@@ -5,6 +5,7 @@ import test from "node:test";
 import { onlyPlain } from "../src/addresses.js";
 import { isAdminDay } from "../src/admin-day.js";
 import { createApp } from "../src/handler.js";
+import { createLimits, memoryCounters } from "../src/limits.js";
 import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { ADMIN, PEOPLE } from "../src/people.js";
@@ -150,13 +151,14 @@ test("removing a test letter only ever removes this admin's own test letter", as
 test("an admin can pause and start sending, and sees what's really on", async (t) => {
   const s = await setup(t);
   const all = async () => (await s.send("GET", "/api/admin")).body.switches;
-  const set = async (name, on) => (await s.send("PUT", "/api/admin/switch", { input: { name, on } }));
+  const set = async (name, on) => (await s.send("PUT", "/api/admin/switch", { input: { name, on, number: s.reminders.switchNumber(name) } }));
   // There's no switch for agents here, because nothing uses it yet.
   assert.deepEqual(Object.keys(await all()), ["sending", "dms"]);
   for (const name of ["sending", "dms"])
     for (const on of [false, true]) {
       assert.deepEqual((await set(name, on)).body, { on, saved: true });
       assert.deepEqual([(await all())[name].on, (await s.reminders.switches())[name].on], [on, on]);
+      assert.equal((await all())[name].number, s.reminders.switchNumber(name));
     }
   for (const input of [{}, { name: "agents", on: true }, { name: "toString", on: true }, { name: "sending" }, { name: "sending", on: "yes" }, { name: "sending", on: 1 }])
     assert.equal((await s.send("PUT", "/api/admin/switch", { input })).status, 400, JSON.stringify(input));
@@ -166,6 +168,99 @@ test("an admin can pause and start sending, and sees what's really on", async (t
   assert.deepEqual([(await all()).sending.on, (await all()).sending.forced], [false, true]);
   s.openOn = undefined;
   assert.deepEqual([(await set("sending", true)).status, s.reminders.isOn("email"), s.reminders.isOn("dm")], [404, false, false]);
+});
+
+test("turning a switch on can't undo a newer pause, whatever it was waiting for", async (t) => {
+  const PATH = "/api/admin/switch";
+  for (const waitsFor of ["body", "count", "proof"])
+    for (const [name, other, wasOn, closes] of [["sending", "dms", true], ["dms", "sending", true], ["sending", "dms", false], ["dms", "sending", false], ["sending", "dms", true, true]]) {
+      const where = `${name}, ${waitsFor}, was on: ${wasOn}, Admin closes: ${!!closes}`;
+      const [started, finish] = [Promise.withResolvers(), Promise.withResolvers()];
+      let first = true; // Only the first one waits.
+      const hold = async (step) => {
+        if (step !== waitsFor || !first) return;
+        first = false;
+        started.resolve();
+        await finish.promise;
+      };
+      const counters = memoryCounters();
+      const { limit } = counters.ACCOUNT_REQUESTS;
+      counters.ACCOUNT_REQUESTS.limit = async (key) => (await hold("count"), limit(key));
+      const s = await setup(t, {
+        limits: createLimits({ counters }),
+        signIn: { ...createPretendSignIn(PEOPLE), prove: () => hold("proof") },
+      });
+      const seen = async (name) => (await s.reminders.switches())[name];
+      const turn = async (name, on) => s.send("PUT", PATH, { input: { name, on, ...(on && { number: (await seen(name)).number }) } });
+      if (!wasOn) await s.reminders.setSwitch(name, false);
+      const { number } = await seen(name);
+      // Its body arrives when we say.
+      const body = new ReadableStream({
+        async pull(controller) {
+          await hold("body");
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ name, on: true, number })));
+          controller.close();
+        },
+      }, { highWaterMark: 0 });
+      const older = s.send("PUT", PATH, { body });
+      await started.promise;
+      assert.deepEqual((await turn(name, false)).body, { on: false, saved: true }, where);
+      if (closes) s.openOn = undefined;
+      finish.resolve();
+      // Once Admin is closed, it still looks like an address that doesn't exist.
+      assert.equal((await older).status, closes ? 404 : 409, where);
+      s.openOn = DAY;
+      assert.equal((await seen(name)).on, false, where);
+      assert.equal((await seen(other)).on, true, where);
+      // A new one works.
+      assert.deepEqual((await turn(name, true)).body, { on: true, saved: true }, where);
+    }
+});
+
+test("turning a switch on needs the number that's there now, and turning it off needs none", async (t) => {
+  const s = await setup(t);
+  const PATH = "/api/admin/switch";
+  for (const name of ["sending", "dms"]) {
+    const turn = (on, number) => s.send("PUT", PATH, { input: { name, on, number } });
+    const isOn = async () => (await s.reminders.switches())[name].on;
+    // A page that was open before two pauses.
+    const old = (await s.send("GET", "/api/admin")).body.switches[name].number;
+    for (let i = 0; i < 2; i++) assert.deepEqual((await turn(false)).body, { on: false, saved: true });
+    const { number } = (await s.send("GET", "/api/admin")).body.switches[name];
+    assert.ok(number > old);
+    for (const wrong of [undefined, null, old, number - 1, number + 1, String(number), [number], true]) {
+      assert.equal((await turn(true, wrong)).status, 409, JSON.stringify(wrong));
+      assert.equal(await isOn(), false);
+    }
+    assert.equal(s.reminders.switchNumber(name), number); // A refusal changes nothing.
+    assert.deepEqual((await turn(true, number)).body, { on: true, saved: true });
+    // FORCE_OFF is a pause too, so this one is old once it's taken away.
+    const before = s.reminders.switchNumber(name);
+    s.forceOff = name;
+    assert.equal(await isOn(), false);
+    s.forceOff = undefined;
+    assert.equal((await turn(true, before)).status, 409);
+    assert.deepEqual((await turn(true, s.reminders.switchNumber(name))).body, { on: true, saved: true });
+  }
+});
+
+test("pausing one switch doesn't stop the other being turned on", async (t) => {
+  for (const [name, other] of [["sending", "dms"], ["dms", "sending"]]) {
+    const [started, finish] = [Promise.withResolvers(), Promise.withResolvers()];
+    const s = await setup(t, { limits: { async account(did, method, path, { on }) {
+      if (!on) return;
+      started.resolve();
+      await finish.promise;
+    } } });
+    const turn = (name, on) => s.send("PUT", "/api/admin/switch", { input: { name, on, ...(on && { number: s.reminders.switchNumber(name) }) } });
+    await turn(name, false);
+    const older = turn(name, true);
+    await started.promise;
+    await turn(other, false);
+    finish.resolve();
+    assert.deepEqual((await older).body, { on: true, saved: true }, name);
+    assert.equal((await s.reminders.switches())[other].on, false, name);
+  }
 });
 
 test("a site without DMs has no switch for them", async (t) => {

@@ -63,7 +63,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/email-sender.js`: sends them through Cloudflare. Only tests use it so far
 - `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in. `npm run real` uses it in place of the made-up one. So far it has only been tested with made-up accounts
-- `src/limits.js`: limits on requests, sign-ins and confirmation emails. Nothing uses them yet
+- `src/limits.js` and `src/front.js`: limits on requests, sign-ins and confirmation emails
 - `src/shared/permissions.js`: what the app asks an account host for
 - `src/health.js`: decides whether reminders are running late. Nothing uses it yet
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email

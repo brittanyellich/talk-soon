@@ -985,6 +985,7 @@ export function createReminders({
       return switches.set(name, on, choices.ready);
     },
     switches: switches.all,
+    switchNumber: switches.number,
     // Whether the switches let this go out now. The ledger still has to agree.
     isOn: (channel) => switches.mark(channel) !== null,
     // Which channels are waiting for their service, until when, and why.

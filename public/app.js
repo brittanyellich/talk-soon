@@ -994,8 +994,8 @@ const SWITCH = {
 function switchList({ api, switches }) {
   const error = errorLine();
   const list = el("ul", { class: "tests" });
-  const flip = (name, on) => act(error, async () => {
-    const problem = await api("PUT", "/api/admin/switch", { name, on }).then(() => null, (error) => error);
+  const flip = (name, on, number) => act(error, async () => {
+    const problem = await api("PUT", "/api/admin/switch", { name, on, number }).then(() => null, (error) => error);
     // Asked for again, in case something else changed it meanwhile, or the
     // change worked and only its answer got lost.
     let switches;
@@ -1012,7 +1012,7 @@ function switchList({ api, switches }) {
     if (on && !isOn) error.textContent = "It didn't turn on, so it's still off. Try again in a moment.";
     else say(`${SWITCH[name][0]}: ${isOn ? "on" : "off"}.`);
   });
-  const row = ([name, { on, saved, forced }]) => el("li", {},
+  const row = ([name, { on, number, saved, forced }]) => el("li", {},
     el("strong", {}, `${SWITCH[name][0]}: ${on ? "on" : "off"}`),
     el("p", {}, SWITCH[name][on ? 2 : 1]),
     !on && !saved && el("p", {}, "It's off here, but not fully saved yet. We'll keep trying."),
@@ -1022,7 +1022,7 @@ function switchList({ api, switches }) {
       : "Don't remove FORCE_OFF until this page says the pause is saved."}`),
     forced
       ? null
-      : el("button", { id: `switch-${name}`, class: "quiet", type: "button", "aria-label": `Turn ${on ? "off" : "on"}: ${SWITCH[name][0]}`, onclick: flip(name, !on) }, on ? "Turn off" : "Turn on"));
+      : el("button", { id: `switch-${name}`, class: "quiet", type: "button", "aria-label": `Turn ${on ? "off" : "on"}: ${SWITCH[name][0]}`, onclick: flip(name, !on, number) }, on ? "Turn off" : "Turn on"));
   const show = (items) => list.replaceChildren(...Object.entries(items).map(row));
   show(switches);
   return [

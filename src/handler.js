@@ -206,6 +206,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     };
     return ["account", ...(turnsOn[route] || [])];
   };
+  const changedMeanwhile = () =>
+    Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
   // The switch for agents isn't connected to anything yet.
   const hasSwitch = (name) => name === "sending" || (name === "dms" && reminders.canSend.dm);
   const adminRoutes = {
@@ -223,8 +225,12 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
         return {};
       },
     }),
-    "PUT /api/admin/switch": (did, { name, on }) => {
+    // Turning one on needs the number the admin saw, which goes up with every
+    // change. So an older "on" can't undo a newer pause, however long it took to
+    // get here. Nothing waits between this and turning it on.
+    "PUT /api/admin/switch": (did, { name, on, number }) => {
       if (!hasSwitch(name)) throw Object.assign(new Error("This site doesn't have that switch."), { status: 400 });
+      if (on === true && number !== reminders.switchNumber(name)) throw changedMeanwhile();
       return reminders.setSwitch(name, on);
     },
     "POST /api/admin/test": async (did, { letter, timeZone }) => {
@@ -296,7 +302,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
         await limits?.account(did, request.method, path, input);
         await signIn.prove?.(request, did, path, input);
         if (undoneBy(route, input).some((what) => stopped.has(what)))
-          throw Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
+          throw changedMeanwhile();
         return routes[route](did, input);
       }));
     }
