@@ -1,6 +1,6 @@
 # Talk Soon records
 
-Letters live in the person's own account, so any app they allow can deliver them. This is a draft; nothing is published yet.
+Letters live in the person's own account, so any app they allow can deliver them. The format is settled, but nothing is published yet.
 
 ## Where they are
 
@@ -11,7 +11,9 @@ Each letter is two records with the same key. Don't sort by key: letters written
 | Record | Fields |
 |---|---|
 | `at.talksoon.envelope` | `opensOn` (YYYY-MM-DD), `timeZone` (IANA name), and optional `writtenAt`, `openedAt`, `writtenOn`, `importedAt` |
-| `at.talksoon.letter` | `text` |
+| `at.talksoon.letter` | `text`, up to 100,000 bytes of plain text |
+
+Every letter needs `opensOn` and `timeZone`. Show `text` as written, not as Markdown or HTML.
 
 A letter counts as opened if it has `openedAt`, or if it has `importedAt` and `opensOn` is no later than the `importedAt` day in `timeZone`.
 
@@ -21,9 +23,13 @@ Use `writtenAt` when the exact time is known and `writtenOn` when only the day i
 
 The full definitions are in [lexicons.js](../src/shared/lexicons.js).
 
+## What can change
+
+Once people have letters, we only add optional fields. Names, required fields, types and length limits stay the same, so a letter saved today can still be read later. Ignore any field you don't recognize, and keep it when you update a record. Account hosts may not check these records, so be ready for a date or time zone you can't read.
+
 ## Delivering them from another app
 
-1. Ask for permission to read the `at.talksoon.space` Space type. To deliver letters you only need envelopes.
+1. Ask for permission to read the `at.talksoon.space` Space type. To deliver letters you only need envelopes, but permission covers the whole Space, so your app could read the letters too. Tell people that.
 2. List with `collection=at.talksoon.envelope`. Leaving `collection` out also returns letter text.
 3. A letter opens at the start of `opensOn` in `timeZone`. Work that out close to the day, because time zone rules change.
 4. Don't send letter text in a notification.
