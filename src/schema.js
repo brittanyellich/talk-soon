@@ -96,6 +96,15 @@ export const STEPS = [
    ALTER TABLE deliveries ADD COLUMN due INTEGER;`,
   `-- When this address was given. Not when it was confirmed, or last in the ledger.
    ALTER TABLE people ADD COLUMN email_since INTEGER;`,
+  `-- Every reminder that went out or may have, for the daily limits. Only a keyed
+   -- hash of the account, and only for a day.
+   CREATE TABLE sent_reminders (
+     attempt TEXT PRIMARY KEY, person TEXT NOT NULL, channel TEXT NOT NULL,
+     sent INTEGER NOT NULL) STRICT;
+   CREATE INDEX sent_reminders_person ON sent_reminders (person, sent);
+   CREATE INDEX sent_reminders_channel ON sent_reminders (channel, sent);
+   -- Set while the ledger is saving a new date, so the letter keeps its place.
+   ALTER TABLE reminders ADD COLUMN moving INTEGER;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

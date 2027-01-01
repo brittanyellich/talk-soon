@@ -348,7 +348,7 @@ test("a confirmation over the limit changes nothing, and never reaches the ledge
   await assert.rejects(s.reminders.setEmail(robin, "d@example.com"), { status: 429, code: "TooManyTries" });
   // What's refused for free isn't counted.
   await assert.rejects(s.reminders.setEmail(sam, "not an address"), { status: 400 });
-  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails").n, 3);
+  assert.equal(s.db.get("SELECT count(*) AS n FROM confirmation_emails WHERE person <> ''").n, 3);
   s.ledger.record = record;
   assert.deepEqual([s.address(robin), s.reminders.settings(robin).emailConfirmed, s.sent.length], [ADDRESS, true, before]);
   // Starting again or deleting the account doesn't reset it.
@@ -394,10 +394,13 @@ test("a change that's allowed stops a reminder that's on its way, before the led
 });
 
 test("a real site needs a key for the limits", () => {
-  const make = (appUrl) => createReminders({
+  const email = createEmailSender({ binding: { send() {} }, allowed: () => true });
+  const make = (appUrl, senders = { email }) => createReminders({
     startOn: true,
     db: openDatabase(), now: Date.now, ledger: openLocalLedger({ now: Date.now }).ledger, appUrl,
-    senders: { email: createEmailSender({ binding: { send() {} }, allowed: () => true }) } });
-  assert.throws(() => make(SITE), /need a key/);
+    senders });
+  assert.throws(() => make(SITE), /needs a key/);
+  assert.throws(() => make(SITE, { dm: {} }), /needs a key/);
+  make(SITE, {});
   make("http://localhost:1");
 });

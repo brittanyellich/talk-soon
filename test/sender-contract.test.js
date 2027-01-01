@@ -115,13 +115,19 @@ async function setup(t, channel, make, count = 1) {
   };
   s.status = () => s.office.list(did)[0]?.deliveries[0]?.status;
   await s.restart();
-  if (channel === "dm") await s.office.setDm(did, true);
-  else {
-    await s.office.setEmail(did, "robin@example.invalid");
-    s.office.confirmEmail(s.confirm);
-    delete s.confirm;
+  // No more than 20 each, which is the most one person gets in a day.
+  for (let i = 0; i < count; i++) {
+    const who = i < 20 ? did : did + Math.floor(i / 20);
+    if (i % 20 === 0) {
+      if (channel === "dm") await s.office.setDm(who, true);
+      else {
+        await s.office.setEmail(who, `robin${i}@example.invalid`);
+        s.office.confirmEmail(s.confirm);
+        delete s.confirm;
+      }
+    }
+    await s.office.set(who, letter(i), when);
   }
-  for (let i = 0; i < count; i++) await s.office.set(did, letter(i), when);
   return s;
 }
 

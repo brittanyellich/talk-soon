@@ -108,7 +108,8 @@ export const memoryCounters = (now = Date.now) =>
 
 // Confirmation emails go to an address nobody has confirmed yet, so these
 // limits are exact. Each row in `confirmation_emails` has the time, and keyed
-// hashes of the account and the address.
+// hashes of the account and the address. Those are empty for a note to an old
+// address, which only counts for the whole site.
 const CONFIRMATIONS = [
   { column: "person", most: 3, within: HOUR },
   { column: "person", most: 5, within: DAY },
@@ -118,14 +119,28 @@ const CONFIRMATIONS = [
 // day, so there's always room for reminders.
 const EVERYONE = 100;
 
+const isLimit = (value) => Number.isSafeInteger(value) && value > 0;
+// When there's room for `needed` more in a day, or 0 if there is now.
+const filledUntil = (db, from, most, now, needed = 1) => {
+  if (needed > most) return now + DAY; // Not even on an empty day.
+  const filling = db.get(`SELECT sent FROM (${from}) WHERE sent > ? ORDER BY sent DESC LIMIT 1 OFFSET ${most - needed}`, now - DAY);
+  return filling ? filling.sent + DAY : 0;
+};
+// All our email together stays within the email service's daily limit, if we've
+// set what that is.
+const allEmailFree = (db, { now, emailsPerDay, needed }) => isLimit(emailsPerDay)
+  ? filledUntil(db, "SELECT sent FROM confirmation_emails UNION ALL SELECT sent FROM sent_reminders WHERE channel = 'email'", emailsPerDay, now, needed)
+  : 0;
+
 // Counts one confirmation email, or refuses it. Call it inside `db.together`,
 // before the ledger hears about the new address: after that, a refusal would
 // lose the old one. `hash(label, value)` can't be async, because `together`
 // can't wait. `emailsPerDay` is the email service's limit. If that's missing or
-// makes no sense, the limit for the whole site is still 100.
-export function countConfirmation(db, { did, email, now, hash, emailsPerDay, dms = false }) {
-  const half = Number.isSafeInteger(emailsPerDay) && emailsPerDay > 0 ? Math.max(1, Math.floor(emailsPerDay / 2)) : EVERYONE;
-  const limits = [...CONFIRMATIONS, { most: Math.min(EVERYONE, half), within: DAY }];
+// makes no sense, the limit for the whole site is still 100. `replaces` is for a
+// change that also tells an old address, so there has to be room for both.
+// Returns what to give `countedNow` when each one is handed over.
+export function countConfirmation(db, { did, email, now, hash, emailsPerDay, replaces = false, dms = false }) {
+  const half = isLimit(emailsPerDay) ? Math.max(1, Math.floor(emailsPerDay / 2)) : EVERYONE;
   const row = {
     person: hash("confirmation-email/person", did),
     address: hash("confirmation-email/address", email.trim().toLowerCase()),
@@ -133,25 +148,71 @@ export function countConfirmation(db, { did, email, now, hash, emailsPerDay, dms
   if (!Object.values(row).every((value) => typeof value === "string" && value)) throw new Error("No hash");
   // The oldest one that still fills each limit. There's room again when it's
   // too old to count.
-  const free = limits.map(({ column, most, within }) => {
+  const free = CONFIRMATIONS.map(({ column, most, within }) => {
     const filling = db.get(
-      `SELECT sent FROM confirmation_emails WHERE sent > ? ${column ? `AND ${column} = ?` : ""}
+      `SELECT sent FROM confirmation_emails WHERE sent > ? AND ${column} = ?
        ORDER BY sent DESC LIMIT 1 OFFSET ${most - 1}`,
-      now - within, ...(column ? [row[column]] : []));
+      now - within, row[column]);
     return filling ? filling.sent + within : 0;
   });
-  const wait = Math.max(...free) - now;
+  const needed = replaces ? 2 : 1;
+  const site = Math.max(
+    filledUntil(db, "SELECT sent FROM confirmation_emails", Math.min(EVERYONE, half), now, needed),
+    allEmailFree(db, { now, emailsPerDay, needed }));
+  const wait = Math.max(site, ...free) - now;
   if (wait > 0) {
     const minutes = Math.ceil(wait / MINUTE);
     const when = minutes === 1 ? "a minute" : minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "an hour" : `${Math.ceil(minutes / 60)} hours`;
-    if (free.at(-1) > now)
+    if (site > now)
       throw tooMany(`We've sent all the confirmation emails we can for now. Try again in ${when}.${dms ? " Bluesky DMs still work." : ""}`, Math.ceil(wait / 1000));
     // Doesn't say which limit: it could be about someone else's tries.
     throw tooMany(`Too many confirmation emails. Try again in ${when}.`, Math.ceil(wait / 1000));
   }
-  db.run("INSERT INTO confirmation_emails (person, address, sent) VALUES (?, ?, ?)", row.person, row.address, now);
+  return { confirmation: addEmail(db, row.person, row.address, now), note: replaces ? countNote(db, now) : null };
 }
+const addEmail = (db, person, address, now) =>
+  db.get("INSERT INTO confirmation_emails (person, address, sent) VALUES (?, ?, ?) RETURNING rowid AS id", person, address, now).id;
+
+// Counts one note to an old address.
+export const countNote = (db, now) => addEmail(db, "", "", now);
+
+// It's being handed over now, a little after it was counted, so its day starts
+// now.
+export const countedNow = (db, id, now) =>
+  db.run("UPDATE confirmation_emails SET sent = max(sent, ?) WHERE rowid = ?", now, id);
 
 // For the daily tidy. Deleting an account leaves these alone, or deleting and
 // signing up again would reset the limits.
 export const tidyConfirmations = (db, now) => db.run("DELETE FROM confirmation_emails WHERE sent <= ?", now - DAY);
+
+// The most reminders to one person in any 24 hours, DMs and emails together.
+const EACH_PERSON = 20;
+// The most DMs from the whole site in any 24 hours, if the setting is missing or
+// makes no sense.
+const EVERYONES_DMS = 300;
+// The most letters one person can have a reminder waiting for.
+export const MOST_WAITING = 500;
+
+// Counts reminders as they're about to go out, so one that may have gone out
+// counts too, even after a crash. There's some waiting after that, so
+// `handingOver` starts its day again right before it goes. `undo` is for one that
+// clearly didn't go.
+export function createSendLimits({ db, now, hash, dmsPerDay, emailsPerDay }) {
+  const dms = isLimit(dmsPerDay) ? dmsPerDay : EVERYONES_DMS;
+  const person = (did) => hash("reminder/person", did);
+  // When there's room again, or 0 if there is now.
+  const free = (column, value, most) => {
+    const filling = db.get(`SELECT sent FROM sent_reminders WHERE ${column} = ? AND sent > ?
+      ORDER BY sent DESC LIMIT 1 OFFSET ${most - 1}`, value, now() - DAY);
+    return filling ? filling.sent + DAY : 0;
+  };
+  return {
+    personFree: (did) => free("person", person(did), EACH_PERSON),
+    channelFree: (channel) => channel === "dm" ? free("channel", channel, dms) : channel === "email" ? allEmailFree(db, { now: now(), emailsPerDay }) : 0,
+    count: ({ did, channel, attempt }) =>
+      db.run("INSERT INTO sent_reminders (attempt, person, channel, sent) VALUES (?, ?, ?, ?)", attempt, person(did), channel, now()),
+    handingOver: ({ attempt }) => db.run("UPDATE sent_reminders SET sent = max(sent, ?) WHERE attempt = ?", now(), attempt),
+    undo: ({ attempt }) => db.run("DELETE FROM sent_reminders WHERE attempt = ?", attempt),
+    tidy: () => db.run("DELETE FROM sent_reminders WHERE sent <= ?", now() - DAY),
+  };
+}

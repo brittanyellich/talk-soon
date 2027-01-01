@@ -29,7 +29,7 @@ async function setup(t, { letters = 1 } = {}) {
     await s.during[name]?.(...input);
     return answer;
   } });
-  const fakes = createFakeSenders({ people: PEOPLE, now: () => s.now });
+  const fakes = createFakeSenders({ people: [...PEOPLE, ...[1, 2, 3, 4].map((n) => ({ did: `did:example:p${n}`, dms: "all" }))], now: () => s.now });
   const sender = (channel) => ({
     ...fakes[channel],
     async canSend(did) {
@@ -61,10 +61,16 @@ async function setup(t, { letters = 1 } = {}) {
     tries: () => s.db.all("SELECT DISTINCT tries FROM deliveries").map((r) => r.tries),
   });
   s.restart();
-  await s.reminders.setDm(robin, true);
-  await s.reminders.setEmail(robin, "robin@example.com");
-  s.reminders.confirmEmail(fakes.outbox().at(-1).text.split("/#/confirm/")[1]);
-  for (let n = 0; n < letters; n++) await s.reminders.set(robin, key(n), when);
+  // Ten letters each, so a DM and an email for all of them fit in one day.
+  for (let n = 0; n < letters; n++) {
+    const did = n < 10 ? robin : `did:example:p${Math.floor(n / 10)}`;
+    if (n % 10 === 0) {
+      await s.reminders.setDm(did, true);
+      await s.reminders.setEmail(did, did === robin ? "robin@example.com" : `p${n}@example.com`);
+      s.reminders.confirmEmail(fakes.outbox().at(-1).text.split("/#/confirm/")[1]);
+    }
+    await s.reminders.set(did, key(n), when);
+  }
   s.asked = { dm: 0, email: 0 };
   s.now = NINE;
   t.after(() => { s.reminders.close(); ledgerDb.close(); rmSync(dir, { recursive: true }); });

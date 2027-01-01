@@ -142,12 +142,13 @@ test("if a counter fails or is missing, signing in and turning DMs on are refuse
   }
 });
 
-// The table this needs.
+// The tables this needs.
 const TABLE = `
   CREATE TABLE confirmation_emails (person TEXT NOT NULL, address TEXT NOT NULL, sent INTEGER NOT NULL) STRICT;
   CREATE INDEX confirmation_emails_person ON confirmation_emails (person, sent);
   CREATE INDEX confirmation_emails_address ON confirmation_emails (address, sent);
-  CREATE INDEX confirmation_emails_sent ON confirmation_emails (sent);`;
+  CREATE INDEX confirmation_emails_sent ON confirmation_emails (sent);
+  CREATE TABLE sent_reminders (attempt TEXT PRIMARY KEY, person TEXT NOT NULL, channel TEXT NOT NULL, sent INTEGER NOT NULL) STRICT;`;
 const hash = (label, value) => createHmac("sha256", "made-up key").update(`${label}\n${value}`).digest("hex");
 const emails = () => {
   const db = openDatabase();
@@ -249,4 +250,33 @@ test("confirmation counts hold no account or address, and are tidied after a day
 test("limits.js doesn't need Node", async () => {
   const code = await readFile(new URL("../src/limits.js", import.meta.url), "utf8");
   assert.ok(!/^\s*import\b|require\(|\bprocess\.|\bBuffer\b/m.test(code));
+});
+
+test("a note to an old address counts for the site, but not for the person", () => {
+  const { count, rows, clock } = emails();
+  count("did:example:a", "a@example.com", { emailsPerDay: 10, replaces: true });
+  count("did:example:b", "b@example.com", { emailsPerDay: 10, replaces: true });
+  assert.equal(rows(), 4);
+  // One place left, which isn't enough for both.
+  const full = { status: 429, message: /^We've sent all/ };
+  assert.throws(() => count("did:example:c", "c@example.com", { emailsPerDay: 10, replaces: true }), full);
+  assert.equal(rows(), 4);
+  count("did:example:c", "c@example.com", { emailsPerDay: 10 });
+  assert.throws(() => count("did:example:d", "d@example.com", { emailsPerDay: 10 }), full);
+  clock.time += 24 * 60 * 60_000;
+  for (let i = 0; i < 3; i++) count("did:example:a", `${i}@example.com`, { replaces: true });
+  assert.throws(() => count("did:example:a", "x@example.com"), wait("an hour"));
+});
+
+test("reminders leave less room for confirmation emails, so the site stays within the daily limit", () => {
+  const { db, count, clock } = emails();
+  const went = (n, channel) => { for (let i = 0; i < n; i++) db.run("INSERT INTO sent_reminders VALUES (?, 'x', ?, ?)", `${channel}${i}`, channel, clock.time); };
+  went(20, "dm");
+  went(8, "email");
+  assert.throws(() => count("did:example:a", "a@example.com", { emailsPerDay: 8 }), { status: 429 });
+  count("did:example:a", "a@example.com", { emailsPerDay: 10 });
+  assert.throws(() => count("did:example:b", "b@example.com", { emailsPerDay: 10, replaces: true }), { status: 429 });
+  count("did:example:b", "b@example.com", { emailsPerDay: 10 });
+  assert.throws(() => count("did:example:c", "c@example.com", { emailsPerDay: 10 }), { status: 429 });
+  count("did:example:c", "c@example.com"); // We haven't set what the limit is.
 });

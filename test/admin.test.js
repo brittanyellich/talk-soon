@@ -310,3 +310,20 @@ test("if nothing says what to answer, only this computer gets an answer", async 
   for (const host of ["localhost:4310", "127.0.0.1:4310"])
     for (const path of ["/", "/admin", "/api/admin"]) assert.equal((await s.send("GET", path, { host })).status, 200, `${host}${path}`);
 });
+
+test("Admin has words for each limit and each of Cloudflare's reasons to wait", () => {
+  const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const words = source("public/app.js").match(/const WAITING = \{[^]+?const whyWaiting = [^;]+;/)[0];
+  const why = new Function(`${words} return whyWaiting;`)();
+  const ours = source("src/reminders.js").match(/channelFree - now\(\), code: "(\w+)"/)[1];
+  assert.equal(why(ours), "we've sent as many as we allow in a day");
+  const codes = source("src/email-sender.js").match(/const WAIT = \{[^}]+\}/)[0].match(/\bE_\w+/g);
+  assert.equal(codes.length, 8);
+  const expected = {
+    E_RATE_LIMIT_EXCEEDED: "Cloudflare asked us to slow down",
+    E_DAILY_LIMIT_EXCEEDED: "we've reached Cloudflare's daily limit",
+  };
+  for (const code of codes)
+    assert.equal(why(code), expected[code] ?? `Cloudflare says our account or domain isn't ready to send (${code})`);
+  assert.equal(why("SomethingNew"), "SomethingNew");
+});
