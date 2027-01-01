@@ -43,4 +43,5 @@ export function grantedAll(granted, { did, service }) {
 export const needsProof = (method, path, input) =>
   (method === "PUT" && path === "/api/email") ||
   (method === "PUT" && path === "/api/delivery" && input?.on !== false) ||
-  (method === "DELETE" && path === "/api/me");
+  (method === "DELETE" && path === "/api/me") ||
+  (method === "POST" && path.startsWith("/api/admin/dm-account/"));

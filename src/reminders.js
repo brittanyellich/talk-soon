@@ -989,6 +989,9 @@ export function createReminders({
     isOn: (channel) => switches.mark(channel) !== null,
     // Which channels are waiting for their service, until when, and why.
     waits: () => q("SELECT channel, until, reason FROM waits WHERE until > ? ORDER BY channel").all(now()).map((w) => ({ ...w })),
+    // Our account is connected again, so DMs that waited for that can go. Any other
+    // wait stays, such as one Bluesky asked for.
+    dmsConnected: () => void db.run("DELETE FROM waits WHERE channel = 'dm' AND reason IN ('NotConnected', 'CantOpen')"),
     // When something next needs doing, or null. May be in the past. This uses
     // the saved times, so it's only right if tick() also runs once a day: that
     // works out the next 48 hours again, in case time zone rules changed.

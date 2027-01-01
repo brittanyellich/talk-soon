@@ -158,11 +158,11 @@ test("changes that need a new proof", () => {
 
 // The address has to be known first, so each test has its own port.
 let port = 4390;
-async function app(t, { invited = new Set([ROBIN, SAM]), ledger } = {}) {
+async function app(t, { invited = new Set([ROBIN, SAM]), admins = new Set([SAM]), ledger, dmAccount } = {}) {
   const parts = await setup(t, { ledger });
   const origin = `http://127.0.0.1:${++port}`;
   const server = await startApp({
-    reminders: parts.reminders, admins: new Set([SAM]), clock: parts.clock, port,
+    reminders: parts.reminders, admins, clock: parts.clock, port, dmAccount,
     signIn: createRealSignIn({ origin, service: SERVICE, identity: parts.identity, invited, sessions: parts.sessions }),
   });
   t.after(() => server.close());
@@ -334,4 +334,75 @@ test("with another office's ledger, nobody can sign in, and the page still loads
     assert.match(body.message, /closed while we fix something/);
   }
   assert.equal((await call("GET", "/")).status, 200);
+});
+
+test("only an admin can connect the account our DMs come from, and each time with a new proof", async (t) => {
+  const did = "did:plc:" + "d5".repeat(12);
+  const document = { client_id: "https://talk.example.com/oauth/dm-client-metadata.json" };
+  const asked = [];
+  let connected = false;
+  const admins = new Set([SAM]);
+  const { call, signIn, token, db, clock } = await app(t, { admins, dmAccount: {
+    did, documents: { "/oauth/dm-client-metadata.json": document },
+    status: () => ({ connected, renewed: connected ? 5 : null }),
+    connect: async () => (asked.push("connect"), "https://host.example.com/authorize"),
+    finish: async (answer, allowed) => {
+      asked.push(answer);
+      assert.equal(allowed(), true);
+      if (answer.code === "late") {
+        admins.delete(SAM);
+        assert.equal(allowed(), false, "it can ask again, right before it saves");
+        admins.add(SAM);
+      }
+      if (answer.code !== "yes") throw Object.assign(new Error("Connecting didn't finish. Try again."), { status: 409, code: "NotFinished" });
+      connected = true;
+    },
+  } });
+  const people = { [ROBIN]: await signIn(ROBIN), [SAM]: await signIn(SAM) };
+  const as = async (who, method, path, { proof, ...more } = {}) =>
+    call(method, `/api/admin${path}`, { as: who, cookie: people[who], ...more, headers: { ...(proof && { "x-sign-in-proof": await token(proof) }), ...more.headers } });
+  const CONNECT = ["POST", "/dm-account/connect"], FINISH = ["POST", "/dm-account/finish"];
+
+  for (const [method, path] of [CONNECT, FINISH]) {
+    assert.equal((await as(ROBIN, method, path, { proof: ROBIN })).status, 404, path);
+    assert.equal((await call(method, `/api/admin${path}`, {})).status, 404, path);
+    assert.equal((await as(SAM, method, path, { proof: SAM, headers: { origin: "https://elsewhere.example" } })).status, 403, path);
+  }
+  for (const [method, path] of [CONNECT, FINISH])
+    for (const proof of [undefined, ROBIN]) assert.equal((await as(SAM, method, path, { proof })).status, 401, path);
+  assert.deepEqual(asked, [], "none of those reached the account");
+
+  const waiting = (reason) => db.run("INSERT OR REPLACE INTO waits (channel, until, reason) VALUES ('dm', ?, ?)", clock.now() + 60_000, reason);
+  waiting("NotConnected");
+  assert.deepEqual((await as(SAM, ...CONNECT, { proof: SAM })).body, { url: "https://host.example.com/authorize" });
+  const wrong = await as(SAM, ...FINISH, { proof: SAM, input: { state: "s", code: "no" } });
+  assert.deepEqual([wrong.status, wrong.body.message], [409, "Connecting didn't finish. Try again."]);
+  let seen = (await as(SAM, "GET", "")).body;
+  assert.deepEqual(seen.dmAccount, { did, connected: false, renewed: null });
+  assert.equal(seen.waits[0].reason, "NotConnected");
+  assert.equal((await as(SAM, ...FINISH, { proof: SAM, input: { state: "s", iss: "i", code: "yes" } })).status, 200);
+  assert.deepEqual(asked.at(-1), { state: "s", iss: "i", code: "yes" });
+  seen = (await as(SAM, "GET", "")).body;
+  assert.deepEqual([seen.dmAccount.connected, seen.waits], [true, []], "DMs that waited for it can go");
+  await as(SAM, ...FINISH, { proof: SAM, input: { code: "late" } });
+  assert.equal(asked.at(-1).code, "late");
+  // Bluesky asked us to slow down. Connecting again doesn't change that.
+  waiting("SlowDown");
+  await as(SAM, ...FINISH, { proof: SAM, input: { code: "yes" } });
+  assert.equal((await as(SAM, "GET", "")).body.waits[0].reason, "SlowDown");
+  // There's no way to disconnect it from here. Pausing DMs is enough.
+  assert.equal((await as(SAM, "DELETE", "/dm-account", { proof: SAM })).status, 404);
+  assert.equal(connected, true);
+
+  // The account's host reads this without signing in.
+  assert.deepEqual((await call("GET", "/oauth/dm-client-metadata.json")).body, document);
+});
+
+test("a site without DMs has nothing to connect", async (t) => {
+  const { call, signIn, token } = await app(t);
+  const cookie = await signIn(SAM);
+  assert.ok(!("dmAccount" in (await call("GET", "/api/admin", { as: SAM, cookie })).body));
+  for (const [method, path] of [["POST", "/connect"], ["POST", "/finish"], ["DELETE", ""]])
+    assert.equal((await call(method, `/api/admin/dm-account${path}`, { as: SAM, cookie, headers: { "x-sign-in-proof": await token(SAM) } })).status, 404);
+  assert.equal((await call("GET", "/oauth/dm-client-metadata.json")).status, 404);
 });

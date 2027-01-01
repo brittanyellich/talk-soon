@@ -117,7 +117,9 @@ export function createHost({ host, signIn, origin }) {
 // `read` gives what's in one of our own files. `allows` says whether we answer a
 // request at all. `adminOpen` says whether Admin is open now: online it's closed
 // on most days, and if this isn't given, it's always closed.
-export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false }) {
+// `dmAccount` is our own account, if this site sends DMs.
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, dmAccount }) {
+  const documents = { ...signIn.documents, ...dmAccount?.documents };
   const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // The logo from the app's page, linking home from another page.
   const brand = async () =>
@@ -209,6 +211,16 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     "GET /api/admin": async (did) => ({
       totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
       switches: Object.fromEntries(Object.entries(await reminders.switches()).filter(([name]) => hasSwitch(name))),
+      waits: reminders.waits(),
+      ...(dmAccount && { dmAccount: { did: dmAccount.did, ...dmAccount.status() } }),
+    }),
+    ...(dmAccount && {
+      "POST /api/admin/dm-account/connect": async () => ({ url: await dmAccount.connect() }),
+      "POST /api/admin/dm-account/finish": async (did, answer, stillAdmin) => {
+        await dmAccount.finish(answer, stillAdmin);
+        reminders.dmsConnected();
+        return {};
+      },
     }),
     "PUT /api/admin/switch": (did, { name, on }) => {
       if (!hasSwitch(name)) throw Object.assign(new Error("This site doesn't have that switch."), { status: 400 });
@@ -289,11 +301,13 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const admin = Object.hasOwn(adminRoutes, route) && adminOf(request);
     if (admin) {
       const input = await body(request);
+      await signIn.prove?.(request, admin, path, input);
       // Again, in case Admin closed while that was arriving.
-      const value = adminOf(request) === admin ? await adminRoutes[route](admin, input) : null;
+      const stillAdmin = () => adminOf(request) === admin;
+      const value = stillAdmin() ? await adminRoutes[route](admin, input, stillAdmin) : null;
       return value ? reply(200, value) : nowhere();
     }
-    if (request.method === "GET" && signIn.documents && Object.hasOwn(signIn.documents, path)) return reply(200, signIn.documents[path]);
+    if (request.method === "GET" && Object.hasOwn(documents, path)) return reply(200, documents[path]);
     if (request.method === "GET" && guide.metadata.has(path)) return reply(200, guide.metadata.get(path));
     const written = request.method === "GET" && {
       "/llms.txt": () => ["text/plain; charset=utf-8", guide.llms],

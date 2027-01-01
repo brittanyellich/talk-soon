@@ -13,6 +13,11 @@ const canRemind = can.dm || can.email;
 // one with a "#". From there, the menu leads back to the rest of the app.
 const onAdmin = location.pathname === "/admin";
 if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
+// Coming back from connecting the account our DMs come from. What its host sent is
+// good for one use, so it leaves the address bar straight away.
+const back = new URLSearchParams(onAdmin ? location.search : "");
+let connecting = back.has("state") ? Object.fromEntries(back) : null;
+if (connecting) history.replaceState(null, "", "/admin");
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 // el("p", { class: "soft" }, "text", child). Text is always text, never HTML.
@@ -972,6 +977,7 @@ const STATUS = {
 const CHANNEL = { dm: "DM", email: "Email", pretend: "Pretend reminder" };
 
 const clockTime = (at) => new Date(at).toLocaleTimeString("en-US", { timeStyle: "short" });
+const moment = (at) => new Date(at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 const arrivesIn = (at) => {
   const ms = at - now();
   const minutes = Math.round(ms / 60_000);
@@ -1027,9 +1033,42 @@ function switchList({ api, switches }) {
   ];
 }
 
-async function adminPage({ api, letters, render }) {
+// Why DMs or emails are waiting, for everyone.
+const WAITING = {
+  SwitchedOff: "they're switched off",
+  NotConnected: "the account isn't connected",
+  CantOpen: "the account's saved sign-in can't be opened. Connect it again",
+  NoAnswer: "the account's host didn't answer",
+  SlowDown: "we were asked to slow down",
+};
+// The Bluesky account our DMs come from.
+function dmAccountPart({ api, account }) {
+  const error = errorLine();
+  const { did, connected, renewed } = account;
+  return [
+    el("h2", { id: "dm-account", tabindex: "-1" }, "Bluesky account"),
+    el("p", {}, connected ? "Connected. " : "Not connected, so no DMs go out. ",
+      el("a", { href: `https://bsky.app/profile/${did}`, target: "_blank", rel: "noreferrer" }, "See the account"),
+      connected && `. Sign-in last renewed ${moment(renewed)}.`),
+    el("p", { class: "soft" }, "Talk Soon can only use its chats. It can't post or change its profile."),
+    el("div", { class: "actions" },
+      el("button", { type: "button", class: connected ? "quiet" : null, onclick: act(error, async () => {
+        const { url } = await api("POST", "/api/admin/dm-account/connect", {});
+        location.assign(url);
+      }) }, connected ? "Connect again" : "Connect")),
+    error,
+  ];
+}
+
+async function adminPage({ api, letters, render, say }) {
   const mine = turn;
-  const { totals, tests, pretend, switches } = await api("GET", "/api/admin");
+  const answer = connecting;
+  connecting = null;
+  if (answer) {
+    const problem = await api("POST", "/api/admin/dm-account/finish", answer).then(() => null, (failed) => failed);
+    say(problem ? problem.message : "The Bluesky account is connected.");
+  }
+  const { totals, tests, pretend, switches, waits, dmAccount } = await api("GET", "/api/admin");
   const error = errorLine();
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
@@ -1056,6 +1095,9 @@ async function adminPage({ api, letters, render }) {
   return [
     el("h1", {}, "Admin"),
     ...switchList({ api, switches }),
+    waits.length > 0 && el("ul", {}, waits.map(({ channel, until, reason }) =>
+      el("li", {}, `${CHANNEL[channel]}s are waiting until ${moment(until)}: ${WAITING[reason] ?? reason}.`))),
+    ...(dmAccount ? dmAccountPart({ api, account: dmAccount }) : []),
     el("h2", {}, "Totals"),
     el("table", {}, el("tbody", {},
       number("People with saved choices", totals.people),
