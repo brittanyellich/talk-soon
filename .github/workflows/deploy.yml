@@ -1,0 +1,92 @@
+# Only for deploys after the first one. It never makes or changes a key.
+name: Deploy the live site
+run-name: Deploy ${{ inputs.commit }}
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full approved commit. It has to be the newest one on main.
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  APPROVED_COMMIT: ${{ inputs.commit }}
+jobs:
+  check:
+    name: Check the commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      # An older version may not be able to read what a newer one saved. Running an
+      # old run again would put its version back, so that isn't allowed either.
+      - name: Only the newest commit on main, and only once
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then echo "::error::Run this from main."; exit 1; fi
+          if [ "$APPROVED_COMMIT" != "$GITHUB_SHA" ]; then echo "::error::That isn't the newest commit on main."; exit 1; fi
+          if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then echo "::error::Start a new run instead of running this one again."; exit 1; fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run build:site
+      - run: npm test
+      - name: Check the settings, the build and a dry run
+        id: check
+        run: |
+          node scripts/deploy.js --check | tee "$RUNNER_TEMP/check.txt"
+          echo "build=$(sed -n 's/^Build fingerprint: //p' "$RUNNER_TEMP/check.txt")" >> "$GITHUB_OUTPUT"
+  deploy:
+    name: Deploy
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # TO DECIDE: how the deploy is approved. GitHub has no approval step for a
+    # private repository on most plans, so this line alone doesn't ask anyone.
+    environment:
+      name: production
+      url: https://talksoon.at
+    steps:
+      - name: Only once
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then echo "::error::Start a new run instead of running this one again."; exit 1; fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      # The only step that gets the token.
+      - name: Deploy to Cloudflare
+        env:
+          CHECKED_BUILD: ${{ needs.check.outputs.build }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/deploy-action.js
+      - name: Check the live site
+        run: |
+          status() { curl -s -o /dev/null --max-time 20 -w '%{http_code}' "https://talksoon.at$1" || true; }
+          # /health keeps its answer for a minute.
+          for attempt in 1 2 3 4 5 6; do
+            now="home $(status /), health $(status /health), admin $(status /admin) $(status /api/admin)"
+            echo "$now"
+            if [ "$now" = "home 200, health 200, admin 404 404" ]; then exit 0; fi
+            if [ "$attempt" -lt 6 ]; then sleep 20; fi
+          done
+          echo "::error::The new version is live, but it didn't pass these checks. Don't deploy an older version. Ask for help first."
+          exit 1
