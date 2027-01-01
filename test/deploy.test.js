@@ -12,7 +12,7 @@ import { createLedger } from "../src/ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { prepareSchema } from "../src/schema.js";
 
-// The first deploy, with everything it talks to made up. Nothing here runs
+// Both kinds of deploy, with everything they talk to made up. Nothing here runs
 // Wrangler or needs a terminal.
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -21,11 +21,14 @@ const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const EMAILS = "First@example.com, second@example.com";
 const COMMIT = "c".repeat(40);
 const VERSION = "01234567-89ab-cdef-0123-456789abcdef";
+const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"];
+const listOf = (names) => JSON.stringify(names.map((name) => ({ name, type: "secret_text" })));
+const HAS_KEYS = listOf(KEYS);
 const good = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const bad = (stderr = "It broke") => ({ code: 1, stdout: "", stderr });
 
 // `says` changes what a command answers. `answers` are what the person types.
-function setup(t, { says = {}, answers = {}, config = (text) => text } = {}) {
+function setup(t, { says = {}, answers = {}, config = (text) => text, again = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "talk-soon-test-"));
   t.after(() => rmSync(root, { recursive: true }));
   const committed = readFileSync(join(ROOT, "wrangler.live.jsonc"), "utf8")
@@ -34,7 +37,7 @@ function setup(t, { says = {}, answers = {}, config = (text) => text } = {}) {
   writeFileSync(join(root, "release-kind"), "normal\n");
   const s = { root, ran: [], shown: [], questions: [] };
   const replies = {
-    commit: good(`${COMMIT}\n`), status: good(), build: good(), dry: good(), list: good("[]"),
+    commit: good(`${COMMIT}\n`), status: good(), build: good(), dry: good(), list: good(again ? HAS_KEYS : "[]"),
     upload: good(`Uploaded talk-soon\nCurrent Version ID: ${VERSION}\n`), ...says,
   };
   const typed = { token: TOKEN, account: ACCOUNT, did: DID, emails: EMAILS, yes: "yes", ...answers };
@@ -55,7 +58,7 @@ function setup(t, { says = {}, answers = {}, config = (text) => text } = {}) {
   };
   const shared = { root, run: s.run, log: (text) => s.shown.push(text), settings: settingsFor("/made-up-home", "/made-up-path") };
   s.check = () => check(shared);
-  s.deploy = () => deploy({ ...shared, ask, newKeys: async () => (s.keys = await makeKeys()) });
+  s.deploy = () => deploy({ ...shared, ask, again, newKeys: async () => (s.keys = await makeKeys()) });
   s.names = () => s.ran.map(({ name }) => name);
   s.upload = () => s.ran.find(({ name }) => name === "upload");
   return s;
@@ -95,6 +98,33 @@ test("the first check that fails stops everything after it", async (t) => {
   }
   const unfilled = (text) => text.replace("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "<later>");
   assert.deepEqual((await refuses(t, { config: unfilled }, /ADMIN_DIDS is still a placeholder/)).after, []);
+});
+
+test("with real git, an extra or changed file stops it, and an ignored one doesn't", async (t) => {
+  const s = setup(t);
+  const home = mkdtempSync(join(tmpdir(), "talk-soon-test-home-"));
+  t.after(() => rmSync(home, { recursive: true }));
+  const settings = { ...settingsFor(home, process.env.PATH), GIT_CONFIG_NOSYSTEM: "1" };
+  const real = createRun({ root: s.root });
+  const git = async (...args) => assert.equal((await real("git", args, { settings })).code, 0, args[0]);
+  const run = (command, args, options) => (command === "git" ? real : s.run)(command, args, options);
+  const checked = () => check({ root: s.root, run, log: () => {}, settings });
+  writeFileSync(join(s.root, ".gitignore"), "dist/\nignored.txt\n");
+  await git("init", "--quiet");
+  await git("add", "--all");
+  await git("-c", "user.name=Made Up", "-c", "user.email=made-up@example.com", "commit", "--quiet", "--message", "Made up");
+  writeFileSync(join(s.root, "ignored.txt"), "");
+  assert.match((await checked()).commit, /^[0-9a-f]{40}$/);
+  writeFileSync(join(s.root, "extra.js"), "");
+  await assert.rejects(checked(), /aren't the approved ones/);
+  rmSync(join(s.root, "extra.js"));
+  mkdirSync(join(s.root, "more"));
+  writeFileSync(join(s.root, "more/extra.js"), "");
+  await assert.rejects(checked(), /aren't the approved ones/);
+  rmSync(join(s.root, "more"), { recursive: true });
+  await checked();
+  writeFileSync(join(s.root, "release-kind"), "normal \n");
+  await assert.rejects(checked(), /aren't the approved ones/);
 });
 
 test("the fingerprint changes with any file's name or contents, and nothing else", (t) => {
@@ -168,7 +198,7 @@ test("it refuses a Worker that isn't empty, or might not be", async (t) => {
     assert.deepEqual([after, questions], [ALL.slice(0, 5), ["token hidden", "account"]]);
   }
   for (const list of [bad(`Not allowed: ${TOKEN}`), { ...good("[]"), code: 1 }, { ...good("[]"), code: null }, ...["", "no", "{}", "null", "[{}]", "[null]", `{"success":false}`].map(good)]) {
-    const { text } = await refuses(t, { says: { list } }, /didn't say whether talk-soon is empty/);
+    const { text } = await refuses(t, { says: { list } }, /didn't say which keys talk-soon has/);
     assert.ok(!text.includes(TOKEN));
   }
 });
@@ -217,6 +247,50 @@ test("if the upload doesn't finish, it says so, and hides what Wrangler repeats"
     const text = [...s.shown, error.message].join("\n").toLowerCase();
     for (const secret of secretsIn(s.keys)) assert.ok(!text.includes(secret.toLowerCase()));
     assert.equal(s.names().filter((name) => name === "upload").length, 1, "only one try");
+  }
+});
+
+test("--again uploads the code and leaves the keys and lists alone", async (t) => {
+  const s = setup(t, { again: true });
+  await s.deploy();
+  assert.deepEqual(s.names(), ALL);
+  assert.deepEqual(s.questions, ["token hidden", "account", "yes"]);
+  assert.equal(s.keys, undefined, "no new keys");
+  const { args, input, settings } = s.upload();
+  assert.deepEqual(args.slice(1), ["deploy", "--config", "wrangler.live.jsonc", "--no-autoconfig"]);
+  assert.equal(input, undefined);
+  assert.equal(settings.CLOUDFLARE_API_TOKEN, TOKEN);
+  const text = s.shown.join("\n");
+  for (const part of [COMMIT, fingerprint(s.root), "they stay as they are", "Admin closes, because a deploy removes ADMIN_OPEN_ON"]) assert.ok(text.includes(part), part);
+  assert.ok(!/Who can sign in|Email addresses|email addresses/.test(text));
+  assert.ok(!text.includes(TOKEN));
+  assert.match(s.shown.at(-1), new RegExp(`Version ID: ${VERSION}$`));
+});
+
+test("--again says what happens to FORCE_OFF", async (t) => {
+  const withPause = setup(t, { again: true, says: { list: good(listOf([...KEYS, "FORCE_OFF"])) } });
+  await withPause.deploy();
+  assert.match(withPause.shown.join("\n"), /^FORCE_OFF is set\. It stays set\.$/m);
+  assert.ok(!withPause.upload().args.some((arg) => /FORCE_OFF|keep/.test(arg)));
+  const without = setup(t, { again: true });
+  await without.deploy();
+  assert.match(without.shown.join("\n"), /^FORCE_OFF isn't set as a secret\. If it's there as plain text, this deploy removes it\.$/m);
+});
+
+test("--again needs every key to be there already, and a clear answer", async (t) => {
+  const refused = async (list, pattern) => assert.deepEqual((await refuses(t, { again: true, says: { list } }, pattern)).after, ALL.slice(0, 5));
+  for (const name of KEYS) await refused(good(listOf(KEYS.filter((other) => other !== name))), new RegExp(`doesn't have ${name}\\.`));
+  await refused(good("[]"), /doesn't have LEDGER_KEY, DM_CLIENT_KEY/);
+  for (const list of [bad(), { ...good(HAS_KEYS), code: 1 }, ...["", "null", "[{}]"].map(good)]) await refused(list, /didn't say which keys/);
+});
+
+test("--again stops and fails like the first one", async (t) => {
+  for (const yes of ["no", "", "y"]) await refuses(t, { again: true, answers: { yes } }, /chose to stop/);
+  for (const [says, pattern] of [[{ status: good("?? extra.js") }, /approved/], [{ build: bad() }, /build/], [{ dry: bad() }, /dry run/]]) await refuses(t, { again: true, says }, pattern);
+  for (const upload of [bad(`[ERROR] No: ${TOKEN}`), good("No version")]) {
+    const error = await setup(t, { again: true, says: { upload } }).deploy().then(() => assert.fail("it went on"), (error) => error);
+    assert.match(error.message, /didn't finish.*may be partly uploaded\. Don't run this again/s);
+    assert.ok(!error.message.includes(TOKEN));
   }
 });
 
@@ -277,10 +351,12 @@ test("Control-C stops it at a question or between them, and a closed terminal do
 test("it needs a person at a terminal", () => {
   assert.throws(() => terminal({ isTTY: false }), /in a Terminal window/);
   const run = (...args) => spawnSync(process.execPath, ["scripts/deploy.js", ...args], { cwd: ROOT, input: "yes\n", encoding: "utf8" });
-  const piped = run();
-  assert.equal(piped.status, 1);
-  assert.match(piped.stderr, /in a Terminal window.*Nothing was uploaded/s);
-  for (const args of [["--chekc"], ["--check", "--check"], ["live"]]) assert.equal(run(...args).status, 2);
+  for (const args of [[], ["--again"]]) {
+    const piped = run(...args);
+    assert.equal(piped.status, 1);
+    assert.match(piped.stderr, /in a Terminal window.*Nothing was uploaded/s);
+  }
+  for (const args of [["--chekc"], ["--check", "--check"], ["live"], ["--again", "--check"]]) assert.equal(run(...args).status, 2);
 });
 
 test("a program gets its input and only our settings, and can be stopped", async () => {
