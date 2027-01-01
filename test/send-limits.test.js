@@ -560,7 +560,7 @@ test("confirmations and notes count from when they're handed over", async () => 
 });
 
 test("an address can't be changed if the limit is too small for both emails", async () => {
-  for (const emailsPerDay of [1, 2, 3]) {
+  for (const emailsPerDay of [1, 2]) {
     const s = setup({ emailsPerDay });
     await s.email(robin, "a@example.com");
     s.now += DAY + 1;
@@ -572,7 +572,7 @@ test("an address can't be changed if the limit is too small for both emails", as
     const { email, confirmed } = s.db.get("SELECT email, confirmed FROM people WHERE did = ?", robin);
     assert.deepEqual([email, confirmed], ["a@example.com", 1]);
   }
-  const s = setup({ emailsPerDay: 4 });
+  const s = setup({ emailsPerDay: 3 });
   await s.email(robin, "a@example.com");
   s.now += DAY + 1;
   await s.email(robin, "b@example.com");

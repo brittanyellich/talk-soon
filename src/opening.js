@@ -42,7 +42,8 @@ export function createOpening({ db, now, people, emails, setting = () => undefin
   // A saved address isn't enough: one we refused can be left after a deletion.
   const isSaved = (name) => !!db.get("SELECT 1 FROM times WHERE name = ?", name);
   const save = (name) => db.run("INSERT INTO times (name, at) VALUES (?, ?) ON CONFLICT DO NOTHING", name, now());
-  const held = () => db.all(`SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM deliveries
+  // In two parts, because Cloudflare's database can join five lists at most.
+  const held = () => db.all(`SELECT did FROM (SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM deliveries)
     UNION SELECT did FROM choices WHERE kind NOT IN ('reread', 'address') UNION SELECT did FROM agents
     UNION SELECT did FROM sessions WHERE ends > ?`, now()).map(({ did }) => did);
   db.together(() => {

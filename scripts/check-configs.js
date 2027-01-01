@@ -38,10 +38,11 @@ const SETTINGS = {
   triggers: { crons: ["17 9 * * *"] },
   send_email: [{ name: "EMAIL", allowed_sender_addresses: ["hello@talksoon.at"] }],
   ratelimits: [
-    limit("SIGN_IN_STARTS", "71930201", 10),
-    limit("SIGN_IN_FINISHES", "71930202", 20),
+    limit("SIGN_IN_STARTS", "71930201", 30),
+    limit("SIGN_IN_FINISHES", "71930202", 60),
     limit("ACCOUNT_REQUESTS", "71930203", 300),
     limit("ALL_REQUESTS", "71930204", 600),
+    limit("DM_CHECKS", "71930205", 10),
   ],
   version_metadata: { binding: "VERSION" },
   logpush: false,

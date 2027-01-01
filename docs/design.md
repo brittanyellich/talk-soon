@@ -259,7 +259,7 @@ The events come through a Cloudflare queue, which is set up in the dashboard:
 
 ### Limits on confirmation emails
 
-They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and 100 a day for the whole site. The site never uses more than half of the email service's daily limit, if we've set what that is. If that limit is too small for a confirmation and a note to the old address, the address can't be changed. A try counts even if the email doesn't go out. A note to an old address only goes out with a confirmation that was counted, and takes a place of its own in the count for the whole site.
+They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and three quarters of the email service's daily limit for the whole site, or 100 a day if we haven't set what that is. If that limit is too small for a confirmation and a note to the old address, the address can't be changed. A try counts even if the email doesn't go out. A note to an old address only goes out with a confirmation that was counted, and takes a place of its own in the count for the whole site.
 
 We keep the time, and keyed hashes of the account and the address, for a day. Deleting an account doesn't remove them, or deleting and coming back would reset the limits.
 

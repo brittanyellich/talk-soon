@@ -1,4 +1,5 @@
 import { NO_NEW_PEOPLE, OPEN } from "./opening.js";
+import { tidyHandle } from "./identity.js";
 import { needsProof, scopeFor } from "./shared/permissions.js";
 
 const problem = (status, message, code = "Error") => Object.assign(new Error(message), { status, code });
@@ -36,7 +37,7 @@ export function createRealSignIn({ origin, service, sessions, identity, opening,
     ({ "set-cookie": `${name}=${value}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Strict${local ? "" : "; Secure"}` });
   const notOpen = () => opening.state() === NO_NEW_PEOPLE
     ? problem(403, "Talk Soon isn't taking new people right now. Only people who already use it can sign in.", "NotOpen")
-    : problem(403, "We can't sign you in with that account. Talk Soon isn't open to everyone right now. Check the handle and try again.", "NotOpen");
+    : problem(403, "We can't sign you in with that account. Talk Soon isn't open to everyone right now. If you were invited, check the handle.", "NotOpen");
   const mayUse = (did) => {
     if (!opening.mayUse(did)) throw notOpen();
   };
@@ -56,7 +57,10 @@ export function createRealSignIn({ origin, service, sessions, identity, opening,
     "GET /api/sign-in": async () => ({ value: { clientId: metadata.client_id, service, plcUrl, local } }),
     // Before anyone is sent to their account host.
     "POST /api/sign-in": async (request, { who }) => {
-      const did = await identity.find(who);
+      const typed = tidyHandle(who);
+      if (!typed.startsWith("did:") && (!typed.includes(".") || typed.includes("@")))
+        throw problem(400, "Type your full handle, like name.bsky.social.", "NotAHandle");
+      const did = await identity.find(typed);
       if (!did && onlyListed()) throw notOpen();
       if (!did) throw problem(404, "We couldn't find that account. Check the handle and try again.", "NotFound");
       mayTry(did);
@@ -97,13 +101,17 @@ export function createRealSignIn({ origin, service, sessions, identity, opening,
     }])),
     // Checked on every request. The page says who it thinks is signed in, because
     // two tabs share one cookie and could be different people.
-    caller(request) {
+    // `always` also gives someone who can't use the site now: see mayUse.
+    caller(request, always = false) {
       if (request.method !== "GET") fromOurPage(request);
       const did = sessions.who(cookieOf(request));
       if (!did || request.headers.get("x-person") !== did) throw problem(401, "Sign in again.", "SignInAgain");
-      mayUse(did);
+      if (!always) mayUse(did);
       return did;
     },
+    // Refuses someone who can't use the site now. They can still see their settings,
+    // turn things off and delete their account.
+    mayUse,
     async prove(request, did, path, input) {
       if (!needsProof(request.method, path, input)) return;
       await sessions.check(request.headers.get("x-sign-in-proof") ?? "", (from) => {

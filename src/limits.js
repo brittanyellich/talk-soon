@@ -10,8 +10,9 @@ const DAY = 24 * HOUR;
 
 // How many a minute. On Cloudflare, the wrangler files have the same numbers.
 export const LIMITS = {
-  SIGN_IN_STARTS: 10,
-  SIGN_IN_FINISHES: 20,
+  SIGN_IN_STARTS: 30,
+  SIGN_IN_FINISHES: 60,
+  DM_CHECKS: 10,
   ACCOUNT_REQUESTS: 300,
   ALL_REQUESTS: 600,
 };
@@ -19,6 +20,9 @@ const SIGN_INS = {
   "POST /api/sign-in": "SIGN_IN_STARTS",
   "POST /api/session": "SIGN_IN_FINISHES",
 };
+// Turning things off and deleting always work, whatever else is limited or closed.
+export const turnsOff = (method, path, input) =>
+  method === "DELETE" || (method === "PUT" && SWITCHES.includes(path) && input?.on === false);
 const SWITCHES = ["/api/delivery", "/api/dm", "/api/reminder/on", "/api/admin/switch"];
 
 // `retryAfter` is in seconds.
@@ -73,13 +77,12 @@ export function createLimits({ counters, log = console.error }) {
     // For someone signed in, once we know what they're asking for. Turning
     // things off, deleting and signing out always get through.
     async account(did, method, path, input) {
-      if (method === "DELETE" || (method === "PUT" && SWITCHES.includes(path) && input?.on === false)) return;
+      if (turnsOff(method, path, input)) return;
       if ((await allowed("ACCOUNT_REQUESTS", did)) === false) throw refuse();
       if (method !== "PUT" || path !== "/api/dm") return;
       // Turning DMs on asks Bluesky about their chat settings, so it has a
-      // smaller limit: 10 a minute for each person. An account's DID never
-      // looks like an internet address, so it can share that counter.
-      const fine = await allowed("SIGN_IN_STARTS", did);
+      // smaller limit for each person.
+      const fine = await allowed("DM_CHECKS", did);
       if (fine === false) throw refuse();
       if (!fine)
         throw Object.assign(new Error("We can't check your Bluesky chat settings right now. Try again later."), { status: 503, code: "TryLater" });
@@ -115,8 +118,8 @@ const CONFIRMATIONS = [
   { column: "person", most: 5, within: DAY },
   { column: "address", most: 3, within: DAY },
 ];
-// For the whole site. Never more than half of what the email service sends in a
-// day, so there's always room for reminders.
+// For the whole site, in a day: three quarters of what the email service sends, so
+// there's always room for reminders. This is for when we don't know what it sends.
 const EVERYONE = 100;
 
 const isLimit = (value) => Number.isSafeInteger(value) && value > 0;
@@ -136,11 +139,11 @@ const allEmailFree = (db, { now, emailsPerDay, needed }) => isLimit(emailsPerDay
 // before the ledger hears about the new address: after that, a refusal would
 // lose the old one. `hash(label, value)` can't be async, because `together`
 // can't wait. `emailsPerDay` is the email service's limit. If that's missing or
-// makes no sense, the limit for the whole site is still 100. `replaces` is for a
+// makes no sense, the limit for the whole site is 100. `replaces` is for a
 // change that also tells an old address, so there has to be room for both.
 // Returns what to give `countedNow` when each one is handed over.
 export function countConfirmation(db, { did, email, now, hash, emailsPerDay, replaces = false, dms = false }) {
-  const half = isLimit(emailsPerDay) ? Math.max(1, Math.floor(emailsPerDay / 2)) : EVERYONE;
+  const everyone = isLimit(emailsPerDay) ? Math.max(1, Math.floor(emailsPerDay * 3 / 4)) : EVERYONE;
   const row = {
     person: hash("confirmation-email/person", did),
     address: hash("confirmation-email/address", email.trim().toLowerCase()),
@@ -157,7 +160,7 @@ export function countConfirmation(db, { did, email, now, hash, emailsPerDay, rep
   });
   const needed = replaces ? 2 : 1;
   const site = Math.max(
-    filledUntil(db, "SELECT sent FROM confirmation_emails", Math.min(EVERYONE, half), now, needed),
+    filledUntil(db, "SELECT sent FROM confirmation_emails", everyone, now, needed),
     allEmailFree(db, { now, emailsPerDay, needed }));
   const wait = Math.max(site, ...free) - now;
   if (wait > 0) {

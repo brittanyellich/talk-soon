@@ -1,6 +1,7 @@
 import { createAgentGuide } from "./agent-guide.js";
 import { onlyThisComputer } from "./addresses.js";
 import { answer } from "./mcp.js";
+import { turnsOff } from "./limits.js";
 import { pageFor } from "./page.js";
 import { answerUnsubscribe, UNSUBSCRIBE } from "./unsubscribe.js";
 
@@ -299,9 +300,12 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     }
     if (Object.hasOwn(open, route)) return reply(200, await open[route](await body(request)));
     if (Object.hasOwn(routes, route)) {
-      const did = signIn.caller(request);
+      const did = signIn.caller(request, true);
       return reply(200, await reminders.during(did, async ({ undone }) => {
         const input = await body(request);
+        // Even when the site isn't open to them, nobody is stuck with reminders they
+        // can't stop, or an account they can't delete.
+        if (route !== "GET /api/settings" && !turnsOff(request.method, path, input)) signIn.mayUse?.(did);
         // Before checking a proof, because that asks another server.
         await limits?.account(did, request.method, path, input);
         await signIn.prove?.(request, did, path, input);
