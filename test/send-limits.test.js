@@ -391,3 +391,18 @@ test("an address that isn't on the list doesn't use up a confirmation email", as
   s.unlisted.clear();
   await s.email(robin, "robin@example.com");
 });
+
+test("being over the limit doesn't bring a later try forward", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 22);
+  await s.at(NINE);
+  assert.equal(s.sent(), 20);
+  const [first, second] = s.db.all("SELECT letter FROM deliveries WHERE status = 'pending' ORDER BY letter");
+  s.db.run("UPDATE deliveries SET next_try = ? WHERE letter = ?", NINE + MINUTE, first.letter);
+  s.db.run("UPDATE deliveries SET next_try = ? WHERE letter = ?", NINE + 2 * DAY, second.letter);
+  await s.at(NINE + MINUTE);
+  assert.deepEqual(
+    s.db.all("SELECT next_try FROM deliveries WHERE status = 'pending' ORDER BY next_try").map((r) => r.next_try),
+    [NINE + DAY, NINE + 2 * DAY]);
+});
