@@ -76,7 +76,7 @@ One switch stops every DM and email and keeps the person's choices. Everything q
 
 [Other apps can deliver the letters](records.md).
 
-The newest choice wins. If a request to turn something on is still arriving when a newer one turns it off, the older one is refused. The same goes for an email address or a letter's reminder that was just removed.
+The newest choice wins. If a request to turn something on is still arriving when a newer one turns it off, the older one is refused. The same goes for an email address or a letter's reminder that was just removed. If delivery is turned off or the account is deleted while an email address is being changed, any message about the change that hasn't gone out yet is stopped too, even if the person turns delivery on or comes back a moment later.
 
 ### Deleting a Talk Soon account
 
@@ -96,7 +96,7 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 1. Each letter and channel has one delivery row, and the row is marked "sending" before anything is sent.
 2. Right before a message leaves, the sender checks once more that the person still wants it.
-3. If there's no clear answer, or the app stops partway, we look for the message: right away, 10 minutes later, and an hour after that. For a DM, we look in the app account's own conversation. For email, it depends on what the provider lets us ask.
+3. If there's no clear answer, or the app stops partway, we look for the message: right away, 10 minutes later, and an hour after that. For a DM, we look in the app account's own conversation. Cloudflare has no way to look up an email, so those go straight to "not sure" once the looks are used up.
 4. If we find it, it's marked sent. If we don't, it's marked "not sure" and never sent again, because not finding a message doesn't prove it wasn't sent. So a crash at the wrong moment can lose a nudge, but not repeat one. The letter still shows as arrived in the app.
 5. Only a clear refusal is tried again. Each attempt has its own ID, so a late answer can't change a newer one.
 6. After downtime, everything due goes out once, late.
@@ -112,18 +112,31 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 Off unless the person adds an address and confirms it from a link. Opening the link only shows a button, because mail scanners open links. Removing the address deletes it.
 
-There are three emails: a letter is ready, confirm your address, and your address was changed (sent to the old one). They're designed in `src/emails.js` but not connected to sending yet.
+There are three emails: a letter is ready, confirm your address, and your address was changed (sent to the old one). Their words and design are in `src/emails.js`. `src/email-sender.js` sends them through Cloudflare. So far it has only been tested with a made-up version of Cloudflare, and nothing uses it yet.
 
 - **Pictures travel inside the email** as attachments shown in place. Loading them from our server would tell us when someone opened it, and possibly their IP address. Many mail apps also block pictures from outside. This adds about 70 KB to the letter email and 6 KB to the others.
 - **No tracking.** Each email loads nothing and links only to Talk Soon. The provider's open and click tracking must be off.
 - **No letter text**, and nothing that hints at it. The letter link holds the letter's key, which only works for someone signed in to that account. The confirmation and unsubscribe links are private to one person.
 - **The new address is never shown** in the email to the old one.
 
-Before connecting them:
+- **The old address hears about a change first,** and gets one try. We don't keep it, so we can't try again later.
+- **No date.** The server doesn't store when a letter was written, so the email leaves it out.
 
-- The server doesn't store when a letter was written, so the email leaves the date out unless it's given one.
-- The unsubscribe link needs a page that works without signing in. Like confirming, opening it should only show a button.
-- The old address has to be read before a change replaces it.
+What we do with each answer from Cloudflare:
+
+| Answer | What happens |
+|---|---|
+| Accepted, with a message ID | Sent |
+| A rate or daily limit, or our account or domain isn't ready | Not sent. The error says how long to wait |
+| The address is blocked or refused, or the email isn't valid | Failed, and not tried again |
+| We couldn't put the email together, so nothing was handed over | Not sent, and tried again later |
+| Anything else, or no answer in 30 seconds | "Not sure", and never sent again |
+
+- Cloudflare's "Drop suppressed recipients" setting must stay off. With it on, an email to a blocked address might look like it was sent.
+- A site that isn't the live one has to say which address it may email. The sender refuses every other one.
+- With email on, the app won't start unless its own address is https, or this computer.
+
+Before real emails go out, each one needs an unsubscribe link that works without signing in. Like confirming, opening it should only show a button. For now the link goes to Settings.
 
 ## Agents
 

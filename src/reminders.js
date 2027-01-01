@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createChoices } from "./choices.js";
+import * as emails from "./emails.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 
@@ -54,6 +55,8 @@ export function createReminders({
       log(text);
     } catch {}
   };
+  // Better not to start than to find out when a letter is due.
+  if (email) emails.link(`${appUrl}/`);
   const canSend = { dm: !!dm, email: !!email };
   // A site that can't send still has Admin's test letters. They go to this,
   // which does nothing, so they can't reach anyone.
@@ -383,12 +386,23 @@ export function createReminders({
       const { asked, askLedger, stillAllowed } = permission(row, to);
       let sent = false;
       let problem;
+      let design;
       try {
+        design = row.channel === "email" && emails.letterReady({
+          openUrl: `${appUrl}/#/letter/${row.letter}`,
+          unsubscribeUrl: `${appUrl}/#/settings/reminders`,
+          test: !!row.test,
+        });
+      } catch {
+        problem = { refused: true, code: "NotReady" }; // Nothing was handed over.
+      }
+      if (!problem) try {
         await senders[row.channel].send({
           key: keyOf(row),
           to,
           askLedger,
           stillAllowed,
+          ...(design && { email: design }),
           text: `${row.test ? "[Test] " : ""}Told you we'd talk soon. A letter from your past self is ready to open: ${appUrl}/#/letter/${row.letter}`,
         });
         sent = true;
@@ -463,6 +477,7 @@ export function createReminders({
     // Everything older than the deletion. If they've already come back, what
     // they chose since then stays.
     account: ({ did }) => (version) => {
+      stopped(did, "deleted");
       q("DELETE FROM choices WHERE did = ? AND (restore, count) < (?, ?)").run(did, ...version);
       q("DELETE FROM reminders WHERE did = ? AND (made_restore, made_count) < (?, ?)").run(did, ...version);
       q(`DELETE FROM deliveries WHERE did = ? AND NOT EXISTS
@@ -503,6 +518,20 @@ export function createReminders({
   const stopSending = (did, channels) => {
     for (const channel of channels)
       q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND channel = ? AND status = 'sending'").run(did, channel);
+  };
+  const cantEmail = () => new ReminderError(503, "We can't send emails right now. Try again later.");
+  // For an email that isn't a reminder, so the ledger has nothing to claim. But
+  // sending has to be on. `allowed` is checked right before it goes.
+  const sendNow = ({ allowed, ...message }) => {
+    let sending = false;
+    return email.send({
+      ...message,
+      async askLedger() {
+        sending = (await choices.ask("switches")).sending.on === true;
+        if (!sending) throw cantEmail();
+      },
+      stillAllowed: () => sending && allowed(),
+    });
   };
   const changedMeanwhile = () => new ReminderError(409, "Your settings changed while we were checking. Try again.");
 
@@ -637,30 +666,75 @@ export function createReminders({
       const p = person(did);
       if (p && !p.delivery) throw new ReminderError(409, "Turn delivery back on first.");
       if (p?.confirmed && p.email === value) return settings(did);
-      stopSending(did, ["email"]);
-      const token = randomBytes(32).toString("base64url");
-      const saved = await change({ did, kind: "address", value: "changed", version: await choices.version() }, () => {
-        q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
-           ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
-             token = excluded.token, token_ends = excluded.token_ends`).run(
-          did, value, hash(token), now() + CONFIRM_FOR);
-        tidy(did);
+      return during(did, async (request) => {
+        const token = randomBytes(32).toString("base64url");
+        const confirmUrl = `${appUrl}/#/confirm/${token}`;
+        // Before anything changes, in case there's a problem with them.
+        let designs;
+        try {
+          designs = {
+            changed: emails.addressChanged({ settingsUrl: `${appUrl}/#/settings/reminders` }),
+            confirm: emails.confirmEmail({ confirmUrl }),
+          };
+        } catch {
+          throw cantEmail();
+        }
+        stopSending(did, ["email"]);
+        let before = null; // The confirmed address this replaces.
+        // Everything here waits for something. Turning delivery off or deleting the
+        // account meanwhile ends it, even if they've turned it on or come back since.
+        const stoppedBy = (...what) => ["account", "delivery", ...what].some((w) => request.stopped.has(w));
+        const ended = (...what) => person(did)?.delivery !== 1 || stoppedBy(...what);
+        const version = await choices.version();
+        if (stoppedBy("email")) throw changedMeanwhile();
+        let kept = false;
+        const saved = await change({ did, kind: "address", value: "changed", version }, () => {
+          const old = person(did);
+          // Ended while the ledger was saving it, so keep the address they had.
+          // Its version is still saved, so this and the ledger agree.
+          kept = old?.delivery === 0 || stoppedBy();
+          if (kept) return;
+          before = old?.confirmed ? old.email : null;
+          q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
+             ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
+               token = excluded.token, token_ends = excluded.token_ends`).run(
+            did, value, hash(token), now() + CONFIRM_FOR);
+          tidy(did);
+        });
+        if (!saved || kept) throw changedMeanwhile();
+        // First, and whether or not the new address works: someone else may have
+        // done this. We don't keep the old address, so there's only one try.
+        if (before !== null && before !== value)
+          try {
+            await sendNow({
+              key: `changed/${hash(token)}`,
+              to: before,
+              // `deleted` is for a deletion from before this, saved here since.
+              allowed: () => !ended("deleted"),
+              email: designs.changed,
+              text: "Your Talk Soon email address was changed. We won't send letter reminders to this address anymore.",
+            });
+          } catch (error) {
+            note(`email: couldn't tell an old address (${error?.code ?? "no clear answer"})`);
+          }
+        try {
+          await sendNow({
+            key: `confirm/${hash(token)}`,
+            to: value,
+            allowed: () => !ended("email") && person(did).token === hash(token), // Only the newest link.
+            email: designs.confirm,
+            text: `Confirm this address for Talk Soon reminders: ${confirmUrl}`,
+          });
+        } catch (error) {
+          if (error?.status) throw error;
+          note(`email: couldn't send a confirmation (${error?.code ?? (error?.stopped ? "stopped" : "no clear answer")})`);
+          if (error?.stopped) throw changedMeanwhile();
+          if (error?.final) throw new ReminderError(409, "We couldn't send an email to that address. Check it for typos, or try a different one.");
+          if (error?.refused) throw cantEmail();
+          throw new ReminderError(503, "We're not sure your confirmation email was sent. Check your inbox, and try again if it isn't there in a few minutes.");
+        }
+        return settings(did);
       });
-      if (!saved) throw changedMeanwhile();
-      let sending = false;
-      await email.send({
-        key: `confirm/${hash(token)}`,
-        to: value,
-        // No reminder, so there's nothing to claim. But sending has to be on, and
-        // this has to be the newest link.
-        async askLedger() {
-          sending = (await choices.ask("switches")).sending.on === true;
-          if (!sending) throw new ReminderError(503, "We can't send emails right now. Try again later.");
-        },
-        stillAllowed: () => sending && person(did)?.token === hash(token),
-        text: `Confirm this address for Talk Soon reminders: ${appUrl}/#/confirm/${token}`,
-      });
-      return settings(did);
     },
 
     confirmEmail(token) {

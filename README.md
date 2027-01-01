@@ -58,6 +58,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 - `src/schema.js` and `src/node-database.js`: its tables, and the SQLite file they live in locally
 - `src/cloudflare-database.js`: the same database on Cloudflare. Only tests use it so far
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
+- `src/email-sender.js`: sends them through Cloudflare. Only tests use it so far
 - `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in. `npm run real` uses it in place of the made-up one. So far it has only been tested with made-up accounts
 - `src/limits.js`: limits on requests, sign-ins and confirmation emails. Nothing uses them yet
