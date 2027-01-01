@@ -13,6 +13,14 @@
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
+/* The same colours for browsers without light-dark(), such as iOS before 17.5. */
+@supports not (color: light-dark(red, red)) {
+  :root { --bg: #f8f4eb; --paper: #fffdf6; --ink: #302920; --soft: #695b49; --line: #d6cbb7; --accent: #99372a; --mail: #edf0e9; --postal: #496679; --on-accent: #ffffff; }
+  :root[data-theme="dark"] { --bg: #1d1b18; --paper: #292622; --ink: #f0e9dc; --soft: #d0c2af; --line: #554d41; --accent: #f0998c; --mail: #242f30; --postal: #bdd6e4; --on-accent: #2a100c; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #1d1b18; --paper: #292622; --ink: #f0e9dc; --soft: #d0c2af; --line: #554d41; --accent: #f0998c; --mail: #242f30; --postal: #bdd6e4; --on-accent: #2a100c; }
+  }
+}
 * { box-sizing: border-box; }
 body {
   margin: 0 auto;

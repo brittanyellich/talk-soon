@@ -220,8 +220,12 @@ test("only invited people can sign in, and an invitation can be taken back", asy
   assert.deepEqual((await call("POST", "/api/sign-in", { input: { who: "robin.test" } })).body, { did: ROBIN });
   assert.equal((await call("POST", "/api/session", { input: { token: await token(SAM) } })).status, 403);
   const robin = await signIn(ROBIN);
+  invited.add(SAM); // An admin.
+  const sam = await signIn(SAM);
+  assert.equal((await call("GET", "/api/admin", { as: SAM, cookie: sam })).status, 200);
   invited.clear();
-  assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie: robin })).status, 403);
+  assert.equal((await call("GET", "/api/admin", { as: SAM, cookie: sam })).status, 404);
+  assert.equal((await call("PUT", "/api/delivery", { as: ROBIN, cookie: robin, input: { on: true } })).status, 403);
 });
 
 test("everyone who isn't invited gets exactly the same answer, whether or not they exist", async (t) => {
@@ -249,8 +253,13 @@ test("everyone who isn't invited gets exactly the same answer, whether or not th
   for (const who of [
     "nobody.example.com", ...["broken", "moved", "silent", "endless", "nonsense"].map((name) => `${name}.example.com`),
     stranger, "did:plc:" + "d5".repeat(12), "did:web:nobody.example.com", "did:plc:short", "did:key:zMadeUp",
-    "not a handle", "localhost", "10.0.0.1", "", undefined, null, 7, {}, ["robin.test"],
+    "10.0.0.1", ["robin.test"],
   ]) assert.deepEqual(await refused("/api/sign-in", { who }), first, `${JSON.stringify(who)}`);
+  // What can't be a whole handle isn't looked up, so this says nothing about anyone.
+  const notOne = await refused("/api/sign-in", { who: "robin" });
+  assert.deepEqual([notOne.status, JSON.parse(notOne.body).message], [400, "Type your full handle, like name.bsky.social."]);
+  for (const who of ["sam", "@robin", "not a handle", "localhost", "robin@example.com", "@robin@example.com", "", undefined, null, 7, {}])
+    assert.deepEqual(await refused("/api/sign-in", { who }), notOne, `${JSON.stringify(who)}`);
   // And again after they've been to their host.
   assert.deepEqual(await refused("/api/session", { token: await token(SAM) }), first);
   identity.find = unfound;
@@ -263,6 +272,12 @@ test("once it's open to everyone, a handle we can't find gets its own answer", a
   const request = new Request("https://talksoon.at/api/sign-in", { method: "POST", headers: { origin: "https://talksoon.at" } });
   assert.deepEqual(await routes["POST /api/sign-in"](request, { who: "sam.test" }), { value: { did: SAM } });
   await assert.rejects(routes["POST /api/sign-in"](request, { who: "typo.test" }), { status: 404, code: "NotFound" });
+});
+
+test("a pasted handle works with what some apps put around it", async (t) => {
+  const { call } = await app(t);
+  for (const who of ["\u2068@robin.test\u2069", "\u202a@robin.test\u202c", "@\u200erobin.test\u200b", " robin.test\n", "\ufeffrobin.test"])
+    assert.deepEqual((await call("POST", "/api/sign-in", { input: { who } })).body, { did: ROBIN }, JSON.stringify(who));
 });
 
 test("when no new people can join, trying handles doesn't say who uses Talk Soon", async (t) => {
@@ -281,7 +296,8 @@ test("when no new people can join, trying handles doesn't say who uses Talk Soon
   const { status, body } = await call("POST", "/api/session", { input: { token: await token(SAM) } });
   assert.deepEqual([status, body.error], [403, "NotOpen"]);
   assert.match(body.message, /isn't taking new people/);
-  assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie: robin })).status, 200);
+  const robins = () => call("GET", "/api/reminders", { as: ROBIN, cookie: robin });
+  assert.equal((await robins()).status, 200);
   // Changed while we were looking them up.
   now = "yes";
   const { person } = identity;
@@ -289,7 +305,7 @@ test("when no new people can join, trying handles doesn't say who uses Talk Soon
   const late = await call("POST", "/api/session", { input: { token: await token(SAM) } });
   assert.deepEqual([late.status, late.cookie], [403, null]);
   assert.match(late.body.message, /isn't open to everyone/);
-  assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie: robin })).status, 403);
+  assert.equal((await robins()).status, 403);
   assert.equal(sessions.who(robin.split("=")[1]), ROBIN, "it works again once the setting is back");
 });
 
@@ -450,17 +466,17 @@ test("signing in over and over is refused before anything is looked up", async (
   const { find } = identity;
   identity.find = (who) => (looked++, find(who));
   const start = (headers) => call("POST", "/api/sign-in", { input: { who: "robin.test" }, headers });
-  for (let i = 0; i < 10; i++) assert.equal((await start()).status, 200);
+  for (let i = 0; i < 30; i++) assert.equal((await start()).status, 200);
   // Saying it comes from somewhere else doesn't help.
   for (const headers of [{}, { "cf-connecting-ip": "192.0.2.9" }, { "x-forwarded-for": "192.0.2.9" }]) {
     const { status, body, headers: answer } = await start(headers);
     assert.deepEqual([status, body.error, answer.get("retry-after")], [429, "TooManyTries", "60"]);
   }
-  assert.equal(looked, 10);
+  assert.equal(looked, 30);
 
   // Finishing is counted on its own, and a wrong token counts too.
   const cookie = await signIn(ROBIN);
-  for (let i = 0; i < 19; i++) assert.equal((await call("POST", "/api/session", { input: { token: "made-up" } })).status, 401);
+  for (let i = 0; i < 59; i++) assert.equal((await call("POST", "/api/session", { input: { token: "made-up" } })).status, 401);
   assert.equal((await call("POST", "/api/session", { input: { token: await token() } })).status, 429);
   // Whoever is signed in already can carry on, and sign out.
   assert.equal((await call("GET", "/api/settings", { as: ROBIN, cookie })).status, 200);

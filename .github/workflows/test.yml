@@ -21,6 +21,9 @@ jobs:
       - run: npm run build
       - run: npm run build:site
       - run: npm test
+      # Our tests run on Node. This starts the built site on Cloudflare's runtime.
+      - run: node scripts/build-cloudflare-tests.js
+      - run: node test/cloudflare/start-site.js starts
   # The same checks a deploy does first, with no secrets. It shows the fingerprint
   # of what GitHub builds, so it can be compared with a build made elsewhere.
   fingerprint:

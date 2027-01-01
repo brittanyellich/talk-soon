@@ -87,6 +87,8 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 
 `node test/cloudflare/ask.js` prints the results. `redirects` checks that nothing we send follows a redirect, so run it again whenever the compatibility date or `workerd` changes. `shared-tests.capnp` runs the database, ledger, DM and reminder tests, with the ledger in a Durable Object of its own.
 
+`node test/cloudflare/start-site.js` starts the whole site after the two builds in step 1 below, and checks that it answers, and it runs for every pull request.
+
 `test/cloudflare/site-steps.js` uses the whole site, and starts the runtime again between its four steps to see that a pause survives:
 
 1. Run `npm run build:site`, then `node scripts/build-cloudflare-tests.js`.
