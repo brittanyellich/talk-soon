@@ -209,6 +209,7 @@ function app({ appUrl = "http://localhost:1" } = {}) {
   const { ledger } = openLocalLedger({ now });
   const log = [];
   const reminders = createReminders({
+    startOn: true,
     db, now, ledger, appUrl, keyed: (label, value) => `${label} ${value}`, log: (line) => log.push(line),
     senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
   });
@@ -221,6 +222,7 @@ function app({ appUrl = "http://localhost:1" } = {}) {
   const fail = (code) => { binding.answer = async () => { throw refusal(code); }; };
   const work = () => { binding.answer = () => ({ messageId: "made-up" }); };
   const restart = () => createReminders({
+    startOn: true,
     db, now, ledger, appUrl, keyed: (label, value) => `${label} ${value}`, senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
   });
   return { time, db, ledger, log, binding, reminders, sent, confirm, row, fail, work, restart };
@@ -309,7 +311,7 @@ test("someone is told what happened when a confirmation can't be sent", async ()
   assert.equal(s.reminders.settings(robin).emailConfirmed, false);
   s.time.now += 24 * HOUR; // Past the limit on confirmation emails.
   const before = s.sent().length;
-  s.ledger.setSwitch("sending", false);
+  await s.reminders.setSwitch("sending", false);
   s.work();
   await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status: 503, message: /can't send emails right now/ });
   assert.equal(s.sent().length, before);
@@ -319,6 +321,7 @@ test("someone is told what happened when a confirmation can't be sent", async ()
 test("only the newest confirmation goes out, and none after the account is deleted", async () => {
   for (const meanwhile of [(r) => r.setEmail(robin, "second@example.com"), (r) => r.forget(robin)]) {
     const s = app();
+    await s.reminders.ready(); // That asks about the switches too.
     const { switches } = s.ledger;
     let first = true;
     s.ledger.switches = async () => {
@@ -355,6 +358,7 @@ test("turning delivery off or deleting the account ends an address change, even 
   for (const meanwhile of [(r) => r.setDelivery(robin, false), offAndOn, (r) => r.forget(robin), deletedAndBack]) {
     // With no old address, while the confirmation waits.
     const s = app();
+    await s.reminders.ready();
     whileAsked(s, 1, meanwhile);
     await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status: 409, message: /changed while/ });
     assert.equal(s.sent().length, 0);
@@ -459,6 +463,7 @@ test("a deletion stops the emails as soon as it's asked for", async () => {
 test("with email on, a wrong site address stops the app from starting", () => {
   for (const appUrl of ["http://wrong.example", "talksoon.at", "", undefined])
     assert.throws(() => createReminders({
+    startOn: true,
       db: openDatabase(), now: () => NINE, ledger: openLocalLedger({ now: () => NINE }).ledger, appUrl, keyed: () => "made-up",
       senders: { email: createEmailSender({ binding: fakeBinding(), allowed: () => true }) },
     }), /https|Invalid URL/);

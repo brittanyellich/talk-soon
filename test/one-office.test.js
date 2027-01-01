@@ -30,7 +30,8 @@ function setup(t) {
     s.open.push(db);
     return { db, ledger: createLedger({ db, now, key: "made-up key ".repeat(4) }) };
   };
-  s.office = (name, { ledger }) => {
+  // Each would send if it could, unless it says otherwise.
+  s.office = (name, { ledger }, startOn = true) => {
     const db = openDatabase(join(dir, name));
     s.open.push(db);
     const over = { meet: async (id) => {
@@ -39,7 +40,7 @@ function setup(t) {
       if (s.lose.meet === "answer") throw new Error("Lost");
       return answer;
     } };
-    const reminders = createReminders({ db, now, ledger: { ...ledger, ...over }, senders: s.senders, appUrl: "http://localhost:1" });
+    const reminders = createReminders({ startOn, db, now, ledger: { ...ledger, ...over }, senders: s.senders, appUrl: "http://localhost:1" });
     return { db, reminders, id: () => db.get("SELECT id FROM office").id };
   };
   s.sent = () => s.senders.outbox().length;
@@ -124,13 +125,13 @@ test("the ledger is lost: the office stays closed, and a new ledger doesn't take
 test("both are new: it opens, with sending off until someone turns it on", async (t) => {
   const s = setup(t);
   const both = s.newLedger("ledger.db");
-  const { reminders } = s.office("office.db", both);
+  const { reminders } = s.office("office.db", both, false);
   await reminders.setDm(robin, true);
   await reminders.set(robin, KEYS[0], when);
   s.now = NINE;
   await reminders.tick();
   assert.equal(s.sent(), 0);
-  for (const name of ["sending", "dms"]) both.ledger.setSwitch(name, true);
+  for (const name of ["sending", "dms"]) assert.deepEqual(await reminders.setSwitch(name, true), { on: true, saved: true });
   s.now += DAY;
   await reminders.tick();
   assert.equal(s.sent(), 1);
@@ -172,7 +173,6 @@ test("an old office that's still running stops when the ledger belongs to anothe
   const s = setup(t);
   const ledger = s.newLedger("ledger.db");
   const { reminders } = s.office("office.db", ledger);
-  for (const name of ["sending", "dms"]) ledger.ledger.setSwitch(name, true);
   await reminders.setDm(robin, true);
   await reminders.set(robin, KEYS[0], when);
   ledger.db.run("UPDATE state SET office = 'another'");

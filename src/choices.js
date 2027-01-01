@@ -17,7 +17,8 @@ const AT_ONCE = 200;
 const tryLater = (message) => Object.assign(new Error(message), { status: 503, code: "TryLater" });
 const versionOf = (row) => [row.restore, row.count];
 
-export function createChoices({ db, now, ledger }) {
+// `opened` runs once the ledger has let us in, before anything else can happen.
+export function createChoices({ db, now, ledger, opened = async () => {} }) {
   // Waits a few seconds for the ledger. Throws if it doesn't answer, which
   // doesn't mean it did nothing.
   async function within(question) {
@@ -65,6 +66,7 @@ export function createChoices({ db, now, ledger }) {
     // A new database starts with a new ledger.
     if (restore === 1 && !restoring) db.run("UPDATE office SET restore = 1 WHERE restore = 0");
     if (restoring || restore !== office().restore) throw closed();
+    await opened();
   }
   const closed = () => tryLater("Talk Soon is closed while we fix something. Your letters are safe in your account.");
 

@@ -72,6 +72,19 @@ A reminder is finished once its letter is due, or when the person turns that let
 
 If someone has delivery off, or has no DM or confirmed email turned on, the server keeps no letter dates for them. When they confirm an address, the app adds their future letters. If they confirm in a browser where they aren't signed in, that happens the next time they open the app, so the confirmation page has to say so.
 
+### Pausing for everyone
+
+Two switches stop sending for everyone: one for everything, one only for DMs. A new site starts with both off.
+
+- **Pausing** is saved in the office first. From then on nothing more is handed to Bluesky or the email provider, even something the ledger had already allowed. It works even if the ledger can't be asked, and the ledger is told once it can be. A message already handed over can't be called back.
+- **Turning on** goes the other way: the office only does it once the ledger has answered. If anything goes wrong, it stays paused.
+- Every change has a number that goes up, and the ledger ignores any that aren't newer. So turning on can't arrive late and undo a newer pause.
+- A message notes the numbers when it starts. If they're different at the last check, it isn't sent, even if everything is on again. It goes out on a later try.
+- If the office and the ledger ever disagree, it's paused until an admin turns it on again.
+- `FORCE_OFF` is a setting that pauses everything from outside the app. It stays paused after that's removed.
+
+While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
+
 ### If a database is lost
 
 There are two: the main one (the office), and a small one (the ledger) that remembers what was turned off, deleted or sent. Nothing goes out unless both agree.
