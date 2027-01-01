@@ -683,11 +683,17 @@ export function createReminders({
         let before = null; // The confirmed address this replaces.
         // Everything here waits for something. Turning delivery off or deleting the
         // account meanwhile ends it, even if they've turned it on or come back since.
-        const ended = (...what) => !person(did)?.delivery || ["account", "delivery", ...what].some((w) => request.stopped.has(w));
+        const stoppedBy = (...what) => ["account", "delivery", ...what].some((w) => request.stopped.has(w));
+        const ended = (...what) => person(did)?.delivery !== 1 || stoppedBy(...what);
         const version = await choices.version();
-        if (["account", "delivery", "email"].some((what) => request.stopped.has(what))) throw changedMeanwhile();
+        if (stoppedBy("email")) throw changedMeanwhile();
+        let kept = false;
         const saved = await change({ did, kind: "address", value: "changed", version }, () => {
           const old = person(did);
+          // Ended while the ledger was saving it, so keep the address they had.
+          // Its version is still saved, so this and the ledger agree.
+          kept = old?.delivery === 0 || stoppedBy();
+          if (kept) return;
           before = old?.confirmed ? old.email : null;
           q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
              ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
@@ -695,7 +701,7 @@ export function createReminders({
             did, value, hash(token), now() + CONFIRM_FOR);
           tidy(did);
         });
-        if (!saved) throw changedMeanwhile();
+        if (!saved || kept) throw changedMeanwhile();
         // First, and whether or not the new address works: someone else may have
         // done this. We don't keep the old address, so there's only one try.
         if (before !== null && before !== value)

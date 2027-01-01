@@ -220,7 +220,10 @@ function app({ appUrl = "http://localhost:1" } = {}) {
   const row = (letter, did = robin) => ({ ...db.get("SELECT status, reason, tries, next_try FROM deliveries WHERE did = ? AND letter = ?", did, letter) });
   const fail = (code) => { binding.answer = async () => { throw refusal(code); }; };
   const work = () => { binding.answer = () => ({ messageId: "made-up" }); };
-  return { time, db, ledger, log, binding, reminders, sent, confirm, row, fail, work };
+  const restart = () => createReminders({
+    db, now, ledger, appUrl, senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
+  });
+  return { time, db, ledger, log, binding, reminders, sent, confirm, row, fail, work, restart };
 }
 const reminded = (s) => s.sent().filter((m) => m.subject.includes("Told you we'd talk soon."));
 
@@ -481,4 +484,106 @@ test("an email that can't be put together counts as not sent, and goes out once 
   }
   assert.equal(reminded(s).length, 1);
   assert.equal(s.row(KEYS[0]).status, "sent");
+});
+
+test("an address change that ends while the ledger saves it keeps the confirmed address, for good", async () => {
+  const off = (r) => r.setDelivery(robin, false);
+  for (const meanwhile of [off, offAndOn]) for (const first of [true, false]) {
+    const s = app();
+    await s.confirm(robin, ADDRESS);
+    const before = s.sent().length;
+    const { record } = s.ledger;
+    s.ledger.record = async (input) => {
+      if (input.kind !== "address") return record(input);
+      s.ledger.record = record;
+      if (first) await meanwhile(s.reminders);
+      const result = await record(input);
+      if (!first) await meanwhile(s.reminders);
+      return result;
+    };
+    await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409, message: /changed while/ });
+    assert.ok(!s.log.some((line) => String(line).includes("confirmation"))); // It didn't even try.
+    const same = (reminders) => {
+      const { email, emailConfirmed } = reminders.settings(robin);
+      assert.deepEqual([email, emailConfirmed], [ADDRESS, true]);
+    };
+    same(s.reminders);
+    // The daily job has nothing to undo, before or after a restart.
+    s.time.now += HOUR;
+    await s.reminders.settleChanges();
+    same(s.reminders);
+    const again = s.restart();
+    await again.start();
+    s.time.now += 24 * HOUR;
+    await again.settleChanges();
+    await again.tick();
+    same(again);
+    assert.equal(s.sent().length, before);
+    // And it still gets reminders.
+    await again.setDelivery(robin, true);
+    await again.set(robin, KEYS[0], when);
+    s.time.now = NINE;
+    await again.tick();
+    assert.deepEqual(reminded(s).map((m) => m.to), [ADDRESS]);
+    assert.equal(s.row(KEYS[0]).status, "sent");
+  }
+});
+
+test("someone new whose first address is stopped while the ledger saves it has none", async () => {
+  const s = app();
+  const { record } = s.ledger;
+  s.ledger.record = async (input) => {
+    if (input.kind === "address") {
+      s.ledger.record = record;
+      await offAndOn(s.reminders);
+    }
+    return record(input);
+  };
+  await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status: 409 });
+  assert.equal(s.reminders.settings(robin).email, null);
+  // Nothing is in the way of trying again.
+  await s.confirm(robin, ADDRESS);
+  assert.equal(s.reminders.settings(robin).emailConfirmed, true);
+});
+
+test("an \"off\" from before an address change, saved while the ledger saves the change, keeps the address", async () => {
+  const s = app();
+  await s.confirm(robin, ADDRESS);
+  const before = s.sent().length;
+  const { record } = s.ledger;
+  let answer;
+  const late = new Promise((resolve) => { answer = resolve; });
+  let turning;
+  s.ledger.record = async (input) => {
+    const result = await record(input);
+    if (input.kind === "delivery") await late;
+    if (input.kind === "address") {
+      answer();
+      await turning;
+    }
+    return result;
+  };
+  turning = s.reminders.setDelivery(robin, false);
+  await new Promise(setImmediate);
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+  s.time.now += HOUR;
+  await s.reminders.settleChanges();
+  const { email, emailConfirmed, delivery } = s.reminders.settings(robin);
+  assert.deepEqual([email, emailConfirmed, delivery], [ADDRESS, true, false]);
+  assert.equal(s.sent().length, before);
+});
+
+test("an address change stopped early never reaches the ledger", async () => {
+  const s = app();
+  await s.confirm(robin, ADDRESS);
+  const { record } = s.ledger;
+  const kinds = [];
+  s.ledger.record = (input) => {
+    kinds.push(input.kind);
+    return record(input);
+  };
+  const changing = assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+  await Promise.all([changing, s.reminders.setDelivery(robin, false)]);
+  assert.deepEqual(kinds, ["delivery"]);
+  assert.equal(s.reminders.settings(robin).email, ADDRESS);
 });
