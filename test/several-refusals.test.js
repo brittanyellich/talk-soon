@@ -530,3 +530,19 @@ test("a pause during the wait wins, and the end of the wait turns nothing on", a
     assert.deepEqual(s.sent().sort(), [..."abcd"]);
   }
 });
+
+test("a DM that failed keeps its place among the 500 waiting for as long as it can come back", async () => {
+  const s = setup();
+  await s.add("a");
+  const keys = Array.from({ length: 500 }, (_, i) => `3kabcdefg${i.toString(5).padStart(4, "0").replace(/./g, (d) => "abcde"[d])}`);
+  const later = { opensOn: "2027-12-31", timeZone: when.timeZone };
+  s.refuse.a = refusal();
+  await s.through(NINE + 12 * HOUR);
+  assert.equal(s.row("a").status, "failed");
+  for (const key of keys.slice(0, 499)) await s.reminders.set(person("a"), key, later);
+  await assert.rejects(s.reminders.set(person("a"), keys[499], later), { code: "TooManyReminders" });
+  // A day after it failed it can't come back, so there's room.
+  await s.through(NINE + 48 * HOUR);
+  await s.reminders.tick();
+  await s.reminders.set(person("a"), keys[499], later);
+});

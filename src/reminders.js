@@ -294,9 +294,11 @@ export function createReminders({
   };
   // Letters that count as waiting: their day hasn't come, or it has and the
   // reminder hasn't gone out, or they're moving to a new day. The last two can
-  // start waiting again, so they keep their place.
+  // start waiting again, so they keep their place. So does a DM that failed but
+  // can still get its tries back: see canComeBack.
   const WAITING = `test = 0 AND (done = 0 OR moving IS NOT NULL OR EXISTS (SELECT 1 FROM deliveries d
-    WHERE d.did = reminders.did AND d.letter = reminders.letter AND d.status IN ('pending', 'sending', 'stopping', 'reporting')))`;
+    WHERE d.did = reminders.did AND d.letter = reminders.letter AND (d.status IN ('pending', 'sending', 'stopping', 'reporting')
+      OR (d.status = 'failed' AND d.refused > 0 AND d.next_try > 0))))`;
   const room = (did) =>
     Math.max(0, MOST_WAITING - q(`SELECT count(*) AS n FROM reminders WHERE did = ? AND ${WAITING}`).get(did).n);
   // One that's already waiting, or whose moment has passed, doesn't need room.
