@@ -110,7 +110,28 @@ test("one person can't reach another's letters", async () => {
 });
 
 test("a host without Spaces gives a clear message", async () => {
-  await assert.rejects(setup(PEOPLE[2].did).letters.list(), /doesn't support private Spaces/);
+  const refused = { code: "NoSpaces", message: /doesn't support private Spaces.*No letter was saved/ };
+  const { letters } = setup(PEOPLE[2].did);
+  await assert.rejects(letters.list(), refused);
+  await assert.rejects(letters.seal(input), refused);
+
+  // Some might only say so when asked to make one.
+  const asked = [];
+  const call = async (_, name) => {
+    asked.push(name.split(".").at(-1));
+    throw Object.assign(new Error("No"), { code: name.endsWith("getSpace") ? "SpaceNotFound" : "MethodNotImplemented" });
+  };
+  await assert.rejects(createLetters({ did: PEOPLE[0].did, call }).seal(input), refused);
+  assert.deepEqual(asked, ["getSpace", "createSpace"]);
+
+  // Or stop having them partway through a visit.
+  const person = { ...PEOPLE[0] };
+  const host = createFakeHost({ people: [person] });
+  const visit = createLetters({ did: person.did, call: async (_, name, value) => host.call(person.did, name, value) });
+  await visit.seal(input);
+  person.noSpaces = true;
+  await assert.rejects(visit.seal(input), refused);
+  await assert.rejects(visit.list(), refused);
 });
 
 test("empty and oversized letters are refused", async () => {
@@ -213,9 +234,14 @@ test("deleting every letter reads none, and says how many are left", async () =>
 });
 
 test("trouble reaching the account host isn't reported as missing support", async () => {
-  for (const code of ["Forbidden", "InvalidToken", undefined]) {
-    const call = async () => { throw Object.assign(new Error("No"), { code }); };
-    await assert.rejects(createLetters({ did: PEOPLE[0].did, call }).list(), /couldn't check your account host/);
+  for (const code of ["Forbidden", "InvalidToken", "Unreachable", "InternalServerError", "RateLimitExceeded", undefined]) {
+    const refuse = (when) => async (_, name) => {
+      throw Object.assign(new Error("No"), { code: name.endsWith(when) ? code : "SpaceNotFound" });
+    };
+    await assert.rejects(createLetters({ did: PEOPLE[0].did, call: refuse("getSpace") }).list(), (error) =>
+      error.code !== "NoSpaces" && /couldn't check your account host/.test(error.message));
+    await assert.rejects(createLetters({ did: PEOPLE[0].did, call: refuse("createSpace") }).list(), (error) =>
+      error.code !== "NoSpaces" && !/private Spaces/.test(error.message));
   }
 });
 
