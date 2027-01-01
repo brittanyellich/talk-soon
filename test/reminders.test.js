@@ -19,7 +19,7 @@ function setup({ file, senders } = {}) {
   const time = { now: Date.parse("2026-12-31T20:00:00Z") };
   const now = () => time.now;
   senders ??= createFakeSenders({ people: PEOPLE, now });
-  const reminders = createReminders({ ledger: openLocalLedger({ now, file: file && `${file}.ledger` }).ledger, db: openDatabase(file), now, senders, appUrl: "http://localhost:1" });
+  const reminders = createReminders({ startOn: true, ledger: openLocalLedger({ now, file: file && `${file}.ledger` }).ledger, db: openDatabase(file), now, senders, appUrl: "http://localhost:1" });
   const nudges = () => senders.outbox().filter((m) => !m.key.startsWith("confirm/"));
   const status = (did = robin) => reminders.list(did)[0]?.deliveries.map((d) => d.status);
   return { time, senders, reminders, nudges, status };
@@ -529,7 +529,7 @@ const busy = () => Object.assign(new Error(), { code: "Busy", refused: true });
 test("a log that breaks doesn't cause a second message", async () => {
   const time = { now: NINE - 1000 };
   const senders = createFakeSenders({ people: PEOPLE, now: () => time.now });
-  const reminders = createReminders({ ledger: openLocalLedger({ now: () => time.now }).ledger,
+  const reminders = createReminders({ startOn: true, ledger: openLocalLedger({ now: () => time.now }).ledger,
     db: openDatabase(), now: () => time.now, senders, appUrl: "http://localhost:1",
     log: () => { throw new Error("disk full"); },
   });
@@ -862,7 +862,7 @@ function setupMissing(t, { keep = [], before }) {
     first.reminders.close();
     const all = createFakeSenders({ people: PEOPLE, now: () => first.time.now });
     const logged = [];
-    const open = (channels) => createReminders({ ledger: openLocalLedger({ now: () => first.time.now, file: `${file}.ledger` }).ledger,
+    const open = (channels) => createReminders({ startOn: true, ledger: openLocalLedger({ now: () => first.time.now, file: `${file}.ledger` }).ledger,
       db: openDatabase(file), now: () => first.time.now, appUrl: "http://localhost:1", log: (line) => logged.push(line),
       senders: Object.fromEntries(channels.map((channel) => [channel, all[channel]])),
     });

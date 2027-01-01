@@ -23,7 +23,7 @@ const now = Date.now;
 const db = openDatabase(`${DATA}/reminders.db`);
 const senders = createFakeSenders({
   file: `${DATA}/outbox.json`, people: [...invited].map((did) => ({ did, dms: "all" })), now });
-const reminders = createReminders({ db, now, ledger: openLocalLedger({ file: `${DATA}/ledger.db`, now }).ledger, senders, appUrl: origin });
+const reminders = createReminders({ startOn: true, db, now, ledger: openLocalLedger({ file: `${DATA}/ledger.db`, now }).ledger, senders, appUrl: origin });
 const identity = createIdentity({ plcUrl, localHandles });
 const sessions = createSessions({ db, now, service: SERVICE, identity });
 await startApp({

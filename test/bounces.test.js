@@ -33,7 +33,7 @@ async function setup() {
   s.ledger = openLocalLedger({ now }).ledger;
   const binding = { send: async (message) => { s.sent.push(message); return { messageId: "made-up" }; } };
   s.open = (sendingDomain = DOMAIN) => {
-    s.reminders = createReminders({ db: s.db, now, ledger: s.ledger, appUrl: "http://localhost:1", sendingDomain, log: (line) => s.log.push(line),
+    s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: s.ledger, appUrl: "http://localhost:1", sendingDomain, log: (line) => s.log.push(line),
       senders: { email: createEmailSender({ binding, allowed: () => true }) } });
   };
   s.open();
@@ -60,6 +60,13 @@ test("an address goes when its mailbox doesn't exist, or the person reports spam
     assert.equal((await s.ledger.look({ did: robin, kind: "address" })).value, "removed");
     assert.ok(!/@|did:/.test(s.log.join()));
   }
+});
+
+test("it still goes while sending is paused", async () => {
+  const s = await setup();
+  await s.reminders.setSwitch("sending", false);
+  await s.get("complained");
+  assert.equal(s.address(robin), null);
 });
 
 test("any other event changes nothing, and doesn't ask the ledger", async () => {

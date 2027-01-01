@@ -16,7 +16,7 @@ import { PRESETS } from "../src/shared/dates.js";
 
 async function start(t, admins = new Set([ADMIN]), pick = (senders) => senders) {
   const senders = pick(createFakeSenders({ people: PEOPLE, now: Date.now }));
-  const reminders = createReminders({ ledger: openLocalLedger({ now: Date.now }).ledger, db: openDatabase(), now: Date.now, senders, appUrl: "http://localhost:1" });
+  const reminders = createReminders({ startOn: true, ledger: openLocalLedger({ now: Date.now }).ledger, db: openDatabase(), now: Date.now, senders, appUrl: "http://localhost:1" });
   const server = await startApp({ reminders, signIn: createPretendSignIn(PEOPLE), admins, clock: {}, port: 0, hostUrl: "http://localhost:1" });
   t.after(() => server.close());
   const base = `http://localhost:${server.address().port}`;
@@ -217,7 +217,7 @@ test("the home page can be read without running the app", async (t) => {
 });
 
 test("without the made-up parts, there are no test controls and nobody can pretend to be someone", async (t) => {
-  const reminders = createReminders({ ledger: openLocalLedger({ now: Date.now }).ledger,
+  const reminders = createReminders({ startOn: true, ledger: openLocalLedger({ now: Date.now }).ledger,
     db: openDatabase(), now: Date.now, senders: createFakeSenders({ people: PEOPLE, now: Date.now }), appUrl: "http://localhost:1" });
   const refuse = () => { throw Object.assign(new Error("Sign in first."), { status: 401 }); };
   const server = await startApp({

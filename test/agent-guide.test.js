@@ -28,7 +28,7 @@ const robin = PEOPLE[0].did;
 async function start(t, guide) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
   const now = () => Date.parse("2026-12-31T20:00:00Z");
-  const reminders = createReminders({ ledger: openLocalLedger({ now }).ledger,
+  const reminders = createReminders({ startOn: true, ledger: openLocalLedger({ now }).ledger,
     db: openDatabase(join(dir, "r.db")), now, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
   const server = await startApp({
     reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0,

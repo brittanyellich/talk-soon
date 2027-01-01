@@ -28,6 +28,7 @@ function setup({ appUrl = SITE, emailsPerDay, dm } = {}) {
   const binding = { send: async (message) => { s.sent.push(message); return { messageId: "made-up" }; } };
   s.open = () => {
     s.reminders = createReminders({
+    startOn: true,
       db: s.db, now, ledger: s.ledger, appUrl, keyed: (label, value) => createHash("sha256").update(`${label} ${value}`).digest("hex"),
       log: (line) => s.log.push(line), emailsPerDay,
       senders: { dm, email: createEmailSender({ binding, allowed: () => true }) },
@@ -395,6 +396,7 @@ test("a change that's allowed stops a reminder that's on its way, before the led
 test("a real site needs a key for the limits", () => {
   const email = createEmailSender({ binding: { send() {} }, allowed: () => true });
   const make = (appUrl, senders = { email }) => createReminders({
+    startOn: true,
     db: openDatabase(), now: Date.now, ledger: openLocalLedger({ now: Date.now }).ledger, appUrl,
     senders });
   assert.throws(() => make(SITE), /needs a key/);

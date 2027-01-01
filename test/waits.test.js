@@ -23,9 +23,8 @@ async function setup(t, { letters = 1 } = {}) {
   const s = { now: Date.parse("2026-12-31T20:00:00Z"), asked: { dm: 0, email: 0 }, broken: {}, during: {} };
   const ledgerDb = openDatabase(join(dir, "ledger.db"));
   const ledger = createLedger({ db: ledgerDb, now: () => s.now, key: "made-up key ".repeat(4) });
-  for (const name of ["sending", "dms"]) ledger.setSwitch(name, true);
   // `during` can hold up an answer the ledger has already given.
-  const slow = new Proxy(ledger, { get: (_, name) => async (...input) => {
+  const slow = new Proxy(ledger, { get: (_, name, all) => name === "ask" ? async (...input) => ledger.ask.call(all, ...input) : async (...input) => {
     const answer = ledger[name](...input);
     await s.during[name]?.(...input);
     return answer;
@@ -33,6 +32,11 @@ async function setup(t, { letters = 1 } = {}) {
   const fakes = createFakeSenders({ people: [...PEOPLE, ...[1, 2, 3, 4].map((n) => ({ did: `did:example:p${n}`, dms: "all" }))], now: () => s.now });
   const sender = (channel) => ({
     ...fakes[channel],
+    async canSend(did) {
+      s.checked?.();
+      if (s.cannotCheck) throw s.cannotCheck;
+      return fakes.dm.canSend(did);
+    },
     async send(message) {
       s.asked[channel]++;
       const problem = s.broken[channel];
@@ -47,7 +51,7 @@ async function setup(t, { letters = 1 } = {}) {
     restart() {
       s.reminders?.close();
       s.db = openDatabase(join(dir, "office.db"));
-      s.reminders = createReminders({ db: s.db, now: () => s.now, ledger: slow, senders, appUrl: "http://localhost:1" });
+      s.reminders = createReminders({ startOn: true, db: s.db, now: () => s.now, ledger: slow, senders, appUrl: "http://localhost:1" });
     },
     sent: (channel) => fakes.outbox().filter((m) => m.channel === channel && !m.key.startsWith("confirm/")).length,
     of: (channel, n = 0) => {
@@ -196,6 +200,50 @@ test("if telling the old address finds the limit, the new one isn't tried", asyn
   assert.deepEqual([s.asked.email, s.reminders.waits().length], [1, 1]);
 });
 
+test("if we can't check someone's chat settings, they're told, and DMs wait if they have to", async (t) => {
+  const s = await setup(t);
+  const later = { status: 503, message: "We can't check your Bluesky chat settings right now. Try again later." };
+  s.cannotCheck = new TypeError("fetch failed");
+  await assert.rejects(s.reminders.setDm(sam, true), later);
+  assert.deepEqual([s.reminders.waits(), s.reminders.settings(sam).dm], [[], false]);
+  s.cannotCheck = limit(HOUR, { code: "SlowDown" });
+  await assert.rejects(s.reminders.setDm(sam, true), later);
+  assert.deepEqual(s.reminders.waits().map((w) => w.reason), ["SlowDown"]);
+  // Turning them off never needs to check.
+  await s.reminders.setDm(robin, false);
+  assert.equal(s.reminders.settings(robin).dm, false);
+});
+
+test("one person checking their settings can't start or extend a wait for everyone", async (t) => {
+  const s = await setup(t);
+  const check = () => assert.rejects(s.reminders.setDm(sam, true), { status: 503 });
+  let checks = 0;
+  s.checked = () => checks++;
+  for (const code of ["Http403", "NoAnswer", "NotConnected", "CantOpen", undefined]) {
+    s.cannotCheck = limit(HOUR, { code });
+    await check();
+    assert.deepEqual(s.reminders.waits(), [], code);
+  }
+  // Robin's DM still goes.
+  await s.reminders.tick();
+  assert.equal(s.fakes.outbox().filter((m) => m.channel === "dm").length, 1);
+
+  s.cannotCheck = limit(HOUR, { code: "SlowDown" });
+  await check();
+  const [{ until }] = s.reminders.waits();
+  const before = checks;
+  for (let i = 0; i < 5; i++) {
+    s.now += 10 * MINUTE;
+    await check();
+  }
+  assert.equal(checks, before, "nothing is asked while DMs wait");
+  assert.equal(s.reminders.waits()[0].until, until);
+  s.now = until;
+  s.cannotCheck = null;
+  assert.equal((await s.reminders.setDm(robin, true)).dm, true);
+  assert.ok(checks > before);
+});
+
 test("starting over forgets the waits", async (t) => {
   const s = await setup(t);
   s.broken.dm = limit();
@@ -251,7 +299,7 @@ test("a shorter wait never cuts a longer one short", async (t) => {
   const problems = [limit(HOUR, { code: "Short" }), limit(5 * HOUR, { code: "Long" })];
   s.restart();
   const email = { find: async () => false, send: async () => { const p = problems.shift(); if (p.code === "Short") await held; throw p; } };
-  const reminders = createReminders({ db: s.db, now: () => s.now, ledger: s.ledger, senders: { email }, appUrl: "http://localhost:1" });
+  const reminders = createReminders({ startOn: true, db: s.db, now: () => s.now, ledger: s.ledger, senders: { email }, appUrl: "http://localhost:1" });
   const short = assert.rejects(reminders.setEmail(sam, "sam@example.com"), { status: 503 });
   while (problems.length > 1) await new Promise(setImmediate);
   await assert.rejects(reminders.setEmail(robin, "r@example.com"), { status: 503 });

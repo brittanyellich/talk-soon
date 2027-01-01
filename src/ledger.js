@@ -16,6 +16,15 @@ export const KEEP_FOR = 31 * DAY;
 const KEY_AFTER_LAST = 30 * DAY;
 const KEY_AT_LEAST = 61 * DAY;
 export const SWITCHES = ["sending", "dms", "agents"];
+// What FORCE_OFF holds off. It can only turn things off. A value we don't know
+// turns off all of them.
+export function forcedOff(value) {
+  if (value === undefined || value === null) return [];
+  const names = String(value).split(",").map((name) => name.trim()).filter(Boolean);
+  return names.length && names.every((name) => SWITCHES.includes(name)) ? names : SWITCHES;
+}
+// What an office can ask for, with `ask`.
+const QUESTIONS = ["state", "record", "look", "lookAll", "confirm", "claim", "finish", "result", "confirmResult", "switches", "setSwitch", "tidy", "report"];
 
 // What each kind of entry can say.
 const isOnOff = (value) => value === "on" || value === "off";
@@ -93,16 +102,12 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     return ["entries", "sends"].some((table) => db.all(`SELECT DISTINCT key FROM ${table}`).some((row) => !known.includes(row.key)));
   };
 
-  // FORCE_OFF can only turn things off. A value we don't know turns off all of them.
-  const forced = () => {
-    const value = forceOff();
-    if (value === undefined || value === null) return [];
-    const names = String(value).split(",").map((name) => name.trim()).filter(Boolean);
-    return names.length && names.every((name) => SWITCHES.includes(name)) ? names : SWITCHES;
-  };
-  const turn = (name, on) =>
-    db.run(`INSERT INTO switches (name, is_on, changed) VALUES (?, ?, ?)
-      ON CONFLICT (name) DO UPDATE SET is_on = excluded.is_on, changed = excluded.changed WHERE is_on <> excluded.is_on`, name, on ? 1 : 0, now());
+  const forced = () => forcedOff(forceOff());
+  const numberOf = (name) => db.get("SELECT number FROM switches WHERE name = ?", name)?.number ?? 0;
+  const turn = (name, on, number = numberOf(name)) =>
+    db.run(`INSERT INTO switches (name, is_on, changed, number) VALUES (?, ?, ?, ?)
+      ON CONFLICT (name) DO UPDATE SET is_on = excluded.is_on, number = excluded.number,
+        changed = iif(is_on <> excluded.is_on, excluded.changed, changed)`, name, on ? 1 : 0, now(), number);
   // Saved as off, so taking FORCE_OFF away again doesn't turn anything on.
   const saveForced = () => {
     const names = forced();
@@ -156,6 +161,28 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
 
   // Every method works on its own, without waiting for anything.
   const ledger = {
+    // A ledger belongs to the first office it meets, for good. If that one is
+    // lost, a new empty one mustn't take its place: it wouldn't know who had
+    // turned what off. Safe to repeat. A ledger that already holds something,
+    // but doesn't know whose it is, accepts nobody.
+    meet(office) {
+      if (!isText(office)) throw new Error("Not an office");
+      return db.together(() => {
+        const used = ["entries", "sends", "closed"].some((table) => db.get(`SELECT 1 FROM ${table} LIMIT 1`));
+        if (!used) db.run("UPDATE state SET office = ? WHERE office IS NULL", office);
+        return db.get("SELECT office FROM state").office === office;
+      });
+    },
+
+    // The only way an office asks for anything else. Whose ledger this is gets
+    // checked in the same step as the work, every time, so an office that was
+    // replaced can't carry on. Gives `{ answer }`, or `{ closed: true }`.
+    ask(office, name, input) {
+      if (!QUESTIONS.includes(name)) throw new Error("Not a question");
+      if (!isText(office) || db.get("SELECT office FROM state").office !== office) return { closed: true };
+      return { answer: this[name](...input) };
+    },
+
     // The restore number for new versions, and if a restore is unfinished.
     state: () => ({ restore: state().restore, restoring: !!state().restoring }),
 
@@ -270,16 +297,20 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       const held = saveForced();
       return Object.fromEntries(SWITCHES.map((name) => {
         const row = db.get("SELECT is_on, changed FROM switches WHERE name = ?", name);
-        return [name, { on: isOn(name), changed: row?.changed ?? null, forced: held.includes(name) }];
+        return [name, { on: isOn(name), number: numberOf(name), changed: row?.changed ?? null, forced: held.includes(name) }];
       }));
     },
 
-    // Gives whether it's on now. Stays off while FORCE_OFF says so, or during a restore.
-    setSwitch(name, on) {
-      if (!SWITCHES.includes(name) || typeof on !== "boolean") throw new Error("Not a switch");
-      saveForced();
-      if (!on || (!forced().includes(name) && !state().restoring)) turn(name, on);
-      return isOn(name);
+    // Gives whether it's on now, and the number of the newest change. Anything
+    // that isn't newer changes nothing, so it's safe to repeat. Stays off while
+    // FORCE_OFF says so, or during a restore.
+    setSwitch(name, on, number = numberOf(name) + 1) {
+      if (!SWITCHES.includes(name) || typeof on !== "boolean" || !Number.isSafeInteger(number) || number < 1) throw new Error("Not a switch");
+      return db.together(() => {
+        saveForced();
+        if (number > numberOf(name)) turn(name, on && !forced().includes(name) && !state().restoring, number);
+        return { on: isOn(name), number: numberOf(name) };
+      });
     },
 
     // For the daily job. Removes what was confirmed more than 31 days ago, and

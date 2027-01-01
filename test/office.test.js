@@ -23,14 +23,13 @@ function setup(t) {
   const s = { now: Date.parse("2026-12-31T20:00:00Z"), file: join(dir, "office.db") };
   const ledgerDb = openDatabase(join(dir, "ledger.db"));
   const ledger = createLedger({ db: ledgerDb, now: () => s.now, key: "made-up key ".repeat(4) });
-  for (const name of ["sending", "dms"]) ledger.setSwitch(name, true);
   const senders = createFakeSenders({ people: PEOPLE, now: () => s.now });
   // `lose` says what goes wrong, by function: "question" never arrives,
   // "answer" arrives and works but we don't hear. A function runs before the
   // question arrives, and `{ after }` before the answer comes back.
   const lose = {};
   const unreliable = new Proxy(ledger, {
-    get: (_, name) => async (...input) => {
+    get: (_, name, all) => name === "ask" ? async (...input) => ledger.ask.call(all, ...input) : async (...input) => {
       const wrong = lose[name] ?? lose.all;
       if (typeof wrong === "function") await wrong(...input);
       if (wrong === "question") throw new Error("Lost");
@@ -46,7 +45,7 @@ function setup(t) {
     // Starts again with what was saved, as after a crash.
     restart() {
       s.reminders?.close();
-      s.reminders = createReminders({ db: openDatabase(s.file), now: () => s.now, ledger: unreliable, senders, appUrl: "http://localhost:1" });
+      s.reminders = createReminders({ startOn: true, db: openDatabase(s.file), now: () => s.now, ledger: unreliable, senders, appUrl: "http://localhost:1" });
     },
     office(sql, ...values) {
       const db = openDatabase(s.file);
@@ -349,14 +348,15 @@ test("while sending is paused, reminders wait without asking over and over, and 
   for (const [name, off] of [["sending", ["sending"]], ["DMs", ["dms"]]]) {
     const s = setup(t);
     await s.ready();
-    for (const one of off) s.ledger.setSwitch(one, false);
+    for (const one of off) await s.reminders.setSwitch(one, false);
     s.now = NINE;
     await s.day();
     assert.deepEqual([s.sent(), s.status()], [0, ["pending"]], name);
     assert.equal(s.office("SELECT tries FROM deliveries")[0].tries, 0);
     await s.reminders.tick();
-    assert.ok(s.reminders.nextDue() > s.now);
-    for (const one of off) s.ledger.setSwitch(one, true);
+    assert.equal(s.reminders.nextDue(), null, "nothing to do until it's on again");
+    for (const one of off) await s.reminders.setSwitch(one, true);
+    assert.ok(s.reminders.nextDue() <= s.now);
     await s.day();
     assert.equal(s.sent(), 1, name);
   }
@@ -453,10 +453,10 @@ test("a deleted letter's key is forgotten once the ledger has forgotten it", asy
 
 test("a confirmation email needs sending to be on", async (t) => {
   const s = setup(t);
-  s.ledger.setSwitch("sending", false);
+  await s.reminders.setSwitch("sending", false);
   await assert.rejects(s.reminders.setEmail(robin, "robin@example.com"), { status: 503 });
   assert.equal(s.senders.outbox().length, 0);
-  s.ledger.setSwitch("sending", true);
+  await s.reminders.setSwitch("sending", true);
   await s.reminders.setEmail(robin, "robin@example.com");
   assert.equal(s.senders.outbox().length, 1);
 });
@@ -465,11 +465,11 @@ test("a test letter asks the ledger too, and deleting it is nobody's choice", as
   const s = setup(t);
   await s.reminders.setDm(robin, true);
   await s.reminders.addTest(robin, KEY, "UTC");
-  s.ledger.setSwitch("sending", false);
+  await s.reminders.setSwitch("sending", false);
   s.now += TEST_DELAY;
   await s.reminders.tick();
   assert.equal(s.sent(), 0);
-  s.ledger.setSwitch("sending", true);
+  await s.reminders.setSwitch("sending", true);
   await s.day();
   assert.equal(s.sent(), 1);
   await s.reminders.remove(robin, KEY);
@@ -714,11 +714,11 @@ test("a new date after a send with no clear answer: if it went out, that was the
 test("turned on for a new day after the old one came: only the new day counts", async (t) => {
   const s = setup(t);
   await s.ready();
-  s.ledger.setSwitch("sending", false);
+  await s.reminders.setSwitch("sending", false);
   s.now = NINE;
   await s.reminders.tick();
   assert.deepEqual(s.status(), ["pending"]);
-  s.ledger.setSwitch("sending", true);
+  await s.reminders.setSwitch("sending", true);
   await s.reminders.turn(robin, KEY, { on: true, ...later });
   await s.day();
   assert.equal(s.sent(), 0);
@@ -793,7 +793,7 @@ test("turned off while it's due and still waiting: it counts, here and in the le
     await s.ready();
     s.now = NINE;
     const { send } = s.senders.dm;
-    if (wait === "paused") s.ledger.setSwitch("sending", false);
+    if (wait === "paused") await s.reminders.setSwitch("sending", false);
     if (wait === "no answer") { s.lose.claim = "answer"; s.lose.finish = "question"; }
     if (wait === "refused") s.senders.dm.send = async (message) => { await message.askLedger(); throw Object.assign(new Error("Busy"), { refused: true }); };
     await s.reminders.tick();
@@ -805,7 +805,7 @@ test("turned off while it's due and still waiting: it counts, here and in the le
     assert.equal(s.ledger.look({ did: robin, item: KEY, kind: "reminder" }).value, "off");
     // Straight away, without asking the ledger about it again.
     assert.deepEqual(s.office("SELECT status, outcome FROM deliveries").map((d) => d.outcome ?? d.status), ["off"], wait);
-    s.ledger.setSwitch("sending", true);
+    await s.reminders.setSwitch("sending", true);
     await s.day();
     assert.deepEqual([s.sent(), s.status(), s.reminders.nextDue()], [0, ["off"], null], wait);
     assert.equal(s.ledger.report().unconfirmed, 0);

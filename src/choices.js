@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { compareVersions } from "./ledger.js";
 
 // The main database's side of the ledger. It gives every change a version,
@@ -16,14 +17,15 @@ const AT_ONCE = 200;
 const tryLater = (message) => Object.assign(new Error(message), { status: 503, code: "TryLater" });
 const versionOf = (row) => [row.restore, row.count];
 
-export function createChoices({ db, now, ledger }) {
+// `opened` runs once the ledger has let us in, before anything else can happen.
+export function createChoices({ db, now, ledger, opened = async () => {} }) {
   // Waits a few seconds for the ledger. Throws if it doesn't answer, which
   // doesn't mean it did nothing.
-  async function ask(name, ...input) {
+  async function within(question) {
     let timer;
     try {
       return await Promise.race([
-        ledger[name](...input),
+        question(),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("No answer")), ANSWER_WITHIN); }),
       ]);
     } catch {
@@ -32,19 +34,39 @@ export function createChoices({ db, now, ledger }) {
       clearTimeout(timer);
     }
   }
+  async function ask(name, ...input) {
+    const { answer, refused } = await within(async () => {
+      const { answer, closed: refused } = await ledger.ask(office().id, name, input);
+      return { answer: await answer, refused };
+    });
+    if (!refused) return answer;
+    checked = undefined;
+    throw closed();
+  }
+  const office = () => db.get("SELECT * FROM office");
 
-  // Checks once that this database isn't from before a restore. If it is, it
-  // answers nobody and sends nothing until the restore is finished.
+  // Checks once that this is the ledger's own office, and that it isn't from
+  // before a restore. If not, it answers nobody and sends nothing. Only we can
+  // change that: nothing here does.
   let checked;
   const ready = () => (checked ??= check().catch((error) => {
     checked = undefined;
     throw error;
   }));
   async function check() {
+    // Saved before the ledger hears it, so it's the same one after a crash.
+    db.run("UPDATE office SET id = ? WHERE id IS NULL", randomBytes(16).toString("hex"));
+    // Once accepted, never again: a ledger that doesn't know us has been lost,
+    // along with what people turned off.
+    if (!office().accepted) {
+      if ((await within(() => ledger.meet(office().id))) !== true) throw closed();
+      db.run("UPDATE office SET accepted = 1");
+    }
     const { restore, restoring } = await ask("state");
     // A new database starts with a new ledger.
     if (restore === 1 && !restoring) db.run("UPDATE office SET restore = 1 WHERE restore = 0");
-    if (restoring || restore !== db.get("SELECT restore FROM office").restore) throw closed();
+    if (restoring || restore !== office().restore) throw closed();
+    await opened();
   }
   const closed = () => tryLater("Talk Soon is closed while we fix something. Your letters are safe in your account.");
 

@@ -64,9 +64,6 @@ export const STEPS = [
    -- How an attempt went, until the ledger has it too.
    ALTER TABLE deliveries ADD COLUMN outcome TEXT;
    ALTER TABLE deliveries ADD COLUMN retry_at INTEGER;`,
-  `-- A way of sending whose service can't send anything for now, and why.
-   CREATE TABLE waits (
-     channel TEXT PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL) STRICT;`,
   `-- What's in the unsubscribe link of every email to this address. It goes when
    -- the address does.
    ALTER TABLE people ADD COLUMN unsubscribe TEXT;
@@ -78,6 +75,20 @@ export const STEPS = [
    CREATE INDEX confirmation_emails_person ON confirmation_emails (person, sent);
    CREATE INDEX confirmation_emails_address ON confirmation_emails (address, sent);
    CREATE INDEX confirmation_emails_sent ON confirmation_emails (sent);`,
+  `-- A way of sending whose service can't send anything for now, and why.
+   CREATE TABLE waits (
+     channel TEXT PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL) STRICT;`,
+  `-- Talk Soon's own Bluesky sign-in, encrypted. Nobody else's is ever here.
+   CREATE TABLE dm_account (
+     name TEXT PRIMARY KEY, value TEXT NOT NULL, saved INTEGER NOT NULL) STRICT;`,
+  `-- A random ID for this database, and whether the ledger has accepted it.
+   ALTER TABLE office ADD COLUMN id TEXT;
+   ALTER TABLE office ADD COLUMN accepted INTEGER NOT NULL DEFAULT 0;`,
+  `-- The office's own copy of each switch. number goes up with every change,
+   -- and tell_at is when to tell the ledger about a pause it may not have.
+   CREATE TABLE switches (
+     name TEXT PRIMARY KEY, is_on INTEGER NOT NULL, number INTEGER NOT NULL,
+     tell_at INTEGER) STRICT;`,
   `-- When this address was given. Not when it was confirmed, or last in the ledger.
    ALTER TABLE people ADD COLUMN email_since INTEGER;`,
   `-- Every reminder that went out or may have, for the daily limits. Only a keyed

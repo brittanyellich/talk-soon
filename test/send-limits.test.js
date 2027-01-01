@@ -39,7 +39,7 @@ function setup({ dmsPerDay, emailsPerDay } = {}) {
   const { ledger } = openLocalLedger({ now });
   const senders = { dm: sender("dm"), email: sender("email") };
   // Running it again is the same as a restart.
-  s.start = () => (s.reminders = createReminders({ db: s.db, now, ledger, senders, appUrl: "http://localhost:1", keyed: hash, dmsPerDay, emailsPerDay }));
+  s.start = () => (s.reminders = createReminders({ startOn: true, db: s.db, now, ledger, senders, appUrl: "http://localhost:1", keyed: hash, dmsPerDay, emailsPerDay }));
   s.start();
   const went = (to) => fakes.outbox().filter((m) => !/^(confirm|changed)\//.test(m.key) && (!to || m.key.startsWith(`${to}/`)));
   return Object.assign(s, {
@@ -91,6 +91,38 @@ test("someone over their limit doesn't keep anyone else waiting", async () => {
   await s.reminders.tick(); // Just one run.
   assert.deepEqual([s.sent(robin), s.sent(sam)], [20, 1]);
   assert.deepEqual(s.reminders.waits(), []);
+});
+
+test("paused DMs don't use up the limit, and can't go over it afterwards", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.email(robin, "robin@example.com");
+  await s.add(robin, 0, 15);
+  await s.reminders.setSwitch("dms", false);
+  await s.at(NINE);
+  assert.deepEqual([...new Set(s.went().map((m) => m.channel))], ["email"]);
+  assert.equal(s.sent(), 15);
+  await s.reminders.setSwitch("dms", true);
+  await s.at(NINE + MINUTE);
+  assert.equal(s.sent(), 20);
+  await s.at(NINE + DAY);
+  assert.equal(s.sent(), 30);
+});
+
+test("one that's stopped by a pause doesn't count", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 1);
+  const { claim } = s.ledger;
+  s.ledger.claim = async (input) => {
+    const answer = claim(input);
+    await s.reminders.setSwitch("sending", false);
+    return answer;
+  };
+  s.now = NINE;
+  await s.reminders.tick();
+  assert.equal(s.sent(), 0);
+  assert.equal(s.db.get("SELECT count(*) AS n FROM sent_reminders").n, 0);
 });
 
 test("there's room again a day after each one, not all at midnight", async () => {
