@@ -89,6 +89,10 @@ export class LetterError extends Error {}
 const noSpaces = () => Object.assign(new LetterError(
   "Your account host doesn't support private Spaces yet, so letters can't be kept there. No letter was saved."), { code: "NoSpaces" });
 
+// 501 means the host doesn't have it, even without the usual code. Something in
+// between that's having a bad moment (502 to 504) can't tell us that.
+const missing = ({ status, code }) => ![502, 503, 504].includes(status) && (status === 501 || code === "MethodNotImplemented");
+
 // Asks our server for a letter's reminder. It can't see the letter, so if it
 // knows of another change it refuses, and gives that change's number. Then we
 // read the letter again, and only ask with that number if it's still there. The
@@ -123,7 +127,7 @@ export function createLetters({ did, call: send, mayCreateSpace = true }) {
     try {
       return await send(...request);
     } catch (error) {
-      throw error.code === "MethodNotImplemented" ? noSpaces() : error;
+      throw missing(error) ? noSpaces() : error;
     }
   };
   let space;

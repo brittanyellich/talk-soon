@@ -115,6 +115,10 @@ test("a host without Spaces gives a clear message", async () => {
   await assert.rejects(letters.list(), refused);
   await assert.rejects(letters.seal(input), refused);
 
+  // A plain 501 means the same.
+  const plain = async () => { throw Object.assign(new Error("No"), { status: 501 }); };
+  await assert.rejects(createLetters({ did: PEOPLE[0].did, call: plain }).list(), refused);
+
   // Some might only say so when asked to make one.
   const asked = [];
   const call = async (_, name) => {
@@ -234,9 +238,11 @@ test("deleting every letter reads none, and says how many are left", async () =>
 });
 
 test("trouble reaching the account host isn't reported as missing support", async () => {
-  for (const code of ["Forbidden", "InvalidToken", "Unreachable", "InternalServerError", "RateLimitExceeded", undefined]) {
+  const answers = [...["Forbidden", "InvalidToken", "Unreachable", "InternalServerError", "RateLimitExceeded", undefined].map((code) => ({ code })),
+    { status: 404 }, { status: 500 }, ...[502, 503, 504].map((status) => ({ status, code: "MethodNotImplemented" }))];
+  for (const answer of answers) {
     const refuse = (when) => async (_, name) => {
-      throw Object.assign(new Error("No"), { code: name.endsWith(when) ? code : "SpaceNotFound" });
+      throw Object.assign(new Error("No"), name.endsWith(when) ? answer : { code: "SpaceNotFound" });
     };
     await assert.rejects(createLetters({ did: PEOPLE[0].did, call: refuse("getSpace") }).list(), (error) =>
       error.code !== "NoSpaces" && /couldn't check your account host/.test(error.message));
