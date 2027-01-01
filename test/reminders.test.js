@@ -263,6 +263,29 @@ test("the send time is worked out again if time zone rules changed", async () =>
   rmSync(dir, { recursive: true });
 });
 
+test("a daily run corrects when to wake, if time zone rules made a reminder earlier or later", async () => {
+  for (const wrong of [3600_000, -3600_000]) {
+    const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
+    const file = join(dir, "r.db");
+    const s = setup({ file });
+    await s.reminders.setDm(robin, true);
+    s.reminders.set(robin, KEY, when);
+    const db = new DatabaseSync(file);
+    db.exec(`UPDATE reminders SET send_at = ${NINE + wrong}`);
+    db.close();
+    assert.equal(s.reminders.nextDue(), NINE + wrong);
+    s.time.now = NINE - 30 * 3600_000;
+    await s.reminders.tick();
+    assert.equal(s.nudges().length, 0);
+    assert.equal(s.reminders.nextDue(), NINE);
+    s.time.now = NINE;
+    await s.reminders.tick();
+    assert.equal(s.nudges().length, 1);
+    s.reminders.close();
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test("one letter's nudge can be turned off and on, but never sent twice", async () => {
   const s = setup();
   await s.reminders.setDm(robin, true);

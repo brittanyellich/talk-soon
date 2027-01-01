@@ -484,7 +484,9 @@ export function createReminders({
       running = mine;
       await mine;
     },
-    // When something next needs doing, or null. May be in the past.
+    // When something next needs doing, or null. May be in the past. This uses
+    // the saved times, so it's only right if tick() also runs once a day: that
+    // works out the next 48 hours again, in case time zone rules changed.
     nextDue: () =>
       q(`SELECT min(at) AS at FROM (
            SELECT min(send_at) AS at FROM reminders WHERE done = 0
