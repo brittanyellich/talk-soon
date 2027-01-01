@@ -1051,7 +1051,12 @@ const WAITING = {
   NoAnswer: "the account's host didn't answer",
   SlowDown: "we were asked to slow down",
   OurDailyLimit: "we've sent as many as we allow in a day",
+  E_RATE_LIMIT_EXCEEDED: "Cloudflare asked us to slow down",
+  E_DAILY_LIMIT_EXCEEDED: "we've reached Cloudflare's daily limit",
 };
+// The rest of Cloudflare's codes are about our account or domain.
+const whyWaiting = (reason) => WAITING[reason] ??
+  (reason.startsWith("E_") ? `Cloudflare says our account or domain isn't ready to send (${reason})` : reason);
 // The Bluesky account our DMs come from.
 function dmAccountPart({ api, account }) {
   const error = errorLine();
@@ -1107,7 +1112,7 @@ async function adminPage({ api, letters, render, say }) {
     el("h1", {}, "Admin"),
     ...switchList({ api, switches }),
     waits.length > 0 && el("ul", {}, waits.map(({ channel, until, reason }) =>
-      el("li", {}, `${CHANNEL[channel]}s are waiting until ${moment(until)}: ${WAITING[reason] ?? reason}.`))),
+      el("li", {}, `${CHANNEL[channel]}s are waiting until ${moment(until)}: ${whyWaiting(reason)}.`))),
     ...(dmAccount ? dmAccountPart({ api, account: dmAccount }) : []),
     el("h2", {}, "Totals"),
     el("table", {}, el("tbody", {},
