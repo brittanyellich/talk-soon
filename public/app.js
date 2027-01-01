@@ -989,12 +989,20 @@ function switchList({ api, switches }) {
   const error = errorLine();
   const list = el("ul", { class: "tests" });
   const flip = (name, on) => act(error, async () => {
-    await api("PUT", "/api/admin/switch", { name, on });
-    // Asked for again, in case something else changed it meanwhile.
-    const { switches } = await api("GET", "/api/admin");
+    const problem = await api("PUT", "/api/admin/switch", { name, on }).then(() => null, (error) => error);
+    // Asked for again, in case something else changed it meanwhile, or the
+    // change worked and only its answer got lost.
+    let switches;
+    try {
+      ({ switches } = await api("GET", "/api/admin"));
+    } catch (error) {
+      list.replaceChildren(el("li", {}, "We don't know if sending is on or off right now. Load this page again to check."));
+      throw error;
+    }
     show(switches);
     document.getElementById(`switch-${name}`)?.focus();
     const isOn = switches[name].on;
+    if (problem && isOn !== on) throw problem;
     if (on && !isOn) error.textContent = "It didn't turn on, so it's still off. Try again in a moment.";
     else say(`${SWITCH[name][0]}: ${isOn ? "on" : "off"}.`);
   });
@@ -1002,8 +1010,12 @@ function switchList({ api, switches }) {
     el("strong", {}, `${SWITCH[name][0]}: ${on ? "on" : "off"}`),
     el("p", {}, SWITCH[name][on ? 2 : 1]),
     !on && !saved && el("p", {}, "It's off here, but not fully saved yet. We'll keep trying."),
+    on && !saved && el("p", {}, "It's on here, but we couldn't check that with the second database. Nothing goes out until they agree."),
+    forced && el("p", {}, `FORCE_OFF is set in Cloudflare, so it can't be turned on here. ${saved
+      ? "The pause is saved. Sending stays off after you remove FORCE_OFF."
+      : "Don't remove FORCE_OFF until this page says the pause is saved."}`),
     forced
-      ? el("p", {}, "FORCE_OFF is set in Cloudflare, so it can't be turned on here.")
+      ? null
       : el("button", { id: `switch-${name}`, class: "quiet", type: "button", "aria-label": `Turn ${on ? "off" : "on"}: ${SWITCH[name][0]}`, onclick: flip(name, !on) }, on ? "Turn off" : "Turn on"));
   const show = (items) => list.replaceChildren(...Object.entries(items).map(row));
   show(switches);

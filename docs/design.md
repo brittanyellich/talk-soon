@@ -81,7 +81,7 @@ Two switches stop sending for everyone: one for everything, one only for DMs. A 
 - Every change has a number that goes up, and the ledger ignores any that aren't newer. So turning on can't arrive late and undo a newer pause.
 - A message notes the numbers when it starts. If they're different at the last check, it isn't sent, even if everything is on again. It goes out on a later try.
 - If the office and the ledger ever disagree, it's paused until an admin turns it on again.
-- `FORCE_OFF` is a setting that pauses everything from outside the app. It stays paused after that's removed.
+- `FORCE_OFF` is a setting that pauses everything from outside the app. The office saves it as an ordinary pause as soon as it starts, even if the ledger can't be asked, so sending stays off after it's removed. Before removing it, wait until Admin says the pause is saved.
 
 While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
 
@@ -112,7 +112,7 @@ This deletes everything the server holds about the person. A request that was al
 
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, and for anyone who isn't an admin, the answer is the same "Not found" as for an address that doesn't exist. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 

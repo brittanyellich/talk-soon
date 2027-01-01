@@ -32,9 +32,13 @@ async function setup(t, { startOn = true } = {}) {
   // `lose` loses a question about a switch, or the answer to it. `during` can do
   // something before an answer gets here.
   const far = {
-    meet: async (id) => s.ledger.meet(id),
+    async meet(id) {
+      if (s.down) throw new Error("Down");
+      return s.ledger.meet(id);
+    },
     async ask(id, name, input) {
       s.asked.push(name);
+      if (s.down) throw new Error("Down");
       if (name === "setSwitch") {
         s.packets.push([id, name, input]);
         if (s.lose === "question") throw new Error("Lost");
@@ -391,6 +395,118 @@ test("FORCE_OFF stops what's on its way, and it stays off when that's gone", asy
   await s.reminders.tick();
   assert.deepEqual([await s.on(), s.went("dm")], [false, 0]);
   assert.deepEqual(await s.reminders.setSwitch("sending", true), ON);
+});
+
+for (const [value, held] of [["sending", ["sending"]], ["dms", ["dms"]], ["", ["sending", "dms"]], ["nonsense", ["sending", "dms"]]])
+  for (const down of [false, true])
+    test(`FORCE_OFF ${JSON.stringify(value)}${down ? " while the ledger is down" : ""} leaves a pause behind when it's removed`, async (t) => {
+      const s = await setup(t);
+      for (const name of ["sending", "dms"]) assert.deepEqual(await s.reminders.setSwitch(name, true), ON);
+      Object.assign(s, { force: value, down, asked: [] });
+      s.restart();
+      // Saved before anything is asked, in the database itself.
+      const saved = () => s.db.all("SELECT name FROM switches WHERE is_on = 0 AND name <> 'agents' ORDER BY name DESC").map((r) => r.name);
+      assert.deepEqual([saved(), s.asked], [held, []]);
+      await s.reminders.ready().then(() => assert.ok(!down), () => assert.ok(down));
+      // It's removed, and everything starts again.
+      Object.assign(s, { force: undefined, down: false });
+      await s.restart().ready();
+      await s.reminders.tick();
+      for (const name of ["sending", "dms"]) assert.deepEqual([await s.on(name), s.ledgerSays(name)], [!held.includes(name), !held.includes(name)], name);
+      for (const name of held) assert.deepEqual(await s.reminders.setSwitch(name, true), ON);
+    });
+
+test("with FORCE_OFF set, Admin says it's saved only once both databases have the pause", async (t) => {
+  const s = await setup(t);
+  const sending = async () => {
+    const { on, saved, forced } = (await s.reminders.switches()).sending;
+    return [on, saved, forced];
+  };
+  assert.deepEqual(await sending(), [true, true, false]);
+  s.down = true;
+  assert.deepEqual(await sending(), [true, false, false]);
+  // Set without a restart, and the ledger can't hear about it.
+  Object.assign(s, { force: "sending", down: true });
+  assert.deepEqual(await sending(), [false, false, true]);
+  s.down = false;
+  // The ledger answers questions, but doesn't get the pause, or its answer is lost.
+  for (const lose of ["question", "answer"]) {
+    Object.assign(s, { lose, now: s.now + 2 * MINUTE });
+    assert.deepEqual(await sending(), [false, false, true], lose);
+  }
+  Object.assign(s, { lose: null, now: s.now + 2 * MINUTE });
+  assert.deepEqual(await sending(), [false, true, true]);
+  s.force = undefined;
+  assert.deepEqual(await sending(), [false, true, false]);
+});
+
+test("FORCE_OFF leaves a pause behind even if a running office only notices it while sending", async (t) => {
+  for (const late of [false, true]) {
+    const s = await setup(t);
+    await s.reminders.set(robin, KEY, when);
+    s.now = NINE;
+    // Before the run, or after the ledger has said yes to this message.
+    const set = () => Object.assign(s, { force: "sending", down: true });
+    if (late) s.meanwhile("claim", async () => set());
+    else set();
+    await s.reminders.tick();
+    assert.equal(s.went("dm"), 0);
+    Object.assign(s, { force: undefined, down: false, now: s.now + DAY });
+    await s.restart().ready();
+    await s.reminders.tick();
+    assert.deepEqual([await s.on(), s.went("dm")], [false, 0]);
+  }
+});
+
+test("FORCE_OFF also stops a switch that's being turned on, even if it's removed before the answer comes", async (t) => {
+  for (const name of ["sending", "dms"]) {
+    const s = await setup(t);
+    await s.reminders.setSwitch(name, false);
+    s.meanwhile("setSwitch", async () => {
+      Object.assign(s, { force: name, down: true });
+      assert.equal((await s.reminders.switches())[name].on, false);
+      Object.assign(s, { force: undefined, down: false });
+    });
+    assert.equal((await s.reminders.setSwitch(name, true)).on, false);
+    await s.restart().ready();
+    assert.deepEqual([await s.on(name), s.ledgerSays(name)], [false, false]);
+    assert.deepEqual(await s.reminders.setSwitch(name, true), ON);
+  }
+});
+
+test("Admin never goes by an answer from before the newest change", async (t) => {
+  for (const nth of [1, 2, 3])
+    for (const on of [true, false]) {
+      const s = await setup(t);
+      await s.reminders.setSwitch("sending", !on);
+      let n = 0;
+      s.during.switches = async () => { if (++n === nth) await s.reminders.setSwitch("sending", on); };
+      const first = (await s.reminders.switches()).sending;
+      if (nth < 3) assert.deepEqual([first.on, first.saved], [on, true]);
+      const then = (await s.reminders.switches()).sending;
+      assert.deepEqual([then.on, then.saved], [on, true]);
+    }
+  // If it keeps changing, it doesn't claim to be saved.
+  const s = await setup(t);
+  let on = false;
+  s.during.switches = async () => { await s.reminders.setSwitch("sending", on); on = !on; };
+  assert.equal((await s.reminders.switches()).sending.saved, false);
+});
+
+test("nothing can be turned on while only the office has FORCE_OFF", async (t) => {
+  const s = await setup(t);
+  for (const ask of [() => s.reminders.switches(), () => s.reminders.setSwitch("sending", true)]) {
+    assert.deepEqual(await s.reminders.setSwitch("sending", true), ON);
+    s.officeForce = "sending";
+    await ask();
+    assert.deepEqual({ ...s.db.get("SELECT is_on, tell_at FROM switches WHERE name = 'sending'") }, { is_on: 0, tell_at: null }, "and the ledger knows");
+    assert.equal(await s.on(), false);
+    delete s.officeForce;
+    assert.equal(await s.on(), false);
+  }
+  delete s.officeForce;
+  await s.restart().ready();
+  assert.deepEqual([await s.on(), s.ledgerSays()], [false, false]);
 });
 
 test("the ledger ignores anything that isn't newer", async (t) => {
