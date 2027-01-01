@@ -17,7 +17,7 @@ const letter = (n) => `3kabcdefghij${"abcdefgh"[n]}`;
 const hash = (label, value) => createHash("sha256").update(`${label} ${value}`).digest("hex");
 const refusal = (more = {}) => Object.assign(new Error("Refused"), { refused: true, maybeUs: true, code: "Http403", ...more });
 
-function setup() {
+function setup({ dmsPerDay } = {}) {
   const s = { now: Date.parse("2026-12-31T20:00:00Z"), db: openDatabase(), refuse: {}, asked: [], ledgerDown: false };
   const now = () => s.now;
   const fakes = createFakeSenders({ people: "abcdefgh".split("").map((name) => ({ did: person(name), dms: "all" })), now });
@@ -42,7 +42,15 @@ function setup() {
       throw problem;
     },
   };
-  s.start = () => (s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: flaky, senders: { dm, email: fakes.email }, appUrl: "http://localhost:1", keyed: hash }));
+  const email = {
+    ...fakes.email,
+    async send(message) {
+      if (!s.emailUnclear || message.key.startsWith("confirm/")) return fakes.email.send(message);
+      await message.askLedger();
+      throw new Error("No clear answer");
+    },
+  };
+  s.start = () => (s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: flaky, senders: { dm, email }, appUrl: "http://localhost:1", keyed: hash, dmsPerDay }));
   s.start();
   return Object.assign(s, {
     async add(name, { n = 0, day = when } = {}) {
@@ -63,6 +71,7 @@ function setup() {
       s.now = end;
     },
     row: (name, n = 0) => ({ ...s.db.get("SELECT status, reason, tries FROM deliveries WHERE did = ? AND letter = ? AND channel = 'dm'", person(name), letter(n)) }),
+    outbox: fakes.outbox,
     sent: () => fakes.outbox().filter((m) => m.channel === "dm").map((m) => m.to.split(":").at(-1)),
   });
 }
@@ -126,6 +135,8 @@ test("a DM that goes out in between starts the count again", async () => {
   await s.through(NINE + 72 * HOUR);
   assert.deepEqual(s.sent(), ["c"]);
   assert.deepEqual(s.reminders.waits(), []);
+  const times = s.asked.filter((name) => name === "d").length;
+  assert.equal(times, 5, "no tries came back");
   for (const name of "abd") assert.equal(s.row(name).status, "failed", name);
 });
 
@@ -269,6 +280,8 @@ test("the same for one whose last try the ledger hasn't heard about", async () =
   s.ledgerDown = false;
   await s.through(NINE + 24.5 * HOUR);
   assert.deepEqual(s.row("a"), { status: "pending", reason: "Http403", tries: 0 });
+  const { next_try } = s.db.get("SELECT next_try FROM deliveries WHERE did = ?", person("a"));
+  assert.ok(next_try > NINE + 25 * HOUR - 10 && next_try <= NINE + 25 * HOUR, "after what was already due");
   s.refuse = {};
   await s.at(NINE + 25 * HOUR);
   assert.deepEqual(s.sent().sort(), [..."abc"]);
@@ -289,4 +302,231 @@ test("it doesn't cut a longer wait short", async () => {
   await s.at(NINE);
   assert.deepEqual(s.reminders.waits(), [{ channel: "dm", until: NINE + 5 * HOUR, reason: "SlowDown" }]);
   assert.equal(s.reminders.nextDue(), NINE + 5 * HOUR);
+});
+
+// Two people's reminders have failed, and the next refusal makes three.
+const laterDay = (day) => ({ ...when, opensOn: `2027-07-0${day}` });
+async function twoFailed() {
+  const s = setup();
+  await s.add("a");
+  await s.add("b");
+  for (const name of "cd") await s.add(name, { day: laterDay(1) });
+  s.refuse.everyone = refusal();
+  await s.through(NINE + 20 * HOUR);
+  assert.deepEqual([s.row("a").status, s.row("b").status], ["failed", "failed"]);
+  return s;
+}
+
+test("one that failed doesn't come back if it's no longer wanted", async () => {
+  const a = person("a");
+  const changes = {
+    read: (s) => s.reminders.read(a, letter(0)),
+    deleted: (s) => s.reminders.remove(a, letter(0)),
+    "turned off": (s) => s.reminders.turn(a, letter(0), { on: false, ...when }),
+    "DMs off": (s) => s.reminders.setDm(a, false),
+    "delivery off": (s) => s.reminders.setDelivery(a, false),
+    "account deleted": (s) => s.reminders.forget(a),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const s = await twoFailed();
+    await change(s);
+    await s.through(NINE + 24 * HOUR);
+    assert.equal(s.reminders.waits().length, 1, name);
+    assert.equal(s.row("b").status, "pending", name);
+    assert.ok([undefined, "failed", "off"].includes(s.row("a").status), name);
+    s.refuse = {};
+    await s.through(NINE + 72 * HOUR);
+    assert.deepEqual(s.sent().sort(), [..."bcd"], name);
+  }
+});
+
+test("one that was read while the ledger wasn't answering doesn't come back", async () => {
+  const s = setup();
+  await s.add("a");
+  for (const name of "bcd") await s.add(name, { day: laterDay(1) });
+  s.refuse.everyone = refusal();
+  await s.through(NINE + 7 * HOUR);
+  s.ledgerDown = true;
+  await s.through(NINE + 23 * HOUR);
+  assert.deepEqual(s.row("a"), { status: "reporting", reason: "Http403", tries: 5 });
+  s.reminders.read(person("a"), letter(0));
+  await s.through(NINE + 24 * HOUR);
+  assert.equal(s.reminders.waits().length, 1);
+  s.ledgerDown = false;
+  s.refuse = {};
+  await s.through(NINE + 72 * HOUR);
+  assert.deepEqual(s.sent().sort(), [..."bcd"]);
+});
+
+test("one that already went by email, or may have, doesn't come back", async () => {
+  for (const [unclear, ledgerDown] of [[false, false], [true, false], [false, true]]) {
+    const s = setup();
+    await s.add("a");
+    await s.add("b");
+    for (const name of "cd") await s.add(name, { day: laterDay(1) });
+    await s.reminders.setEmail(person("a"), "a@example.com");
+    s.reminders.confirmEmail(s.outbox().at(-1).text.split("/#/confirm/")[1]);
+    s.refuse.everyone = refusal();
+    s.emailUnclear = unclear;
+    await s.through(NINE + 7 * HOUR);
+    s.ledgerDown = ledgerDown; // For the last try.
+    await s.through(NINE + 24 * HOUR);
+    assert.equal(s.reminders.waits().length, 1);
+    s.ledgerDown = false;
+    await s.through(NINE + 24.5 * HOUR);
+    assert.deepEqual([s.row("a").status, s.row("b").status], ["failed", "pending"]);
+    s.refuse = {};
+    await s.through(NINE + 72 * HOUR);
+    assert.deepEqual(s.sent().sort(), [..."bcd"]);
+  }
+});
+
+test("one that failed can come back for a day, and then we forget when it failed", async () => {
+  const s = setup();
+  await s.add("a");
+  await s.add("b");
+  for (const name of "cd") await s.add(name, { day: laterDay(3) });
+  s.refuse.everyone = refusal();
+  await s.through(NINE + 20 * HOUR);
+  const failedAt = () => s.db.get("SELECT next_try FROM deliveries WHERE did = ?", person("a")).next_try;
+  assert.ok(failedAt() > NINE);
+  await s.through(NINE + 72 * HOUR);
+  assert.equal(s.reminders.waits().length, 1);
+  assert.deepEqual([s.row("a").status, s.row("b").status, s.row("c").status], ["failed", "failed", "pending"]);
+  assert.equal(failedAt(), 0);
+  s.refuse = {};
+  await s.through(NINE + 96 * HOUR);
+  assert.deepEqual(s.sent().sort(), ["c", "d"]);
+});
+
+test("one with no clear answer, or a final one, never comes back", async () => {
+  for (const [problem, status] of [[{ refused: false, maybeUs: undefined }, "unsure"], [{ final: true, code: "BlockedActor" }, "failed"]]) {
+    const s = setup();
+    await s.add("a");
+    for (const name of "bcde") await s.add(name, { day: laterDay(1) });
+    s.refuse.everyone = refusal();
+    await s.at(NINE);
+    s.refuse.a = refusal(problem);
+    await s.through(NINE + 24 * HOUR);
+    assert.equal(s.reminders.waits().length, 1);
+    assert.equal(s.row("a").status, status);
+    const tried = s.asked.filter((name) => name === "a").length;
+    s.refuse = {};
+    await s.through(NINE + 72 * HOUR);
+    assert.equal(s.row("a").status, status);
+    assert.equal(s.asked.filter((name) => name === "a").length, tried);
+    assert.deepEqual(s.sent().sort(), [..."bcde"]);
+  }
+  // A block says it's about them, so it stops counting as one of the three.
+  const s = setup();
+  await s.add("a");
+  for (const name of "bc") await s.add(name, { day: laterDay(1) });
+  s.refuse.everyone = refusal();
+  await s.at(NINE);
+  s.refuse.a = refusal({ final: true });
+  await s.through(NINE + 24 * HOUR);
+  assert.deepEqual(s.reminders.waits(), []);
+  // Nor is it the third.
+  const third = setup();
+  for (const name of "abc") await third.add(name);
+  third.refuse = { a: refusal(), b: refusal(), c: refusal({ final: true }) };
+  await third.at(NINE);
+  assert.deepEqual(third.reminders.waits(), []);
+});
+
+test("with more than three refused, everyone gets a turn", async () => {
+  const s = setup();
+  for (const name of "abcde") await s.add(name);
+  s.refuse.everyone = refusal();
+  await s.through(NINE + 30 * HOUR);
+  const turns = [..."abcde"].map((name) => s.asked.filter((n) => n === name).length);
+  assert.ok(Math.max(...turns) - Math.min(...turns) <= 1, turns.join());
+});
+
+test("with new reminders all the time, neither group waits forever", async () => {
+  const s = setup();
+  for (const name of "abcde") await s.add(name);
+  for (let n = 0; n < 8; n++) await s.add("f", { n, day: laterDay(n + 1) });
+  s.refuse = Object.fromEntries([..."abcde"].map((name) => [name, refusal()]));
+  for (let day = 1; day <= 8; day++) {
+    await s.through(NINE + day * 24 * HOUR + 2 * HOUR);
+    assert.equal(s.sent().length, day, "never more than two hours late");
+  }
+  for (const name of "abcde") assert.equal(s.row(name).status, "failed", name);
+
+  // Only one DM fits in a day, and there's a new one every day.
+  const full = setup({ dmsPerDay: 1 });
+  await full.add("a");
+  await full.add("b");
+  for (let n = 0; n < 5; n++) await full.add("c", { n, day: laterDay(n + 1) });
+  full.refuse.a = refusal();
+  await full.at(NINE);
+  assert.deepEqual([full.asked[0], full.sent()], ["a", ["b"]]);
+  full.refuse = {};
+  await full.through(NINE + 30 * HOUR);
+  assert.deepEqual(full.sent(), ["b", "a"]);
+});
+
+test("what we know about a reminder is kept after a restart, and ends if they can be reached", async () => {
+  const s = setup();
+  // Both of Alex's are refused before the others are due.
+  for (const n of [0, 1]) await s.add("a", { n });
+  for (const name of "bcd") await s.add(name, { day: { ...when, timeZone: "Pacific/Honolulu" } });
+  const start = NINE + 3 * HOUR;
+  s.refuse = { a: refusal(), b: refusal(), c: refusal() };
+  await s.through(start);
+  assert.deepEqual(s.reminders.waits(), wait(start + HOUR));
+  await s.through(start + HOUR);
+  assert.deepEqual(s.sent(), ["d"]);
+  const excused = (name, n = 0) => s.db.get("SELECT excused FROM deliveries WHERE did = ? AND letter = ?", person(name), letter(n)).excused;
+  s.start();
+  assert.deepEqual([excused("a"), excused("a", 1), excused("b"), excused("c")], [2, 2, 2, 2]);
+  await s.through(start + HOUR + 30 * MINUTE);
+  assert.deepEqual(s.reminders.waits(), []);
+  // One of Alex's goes out, so the other starts afresh.
+  s.db.run("UPDATE deliveries SET next_try = next_try + ? WHERE did = ? AND letter = ?", 5 * HOUR, person("a"), letter(1));
+  s.refuse = { b: refusal(), c: refusal() };
+  await s.through(start + 3 * HOUR);
+  assert.deepEqual(s.sent(), ["d", "a"]);
+  assert.deepEqual([excused("a", 1), excused("b")], [0, 2]);
+});
+
+test("if our account is blocked and only those reminders are left, they fail as usual, and new ones are kept", async () => {
+  const s = setup();
+  for (const name of "abcd") await s.add(name);
+  s.refuse = { a: refusal(), b: refusal(), c: refusal() };
+  await s.at(NINE);
+  await s.at(NINE + HOUR);
+  assert.deepEqual(s.sent(), ["d"]);
+  s.refuse = { everyone: refusal() };
+  await s.through(NINE + 20 * HOUR);
+  for (const name of "abc") assert.equal(s.row(name).status, "failed", name);
+  assert.deepEqual(s.reminders.waits(), []);
+  // The same people's next letters count again.
+  for (const name of "abc") await s.add(name, { n: 1, day: laterDay(2) });
+  await s.through(NINE + 60 * HOUR);
+  assert.equal(s.reminders.waits().length, 1);
+  for (const name of "abc") assert.deepEqual(s.row(name, 1), { status: "pending", reason: "Http403", tries: 0 });
+});
+
+test("a pause during the wait wins, and the end of the wait turns nothing on", async () => {
+  for (const name of ["sending", "dms"]) {
+    const s = setup();
+    for (const who of "abcd") await s.add(who);
+    s.refuse.everyone = refusal();
+    await s.at(NINE);
+    await s.at(NINE + 30 * MINUTE);
+    await s.reminders.setSwitch(name, false);
+    s.refuse = {};
+    s.asked = [];
+    for (const time of [HOUR, 2 * HOUR, 48 * HOUR]) {
+      s.now = NINE + time;
+      await s.reminders.tick();
+      assert.deepEqual([s.asked, s.reminders.isOn("dm"), s.reminders.waits()], [[], false, []], name);
+    }
+    assert.equal((await s.reminders.switches())[name].on, false);
+    await s.reminders.setSwitch(name, true);
+    await s.at(NINE + 49 * HOUR);
+    assert.deepEqual(s.sent().sort(), [..."abcd"]);
+  }
 });
