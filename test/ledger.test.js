@@ -50,10 +50,10 @@ test("FORCE_OFF only turns things off, and they stay off when it's gone", () => 
     s.force = force;
     const isOff = () => Object.entries(s.ledger.switches()).filter(([, w]) => !w.on).map(([name]) => name);
     assert.deepEqual(isOff(), off, force);
-    assert.equal(s.ledger.setSwitch(off[0], true), false);
+    assert.equal(s.ledger.setSwitch(off[0], true).on, false);
     s.force = undefined;
     assert.deepEqual(isOff(), off, force);
-    assert.equal(s.ledger.setSwitch(off[0], true), true);
+    assert.equal(s.ledger.setSwitch(off[0], true).on, true);
   }
   // It works even if nobody looked at the switches in between.
   const s = setup();
@@ -281,7 +281,7 @@ test("nothing is sent while a restore is unfinished, and nothing can be turned o
   s.db.run("UPDATE state SET restoring = 1");
   assert.deepEqual(s.claim(), no("paused"));
   s.ledger.setSwitch("sending", false);
-  assert.equal(s.ledger.setSwitch("sending", true), false);
+  assert.equal(s.ledger.setSwitch("sending", true).on, false);
 });
 
 test("after a key change, an entry under either key counts", () => {

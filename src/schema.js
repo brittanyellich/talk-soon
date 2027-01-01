@@ -84,6 +84,11 @@ export const STEPS = [
   `-- A random ID for this database, and whether the ledger has accepted it.
    ALTER TABLE office ADD COLUMN id TEXT;
    ALTER TABLE office ADD COLUMN accepted INTEGER NOT NULL DEFAULT 0;`,
+  `-- The office's own copy of each switch. number goes up with every change,
+   -- and tell_at is when to tell the ledger about a pause it may not have.
+   CREATE TABLE switches (
+     name TEXT PRIMARY KEY, is_on INTEGER NOT NULL, number INTEGER NOT NULL,
+     tell_at INTEGER) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

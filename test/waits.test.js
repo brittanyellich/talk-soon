@@ -23,7 +23,6 @@ async function setup(t, { letters = 1 } = {}) {
   const s = { now: Date.parse("2026-12-31T20:00:00Z"), asked: { dm: 0, email: 0 }, broken: {}, during: {} };
   const ledgerDb = openDatabase(join(dir, "ledger.db"));
   const ledger = createLedger({ db: ledgerDb, now: () => s.now, key: "made-up key ".repeat(4) });
-  for (const name of ["sending", "dms"]) ledger.setSwitch(name, true);
   // `during` can hold up an answer the ledger has already given.
   const slow = new Proxy(ledger, { get: (_, name, all) => name === "ask" ? async (...input) => ledger.ask.call(all, ...input) : async (...input) => {
     const answer = ledger[name](...input);
@@ -52,7 +51,7 @@ async function setup(t, { letters = 1 } = {}) {
     restart() {
       s.reminders?.close();
       s.db = openDatabase(join(dir, "office.db"));
-      s.reminders = createReminders({ db: s.db, now: () => s.now, ledger: slow, senders, appUrl: "http://localhost:1" });
+      s.reminders = createReminders({ startOn: true, db: s.db, now: () => s.now, ledger: slow, senders, appUrl: "http://localhost:1" });
     },
     sent: (channel) => fakes.outbox().filter((m) => m.channel === channel && !m.key.startsWith("confirm/")).length,
     of: (channel, n = 0) => {
@@ -294,7 +293,7 @@ test("a shorter wait never cuts a longer one short", async (t) => {
   const problems = [limit(HOUR, { code: "Short" }), limit(5 * HOUR, { code: "Long" })];
   s.restart();
   const email = { find: async () => false, send: async () => { const p = problems.shift(); if (p.code === "Short") await held; throw p; } };
-  const reminders = createReminders({ db: s.db, now: () => s.now, ledger: s.ledger, senders: { email }, appUrl: "http://localhost:1" });
+  const reminders = createReminders({ startOn: true, db: s.db, now: () => s.now, ledger: s.ledger, senders: { email }, appUrl: "http://localhost:1" });
   const short = assert.rejects(reminders.setEmail(sam, "sam@example.com"), { status: 503 });
   while (problems.length > 1) await new Promise(setImmediate);
   await assert.rejects(reminders.setEmail(robin, "r@example.com"), { status: 503 });

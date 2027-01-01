@@ -37,6 +37,7 @@ function open(dir, channel, s, sender) {
   const db = openDatabase(join(dir, "ledger.db"));
   const ledger = createLedger({ db, now, key: "fictional-sender-test-".repeat(2) });
   const office = createReminders({
+    startOn: true,
     db: openDatabase(join(dir, "office.db")), now, appUrl: "https://example.invalid", keyed: (label, value) => `${label} ${value}`,
     senders: { ...s.extra, [channel]: sender },
     ledger: {
@@ -114,8 +115,6 @@ async function setup(t, channel, make, count = 1) {
   };
   s.status = () => s.office.list(did)[0]?.deliveries[0]?.status;
   await s.restart();
-  s.ledger.setSwitch("sending", true);
-  s.ledger.setSwitch("dms", true);
   if (channel === "dm") await s.office.setDm(did, true);
   else {
     await s.office.setEmail(did, "robin@example.invalid");
@@ -164,12 +163,12 @@ function contract(channel, make) {
   check("a switch turned off during preparation blocks the first service call", async (t) => {
     const s = await setup(t, channel, make);
     const name = channel === "dm" ? "dms" : "sending";
-    s.prepare = () => s.ledger.setSwitch(name, false);
+    s.prepare = () => s.office.setSwitch(name, false);
     await s.tick(0);
     assert.equal(s.attempts.length, 0);
     assert.equal(s.status(), "pending");
     delete s.prepare;
-    s.ledger.setSwitch(name, true);
+    await s.office.setSwitch(name, true);
     await s.tick(10);
     assert.equal(s.accepted().length, 1);
   });
@@ -220,14 +219,14 @@ function contract(channel, make) {
     const name = channel === "dm" ? "dms" : "sending";
     s.respond = (accept) => {
       accept();
-      s.ledger.setSwitch(name, false);
+      s.office.setSwitch(name, false);
       delete s.respond;
     };
     await s.tick(0);
     await s.restart();
     await s.tick(10);
     assert.equal(s.accepted().length, 1);
-    s.ledger.setSwitch(name, true);
+    await s.office.setSwitch(name, true);
     await s.tick(20);
     assert.equal(s.accepted().length, 2);
     assert.equal(new Set(s.accepted()).size, 2);

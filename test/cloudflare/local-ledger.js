@@ -1,7 +1,7 @@
 // Stands in for local-ledger.js: the ledger is in a Durable Object of its own,
 // and every question crosses over to it, as it does online.
 import { DurableObject } from "cloudflare:workers";
-import { createLedger, SWITCHES } from "../../src/ledger.js";
+import { createLedger } from "../../src/ledger.js";
 import { openDatabase } from "./database.js";
 
 let objects;
@@ -12,7 +12,6 @@ export class TestLedger extends DurableObject {
   open(time) {
     this.time = time;
     this.ledger = createLedger({ db: openDatabase(undefined, this.ctx.storage), now: () => this.time, key: "only for made-up data in these tests" });
-    for (const name of SWITCHES) this.ledger.setSwitch(name, true);
   }
   ask(time, name, input) {
     this.time = time;

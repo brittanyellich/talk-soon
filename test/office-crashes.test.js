@@ -47,11 +47,10 @@ async function setup(t) {
         return answer;
       },
     });
-    s.office = createReminders({ db: openDatabase(join(dir, "office.db")), now, ledger, senders, appUrl: "http://localhost:1" });
+    s.office = createReminders({ startOn: true, db: openDatabase(join(dir, "office.db")), now, ledger, senders, appUrl: "http://localhost:1" });
     await s.office.ready();
   };
   await s.restart();
-  for (const name of ["sending", "dms"]) s.ledger.setSwitch(name, true);
   await s.office.setDm(did, true);
   await s.office.set(did, item, original);
   return s;
