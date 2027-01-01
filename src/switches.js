@@ -21,16 +21,20 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
   // `tell_at` is when to tell the ledger, or null once it knows.
   const pause = (name, number = (get(name)?.number ?? 0) + 1) => save(name, false, number, now());
   const isForced = (name) => forcedOff(forceOff()).includes(name);
-  const isOn = (name) => get(name)?.is_on === 1 && !isForced(name);
   const neededFor = (channel) => ["sending", ...(channel === "dm" ? ["dms"] : [])];
 
   // FORCE_OFF is saved as an ordinary pause, so taking it away again doesn't turn
   // anything on. This is done as soon as the office exists, before it asks the
-  // ledger anything, because the ledger may not answer while it's set.
+  // ledger anything, because the ledger may not answer while it's set. It's also
+  // done every time we look at a switch.
   const keepForced = () => {
     for (const name of SWITCHES) if (isForced(name) && get(name)?.is_on === 1) pause(name);
   };
   keepForced();
+  const isOn = (name) => {
+    keepForced();
+    return get(name)?.is_on === 1;
+  };
 
   // Turning on, and still waiting for the ledger's answer.
   const turningOn = new Map();
@@ -135,13 +139,15 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
     // says. While FORCE_OFF is set, that means both have their own pause too, so
     // it's safe to take FORCE_OFF away.
     async all() {
-      const theirs = await check().then(settle).then(check).catch(() => null);
+      const agrees = (name, other) => other.number === get(name)?.number && other.on === isOn(name);
+      let theirs = await check().then(settle).then(check).catch(() => null);
+      // Something changed while we were asking, so that answer is already old.
+      for (let i = 0; i < 2 && theirs && !SWITCHES.every((name) => agrees(name, theirs[name])); i++) theirs = await check().catch(() => null);
       return Object.fromEntries(SWITCHES.map((name) => {
         const other = theirs?.[name];
         return [name, {
-          on: isOn(name) && other?.on !== false,
-          // The check above has paused anything they didn't agree on.
-          saved: !!other && get(name).tell_at === null,
+          on: isOn(name),
+          saved: !!other && agrees(name, other) && get(name).tell_at === null,
           changed: other?.changed ?? null,
           forced: other?.forced || isForced(name),
         }];

@@ -1010,6 +1010,7 @@ function switchList({ api, switches }) {
     el("strong", {}, `${SWITCH[name][0]}: ${on ? "on" : "off"}`),
     el("p", {}, SWITCH[name][on ? 2 : 1]),
     !on && !saved && el("p", {}, "It's off here, but not fully saved yet. We'll keep trying."),
+    on && !saved && el("p", {}, "It's on here, but we couldn't check that with the second database. Nothing goes out until they agree."),
     forced && el("p", {}, `FORCE_OFF is set in Cloudflare, so it can't be turned on here. ${saved
       ? "The pause is saved. Sending stays off after you remove FORCE_OFF."
       : "Don't remove FORCE_OFF until this page says the pause is saved."}`),

@@ -440,13 +440,51 @@ test("with FORCE_OFF set, Admin says it's saved only once both databases have th
   assert.deepEqual(await sending(), [false, true, false]);
 });
 
+test("FORCE_OFF leaves a pause behind even if a running office only notices it while sending", async (t) => {
+  for (const late of [false, true]) {
+    const s = await setup(t);
+    await s.reminders.set(robin, KEY, when);
+    s.now = NINE;
+    // Before the run, or after the ledger has said yes to this message.
+    const set = () => Object.assign(s, { force: "sending", down: true });
+    if (late) s.meanwhile("claim", async () => set());
+    else set();
+    await s.reminders.tick();
+    assert.equal(s.went("dm"), 0);
+    Object.assign(s, { force: undefined, down: false, now: s.now + DAY });
+    await s.restart().ready();
+    await s.reminders.tick();
+    assert.deepEqual([await s.on(), s.went("dm")], [false, 0]);
+  }
+});
+
+test("Admin never goes by an answer from before the newest change", async (t) => {
+  for (const nth of [1, 2, 3])
+    for (const on of [true, false]) {
+      const s = await setup(t);
+      await s.reminders.setSwitch("sending", !on);
+      let n = 0;
+      s.during.switches = async () => { if (++n === nth) await s.reminders.setSwitch("sending", on); };
+      const first = (await s.reminders.switches()).sending;
+      if (nth < 3) assert.deepEqual([first.on, first.saved], [on, true]);
+      const then = (await s.reminders.switches()).sending;
+      assert.deepEqual([then.on, then.saved], [on, true]);
+    }
+  // If it keeps changing, it doesn't claim to be saved.
+  const s = await setup(t);
+  let on = false;
+  s.during.switches = async () => { await s.reminders.setSwitch("sending", on); on = !on; };
+  assert.equal((await s.reminders.switches()).sending.saved, false);
+});
+
 test("nothing can be turned on while only the office has FORCE_OFF", async (t) => {
   const s = await setup(t);
   for (const ask of [() => s.reminders.switches(), () => s.reminders.setSwitch("sending", true)]) {
     assert.deepEqual(await s.reminders.setSwitch("sending", true), ON);
     s.officeForce = "sending";
     await ask();
-    assert.deepEqual([s.db.get("SELECT is_on FROM switches WHERE name = 'sending'").is_on, await s.on()], [0, false]);
+    assert.deepEqual({ ...s.db.get("SELECT is_on, tell_at FROM switches WHERE name = 'sending'") }, { is_on: 0, tell_at: null }, "and the ledger knows");
+    assert.equal(await s.on(), false);
     delete s.officeForce;
     assert.equal(await s.on(), false);
   }
