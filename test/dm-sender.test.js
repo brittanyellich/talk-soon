@@ -55,8 +55,8 @@ function chat(answers = {}) {
 const problemOf = async (work) => {
   try {
     await work;
-  } catch ({ refused, final, stopped, wait, code }) {
-    return JSON.parse(JSON.stringify({ refused, final, stopped, wait, code }));
+  } catch ({ refused, final, stopped, wait, code, maybeUs }) {
+    return JSON.parse(JSON.stringify({ refused, final, stopped, wait, code, maybeUs }));
   }
   return "fine";
 };
@@ -97,8 +97,9 @@ test("what each answer to finding the conversation means", async () => {
     [no(400, "AccountSuspended"), { refused: true, code: "AccountSuspended" }],
     [no(400, "has someone@example.com in it"), { refused: true, code: "Http400" }],
     [no(401, "AccountTakedown"), { refused: true, wait: HOUR, code: "AccountTakedown" }],
-    [no(403), { refused: true, code: "Http403" }],
-    [no(403, "AccountTakedown"), { refused: true, code: "AccountTakedown" }],
+    [no(403), { refused: true, code: "Http403", maybeUs: true }],
+    [no(403, "AccountTakedown"), { refused: true, code: "AccountTakedown", maybeUs: true }],
+    [no(403, "BlockedActor"), { final: true, code: "BlockedActor" }],
     [no(429, "RateLimitExceeded"), { refused: true, wait: HOUR, code: "SlowDown" }],
     [no(429, null, { "retry-after": "90" }), { refused: true, wait: 90_000, code: "SlowDown" }],
     [no(429, null, { "ratelimit-reset": `${NOW / 1000 + 300}` }), { refused: true, wait: 300_000, code: "SlowDown" }],
@@ -125,6 +126,7 @@ test("after the message itself, only a clear no means it wasn't sent", async () 
     [no(408), unclear], [no(302), unclear], [ok({}), unclear], [ok(null), unclear],
     [no(400, "ConvoLocked"), { final: true, code: "ConvoLocked" }],
     [no(400, "InvalidConvo"), { refused: true, code: "InvalidConvo" }],
+    [no(403), { refused: true, code: "Http403", maybeUs: true }],
     [no(401, "InvalidToken"), { refused: true, wait: HOUR, code: "InvalidToken" }],
     [no(429, null, { "retry-after": "60" }), { refused: true, wait: MINUTE, code: "SlowDown" }],
     [NONCE, { refused: true, code: "NewNonce" }],

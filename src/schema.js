@@ -105,6 +105,18 @@ export const STEPS = [
    CREATE INDEX sent_reminders_channel ON sent_reminders (channel, sent);
    -- Set while the ledger is saving a new date, so the letter keeps its place.
    ALTER TABLE reminders ADD COLUMN moving INTEGER;`,
+  `-- refused: how many times this DM was refused in a way that may be about our own
+   -- account, since a DM last went out. excused: 1 if it got those tries back, and
+   -- 2 if a DM has gone out since, so the refusals were about this person.
+   -- turn: each try gets a higher number than any before it, so we know their order.
+   -- refused_turn: the number of the last refused one. over: 1 if it was turned off
+   -- after its last try, so it can't come back.
+   ALTER TABLE deliveries ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE deliveries ADD COLUMN excused INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE deliveries ADD COLUMN turn INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE deliveries ADD COLUMN refused_turn INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE deliveries ADD COLUMN over INTEGER NOT NULL DEFAULT 0;
+   CREATE INDEX deliveries_turn ON deliveries (turn);`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.
