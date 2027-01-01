@@ -46,8 +46,32 @@ test("only listed addresses and people who can sign in can be reached", () => {
 });
 
 test("a list that's missing, blank or has a mistake in it reaches nobody", () => {
-  for (const emails of [undefined, null, "", "  ", ",", `${HERS},`, `${HERS},,${OTHER}`, `${HERS} ${OTHER}`, `${HERS};${OTHER}`, `${HERS},*`, `${HERS},@example.com`, `<${HERS}>`, `"${HERS}"`, "*", "yes", [HERS], true])
+  for (const emails of [undefined, null, "", "  ", ",", `${HERS},`, `${HERS},,${OTHER}`, `${HERS} ${OTHER}`, `${HERS};${OTHER}`, `${HERS},*`, `${HERS},@example.com`, `${HERS},bad@example..com`, `bad@.example.com,${HERS}`, `${HERS},bad@example.com.`, `${HERS},bad@example`, `${HERS},bad@-example.com`, `${HERS},bad@example-.com`, `${HERS},bad@b.c_d`, `${HERS},a..b@example.com`, `${HERS},.a@example.com`, `${HERS},a@b@example.com`, `${HERS},a@b.co@example.com`, `${HERS},a@b.co@`, `${HERS},a@exa_mple.com`, `<${HERS}>`, `"${HERS}"`, "*", "yes", [HERS], true])
     for (const to of [HERS, OTHER, "", "*", "undefined"]) assert.equal(createRecipients({ people: new Set(), emails })("email", to), false, `${emails} ${to}`);
+});
+
+test("good addresses of every shape are fine", () => {
+  for (const to of ["a@b.co", "first.last+letters@mail.example.co.uk", "o'hara_1@x-y.example", "1@2.example"])
+    assert.equal(createRecipients({ people: new Set(), emails: `${HERS},${to}` })("email", to), true, to);
+});
+
+test("if the list can't be checked, nothing goes out and nothing is used up", async () => {
+  for (const people of [undefined, null, [robin], robin]) assert.throws(() => createRecipients({ people, emails: HERS }), /who can sign in/);
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.reminders.set(robin, KEY, when);
+  Object.assign(s, { now: NINE, people: undefined });
+  for (let i = 0; i < 4; i++) { await s.reminders.tick(); s.now += DAY; }
+  await assert.rejects(s.reminders.setEmail(robin, HERS), TESTING);
+  assert.deepEqual([s.sent(), s.status()], [[], ["dm pending 0 NotOnTheList"]]);
+  // It stops working while a message is on its way.
+  s.people = new Set([robin]);
+  s.meanwhile = () => { s.people = undefined; };
+  await s.reminders.tick();
+  assert.deepEqual([s.sent(), s.status()], [[], ["dm pending 0 null"]]);
+  Object.assign(s, { people: new Set([robin]), meanwhile: null, now: s.now + DAY });
+  await s.reminders.tick();
+  assert.deepEqual([s.sent(), s.status()], [[`dm ${robin}`], ["dm sent 1 null"]]);
 });
 
 test("online, it won't start without saying who can be reached", () => {

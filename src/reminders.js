@@ -80,7 +80,14 @@ export function createReminders({
     if (online && (dm || email)) throw new Error("Say who can be reached");
     canReach = () => true;
   }
-  const reaches = (channel, to) => channel === "pretend" || canReach(channel, to) === true;
+  // If it can't be checked, the answer is no.
+  const reaches = (channel, to) => {
+    try {
+      return channel === "pretend" || canReach(channel, to) === true;
+    } catch {
+      return false;
+    }
+  };
   if (!keyed) {
     const key = randomBytes(32); // On one computer, it's fine to start again.
     keyed = (label, value) => createHmac("sha256", key).update(`${label}\n${value}`).digest("hex");
