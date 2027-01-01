@@ -57,6 +57,11 @@ test("before the online sign-in exists, nothing says an agent can connect", asyn
   assert.equal("agentPage" in settings, false);
 });
 
+test("a copy with made-up accounts says that nothing is really sent", async (t) => {
+  const s = await start(t, createAgentGuide({ madeUp: true }));
+  assert.match((await s.get("/llms.txt")).text, /^- This is a prototype with made-up accounts\. No reminders are really sent\.$/m);
+});
+
 test("before the online sign-in exists, the server refuses agents, even with a token that works later", async (t) => {
   const missing = { error: "NotFound", message: "Not found." };
   const s = await start(t);

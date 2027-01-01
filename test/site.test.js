@@ -149,6 +149,15 @@ test("the alarm goes on by itself every day, and pages don't keep setting it", a
   assert.equal(s.sets, sets);
 });
 
+test("what agents read about the live site doesn't call it a prototype", async (t) => {
+  const s = await setup(t);
+  const res = await s.ask("/llms.txt");
+  const text = await res.text();
+  assert.equal(res.status, 200);
+  assert.match(text, /no online way to connect an agent yet/);
+  assert.doesNotMatch(text, /prototype|made-up|pretend|undefined|false/i);
+});
+
 test("a new site has everything off, whatever it's given", async (t) => {
   const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes", START_ON: "yes" } });
   const call = await s.signIn();
