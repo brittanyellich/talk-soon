@@ -60,7 +60,7 @@ It stores:
 
 | Table | Contents |
 |---|---|
-| people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. An address nobody confirms is deleted after 24 hours. |
+| people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. When the address was given. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
@@ -154,7 +154,7 @@ Cloudflare tells us later if an email couldn't be delivered. We delete the addre
 - **the mailbox doesn't exist,** or
 - **the person marked one of our emails as spam.**
 
-If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again changes nothing either.
+If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again, or from the very same moment, changes nothing either.
 
 If the ledger doesn't answer, or the person is changing their settings at that moment, the event has to be given to us again later. We never log the address.
 

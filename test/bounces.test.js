@@ -125,6 +125,40 @@ test("getting it twice, or late, never removes an address that was added again",
   assert.equal(s.address(robin), null);
 });
 
+test("an address change that didn't happen doesn't make an old address look new", async () => {
+  const s = await setup();
+  const old = event("complained", { at: s.now });
+  const { record } = s.ledger;
+  s.ledger.record = async (input) => {
+    s.ledger.record = record;
+    const answer = await record(input);
+    s.now += MINUTE;
+    await s.reminders.setDelivery(robin, false);
+    await s.reminders.setDelivery(robin, true);
+    return answer;
+  };
+  await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 409 });
+  assert.equal(s.address(robin), ADDRESS);
+  await s.reminders.emailEvent(old);
+  assert.equal(s.address(robin), null);
+});
+
+test("an address added again at the very same moment as an event stays", async () => {
+  const s = await setup();
+  const old = event("bounced", { at: s.now });
+  await s.reminders.emailEvent(old);
+  await s.confirm(robin); // The clock only moves after this.
+  await s.reminders.emailEvent(old);
+  assert.equal(s.address(robin), ADDRESS);
+});
+
+test("an address from before we kept the time can still go", async () => {
+  const s = await setup();
+  s.db.run("UPDATE people SET email_since = NULL");
+  await s.get("bounced");
+  assert.equal(s.address(robin), null);
+});
+
 test("it's tried again if they're changing their address, so the new one stays", async () => {
   const s = await setup();
   const { record } = s.ledger;

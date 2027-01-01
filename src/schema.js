@@ -75,6 +75,8 @@ export const STEPS = [
    CREATE INDEX confirmation_emails_person ON confirmation_emails (person, sent);
    CREATE INDEX confirmation_emails_address ON confirmation_emails (address, sent);
    CREATE INDEX confirmation_emails_sent ON confirmation_emails (sent);`,
+  `-- When this address was given. Not when it was confirmed, or last in the ledger.
+   ALTER TABLE people ADD COLUMN email_since INTEGER;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

@@ -129,7 +129,7 @@ export function createReminders({
   };
   // An address nobody confirmed may be a stranger's. Don't keep it.
   const dropUnconfirmed = () =>
-    q(`UPDATE people SET email = NULL, token = NULL, token_ends = NULL, unsubscribe = NULL
+    q(`UPDATE people SET email = NULL, token = NULL, token_ends = NULL, unsubscribe = NULL, email_since = NULL
        WHERE confirmed = 0 AND token_ends <= ?`).run(now());
 
   // Databases from before finished reminders lost their dates.
@@ -469,7 +469,7 @@ export function createReminders({
     // The ledger never has the address, so the daily job can only remove it.
     address: ({ did }) => () => {
       q(`UPDATE people SET email = NULL, confirmed = 0, token = NULL,
-         token_ends = NULL, unsubscribe = NULL WHERE did = ?`).run(did);
+         token_ends = NULL, unsubscribe = NULL, email_since = NULL WHERE did = ?`).run(did);
       tidy(did);
     },
     reminder: ({ did, item, value }) => () => {
@@ -716,10 +716,11 @@ export function createReminders({
           kept = old?.delivery === 0 || stoppedBy();
           if (kept) return;
           before = old?.confirmed ? old.email : null;
-          q(`INSERT INTO people (did, email, token, token_ends) VALUES (?, ?, ?, ?)
+          q(`INSERT INTO people (did, email, token, token_ends, email_since) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (did) DO UPDATE SET email = excluded.email, confirmed = 0,
-               token = excluded.token, token_ends = excluded.token_ends, unsubscribe = NULL`).run(
-            did, value, hash(token), now() + CONFIRM_FOR);
+               token = excluded.token, token_ends = excluded.token_ends,
+               email_since = excluded.email_since, unsubscribe = NULL`).run(
+            did, value, hash(token), now() + CONFIRM_FOR, now());
           tidy(did);
         });
         if (!saved || kept) throw changedMeanwhile();
@@ -801,9 +802,9 @@ export function createReminders({
       const gone = goneForGood(event);
       if (!gone) return;
       await choices.ready();
-      // Not if it was added again since: that event is about the time before.
-      const SAME = `lower(email) = lower(?) AND NOT EXISTS (SELECT 1 FROM choices c
-        WHERE c.did = people.did AND c.kind = 'address' AND c.saved > ?)`;
+      // Not if it was added again since: that event is about the time before. At
+      // the same moment we can't tell, so it stays.
+      const SAME = "lower(email) = lower(?) AND coalesce(email_since, 0) < ?";
       const still = (did) => !!q(`SELECT 1 FROM people WHERE did = ? AND ${SAME}`).get(did, gone.address, gone.at);
       let problem;
       for (const { did } of q(`SELECT did FROM people WHERE ${SAME}`).all(gone.address, gone.at))
