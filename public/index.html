@@ -111,9 +111,83 @@
         </div>
       </section>
     </main>
-    <main id="main" tabindex="-1"></main>
+    <!-- app.js replaces this line. It's what people see if that's slow or doesn't load. -->
+    <main id="main" tabindex="-1"><p>Loading… If this takes a while, reload the page.</p></main>
+    <!-- The privacy page, at "#/privacy". It has to match what the server really keeps. -->
+    <template id="privacy">
+      <h1>Privacy and contact</h1>
+      <p>Last updated: January 2, 2027</p>
+      <p>Talk Soon is for writing letters to your future self. Here's where your letters live, what we keep, and how to reach us. If something here isn't clear, write to us and we'll fix the page.</p>
+      <h2>Where your letters live</h2>
+      <p>Your letters are kept in your own account, in a private space, not on our server. They stay with you even if Talk Soon goes away.</p>
+      <p>When you write in the browser, your letter goes straight from your browser to your account. We never receive the words.</p>
+      <p>Private isn't the same as end-to-end encrypted. Whoever runs your account host could technically read your letters.</p>
+      <h2>Agents</h2>
+      <p>Agents can't connect to Talk Soon yet. When they can, we'll explain here what an agent can see and what it passes through our server.</p>
+      <h2>What we keep</h2>
+      <p>To send reminders, we keep:</p>
+      <ul>
+        <li>your account ID</li>
+        <li>your reminder choices</li>
+        <li>your email address, if you give us one. We keep it until you remove it, unsubscribe, or delete your Talk Soon account. We also remove it if the mailbox doesn't exist or you mark our email as spam. An address you don't confirm is deleted after a day.</li>
+        <li>the date of each waiting letter, and your time zone, which we keep and delete together with the date</li>
+      </ul>
+      <p>Once a letter's day comes, or you turn its reminder off, we delete its date and time zone. If you change a letter's date or turn its reminder back on, we keep a separate copy of the date and time zone for about a month after that, or longer if something goes wrong. We keep which letter it was, when its reminder or date last changed, whether each reminder was sent, and why if it wasn't. We keep the last-changed time until you delete your account. We also keep when you last changed your reminder choices.</p>
+      <p>We don't keep the words of your letters.</p>
+      <p>If you delete a letter, or we can't read its date any more, we keep the letter's random ID, beside your account ID, for about two months, or until you delete your Talk Soon account. It has none of the words.</p>
+      <p>We also keep a small, separate record so that your choices stay respected, even if we have to restore our own data after a problem. It notes things like that you turned reminders off or changed a letter's date. It uses scrambled codes instead of your account ID and your letters' IDs, and it never holds your email address. We keep these for about two months, or longer if something goes wrong.</p>
+      <p>When you delete your account, we also keep a note that it was deleted and when, for about two months. It uses a scrambled code instead of your account ID.</p>
+      <p>To stop us sending too much, we keep a short record for about a day: the time, whether it was a DM or an email, an attempt ID, and a scrambled code for your account. It stays for that day even if you delete your Talk Soon account. For a day after we send you a confirmation email, we also keep scrambled codes for your account and your address, so we can limit how many we send.</p>
+      <p>If a reminder can't be sent, we note when that happened, for about a day.</p>
+      <p>For your unsubscribe link, we keep a random code and the date you gave us the address, along with the address itself. We delete them when the address goes.</p>
+      <p>We keep a scrambled code for your account, from when you first sign in until you delete your Talk Soon account. We use it to know you've joined.</p>
+      <p>We count letters sealed and reminders sent, as totals that don't say who.</p>
+      <h2>Signing in</h2>
+      <p>When you sign in, we keep a record with your account ID. It works for up to 12 hours, and we delete it within about a day after that. Signing out in that browser ends it at once. We also keep a scrambled copy of each one-time sign-in code. It's used for a few minutes, and deleted within about a day.</p>
+      <p>To find your account, we look up your handle through Cloudflare's DNS service, and sometimes on your handle's own website. We look up your account ID in the public directory at plc.directory, or on its own website.</p>
+      <p>Our only cookie is the one that keeps you signed in.</p>
+      <p>Your browser stores your sign-in, your name, your account ID and your light or dark choice.</p>
+      <h2>Who helps us deliver reminders</h2>
+      <p>Talk Soon runs on Cloudflare. Our own logs leave out request details, including IP addresses, and only note what went wrong or that a reminder was sent, without saying who it was for. Cloudflare keeps those logs for up to 7 days. To stop overload, we count requests per IP address and per account each minute, without saving either for this ourselves. Cloudflare handles IP addresses for its own purposes too, under its own <a href="https://www.cloudflare.com/privacypolicy/">privacy policy</a>.</p>
+      <p>Email reminders are sent through Cloudflare, from hello@talksoon.at. Cloudflare keeps a block list of addresses it can't deliver to. Spam complaints and mailboxes that don't exist stay on it with no end date. Other permanent bounces last 7 days, and temporary ones 24 hours by default. Cloudflare also keeps an activity log of sent email. Its dashboard shows up to 30 days, and we don't control how long Cloudflare keeps it. We keep Cloudflare's email preview turned off, because it would store sent messages.</p>
+      <p>If an email to you bounces, or you mark it as spam, our email service sends us a note with your address and the email's subject. We delete it within a day.</p>
+      <p>DM reminders come from the Talk Soon account on Bluesky, @talksoon.at. Many people only accept DMs from accounts they follow, so you may need to follow @talksoon.at first. We check whether you can be messaged when you turn DMs on, and we tell you in the app if you can't. Replies to our DMs aren't monitored, so please write to hello@talksoon.at instead. If we can't tell whether a DM went out, we look through recent messages in our own chat with you to check. That can include your replies.</p>
+      <p>If you change a confirmed email address, we send a note to the old one to say so.</p>
+      <p>A reminder doesn't include the words of your letter. Its link includes the letter's random ID, so Cloudflare or Bluesky carries that along with the message.</p>
+      <p>Each of these services has its own privacy rules, and we can't change them.</p>
+      <p>We can't promise every reminder will arrive. Email and DMs can be delayed, blocked or lost along the way, and your letters are there either way. If we can't tell whether a reminder went out, we don't send it a second time.</p>
+      <h2>Turning reminders off</h2>
+      <p>You can turn reminders off whenever you like.</p>
+      <ul>
+        <li>In Settings, turn off delivery, or just email or just DMs.</li>
+        <li>Turn off the reminder for a single letter.</li>
+        <li>Use the unsubscribe link in any reminder email. It works without signing in.</li>
+      </ul>
+      <p>Turning reminders off doesn't touch your letters. Turning delivery back on won't send reminders for letters that arrived while it was off. If a reminder was already on its way when you turned it off, that one may still arrive.</p>
+      <h2>Deleting your Talk Soon account</h2>
+      <p>Go to Settings, then "Delete your Talk Soon account". This deletes most of what our server keeps about you: your reminder choices, email address, waiting reminders and delivery history. We won't send you anything else.</p>
+      <p>Your letters stay in your own account, so they'll be there if you come back. You can also choose to delete your letters at the same time. You can download them first.</p>
+      <p>Deleting doesn't clear everything right away. Some things take time to go:</p>
+      <ul>
+        <li>Our recovery copies, for up to 30 days. This is also true when you remove just your email address or turn a reminder off.</li>
+        <li>A note that an account was deleted and when, with a scrambled code instead of your account ID, for about two months.</li>
+        <li>Your account ID, if something goes wrong on our side while we're deleting your account. We keep trying, and remove it as soon as the deletion is finished.</li>
+        <li>Our scrambled records of your choices, for about two months, or longer if something goes wrong.</li>
+        <li>The short sending-limit records, including the scrambled code for your email address, for about a day.</li>
+        <li>Cloudflare's block list and email activity log, as described above. We don't control how long Cloudflare keeps them.</li>
+      </ul>
+      <p>Deleting your account doesn't remove the DMs we sent you. They stay in your chat on Bluesky, and you can delete them there. It also can't undo a message that was already sent, or clear anything we have no control over, such as copies you made yourself.</p>
+      <h2>Get in touch</h2>
+      <p>Write to hello@talksoon.at with a question, a problem or a request about your information. Messages to that address pass through Cloudflare and are kept in our inbox, which is with Google. We'll do our best to answer.</p>
+      <p>Please don't send us the words of your letters. We don't need them to help.</p>
+      <h2>Who can use Talk Soon</h2>
+      <p>Talk Soon isn't meant for children under 13. If you think a child under 13 is using it, write to hello@talksoon.at.</p>
+      <h2>Changes to this page</h2>
+      <p>If we change what we keep or who we share it with, we'll update this page and its date.</p>
+    </template>
     <footer>
       <p><img src="/ernest.webp" width="1200" height="800" alt="" /> Delivering eventually since 2026.</p>
+      <a href="#/privacy">Privacy and contact</a>
       <button id="to-top" type="button">Back to the top <span aria-hidden="true">↑</span></button>
     </footer>
     <dialog id="welcome" aria-labelledby="welcome-title" closedby="any">

@@ -13,7 +13,7 @@ const canRemind = can.dm || can.email;
 // Admin has an address of its own, because the server can't close
 // one with a "#". From there, the menu leads back to the rest of the app.
 const onAdmin = location.pathname === "/admin";
-if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
+if (onAdmin) for (const link of document.querySelectorAll(':is(header, footer) a[href^="#"]')) link.href = `/${link.hash}`;
 // Coming back from connecting the account our DMs come from. What its host sent is
 // good for one use, so it leaves the address bar straight away.
 const back = new URLSearchParams(onAdmin ? location.search : "");
@@ -358,6 +358,9 @@ const aboutPage = (person) => [
   el("a", { class: "button", href: "#/write" }, "Write a letter"),
 ];
 
+// Its words are in index.html.
+const privacyPage = () => [...$("privacy").content.cloneNode(true).children];
+
 async function addPage(person) {
   const { api, letters, go, say } = person;
   await letters.list();
@@ -658,6 +661,7 @@ function signInPage() {
   return [
     el("h1", {}, "Sign in"),
     el("p", {}, "Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces."),
+    el("p", {}, el("a", { href: "#/privacy" }, "What we keep, and how to reach us")),
     el("form", { onsubmit: act(error, async () => {
       await submit();
       // The address never changed, so this is the page they asked for.
@@ -1325,7 +1329,7 @@ async function render() {
   const [, page = "", value] = onAdmin ? ["", "admin"] : location.hash.split("/");
   // Signed out, anything private asks them to sign in on the way.
   const home = !page;
-  const signInFirst = !person.did && page && !["about", "ernest", "confirm"].includes(page);
+  const signInFirst = !person.did && page && !["about", "ernest", "privacy", "confirm"].includes(page);
   let nodes;
   try {
     // Letters come from the person's own account, so they still open when our
@@ -1340,6 +1344,7 @@ async function render() {
       add: addPage,
       about: aboutPage,
       ernest: aboutPage, // The page's old address.
+      privacy: privacyPage,
       write: () => writePage(person, value),
       letter: () => letterPage(person, value, chosen?.key === value ? chosen : null),
       settings: settingsPage,
