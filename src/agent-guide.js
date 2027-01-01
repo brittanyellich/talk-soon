@@ -33,15 +33,15 @@ const ASKS = [
   "Read me my letter from last year.",
 ];
 
-const NOT_ONLINE = `# Talk Soon
+// `madeUp` is for a copy with made-up accounts, where nothing is really sent.
+const notOnline = (madeUp) => `# Talk Soon
 
 > Write a letter to your future self.
 
 - People write a letter in the browser, pick a day, and seal it. They can open it when the day comes.
 - The seal is a promise, not a lock.
 - Letters live in the person's own account, not on our server. They're private, but not end-to-end encrypted.
-- This is a prototype with made-up accounts. No reminders are really sent.
-- There's no online way to connect an agent yet.
+${madeUp ? "- This is a prototype with made-up accounts. No reminders are really sent.\n" : ""}- There's no online way to connect an agent yet.
 `;
 
 const page = (config, { brand, preview }) => `<!doctype html>
@@ -90,8 +90,8 @@ const page = (config, { brand, preview }) => `<!doctype html>
 </html>
 `;
 
-export function createAgentGuide({ connection = null, preview = false } = {}) {
-  if (!connection) return { online: false, llms: NOT_ONLINE, metadata: new Map() };
+export function createAgentGuide({ connection = null, preview = false, madeUp = false } = {}) {
+  if (!connection) return { online: false, llms: notOnline(madeUp), metadata: new Map() };
   const config = assertConfigured({
     name: "Talk Soon",
     purpose: PURPOSE,

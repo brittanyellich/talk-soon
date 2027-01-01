@@ -60,7 +60,7 @@ const reminders = createReminders({
 
 // Shows the page about agents before the online sign-in it describes exists.
 const preview = process.argv.includes("--preview-agents");
-const guide = createAgentGuide(preview && {
+const guide = createAgentGuide({ madeUp: true, ...(preview && {
   preview,
   connection: {
     origin: appUrl,
@@ -69,7 +69,7 @@ const guide = createAgentGuide(preview && {
     accessTokenLifetime: "(not decided)",
     refresh: "(not decided)",
   },
-});
+}) });
 
 let asleep = false;
 const state = () => ({
