@@ -39,7 +39,7 @@ async function setup(t, { env = {}, counters } = {}) {
   // What Cloudflare does when it starts both parts again. Only what's in the
   // databases, the alarm and the settings is still there.
   s.start = async () => {
-    s.ledger = createLedger({ db: ledgerDb, now, key: s.env.LEDGER_KEY, forceOff: () => ("ledgerForceOff" in s ? s.ledgerForceOff : s.env.FORCE_OFF) });
+    s.ledger = createLedger({ db: ledgerDb, now, key: s.env.LEDGER_KEY, oldKey: s.env.LEDGER_KEY_OLD, forceOff: () => ("ledgerForceOff" in s ? s.ledgerForceOff : s.env.FORCE_OFF) });
     const asked = (name) => async (...input) => {
       if (s.broken.ledger) throw new Error("Made-up secret words");
       await s.asking?.(...input);
@@ -568,4 +568,36 @@ test("someone signed in is counted by account, but can always turn things off", 
   assert.equal((await call("PUT", "/api/admin/switch", { name: "sending", on: false })).status, 200);
   assert.equal((await call("DELETE", "/api/reminder", { letter: LETTER })).status, 200);
   assert.equal((await call("DELETE", "/api/session")).status, 200);
+});
+
+// The note that an account was deleted is made with the ledger's key.
+test("a tab from before an account was deleted can't bring anything back after the key is replaced", async (t) => {
+  const s = await setup(t);
+  const when = { letter: LETTER, opensOn: "2027-06-30", timeZone: "UTC" };
+  const swap = async (key, old) => { Object.assign(s.env, { LEDGER_KEY: key, LEDGER_KEY_OLD: old }); await s.start(); };
+  const [first, second] = [ENV.LEDGER_KEY, "another made-up key ".repeat(3)];
+  const refused = async (call, why) => assert.equal((await call("PUT", "/api/reminder", when)).body.error, "LetterChanged", why);
+  const waiting = async (call) => (await ok(call("GET", "/api/reminders"))).reminders.length;
+
+  const comeBack = async () => { const call = await s.signIn(); await ok(call("PUT", "/api/dm", { on: true })); return call; };
+
+  let call = await ready(s);
+  await ok(call("PUT", "/api/reminder", when));
+  assert.equal(await waiting(call), 1);
+  await ok(call("DELETE", "/api/me"));
+  await swap(second, first);
+  call = await comeBack();
+  await refused(call, "deleted before the key was replaced");
+  // Once they've read the letter again, it's fine.
+  const { version } = (await call("PUT", "/api/reminder", when)).body;
+  await ok(call("PUT", "/api/reminder", { ...when, version }));
+  assert.equal(await waiting(call), 1);
+  // Deleted again, with the new key. Both notes are there, and the newest counts.
+  await ok(call("DELETE", "/api/me"));
+  call = await comeBack();
+  assert.equal((await call("PUT", "/api/reminder", { ...when, version })).body.error, "LetterChanged", "a number from before the second deletion");
+  assert.equal(await waiting(call), 0);
+  // The new one doesn't need the old key.
+  await swap(second, undefined);
+  await refused(await comeBack(), "the old key is gone");
 });

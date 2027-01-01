@@ -64,6 +64,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   const admins = readAdmins(need(env, "ADMIN_DIDS"));
   const did = need(env, "DM_ACCOUNT_DID");
   const key = need(env, "LEDGER_KEY");
+  const keyedWith = (key) => (label, value) => createHmac("sha256", key).update(JSON.stringify(["limits", label, value])).digest("base64url");
   const clientKey = await readClientKey(need(env, "DM_CLIENT_KEY"));
 
   const canReach = createRecipients({ people: invited, emails: env.ALLOWED_EMAILS });
@@ -76,7 +77,9 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     db, now, ledger, appUrl: origin, log, canReach, sendingDomain: SENDING_DOMAIN,
     forceOff: () => env.FORCE_OFF,
     emailsPerDay: needNumber(env, "EMAILS_PER_DAY"),
-    keyed: (label, value) => createHmac("sha256", key).update(JSON.stringify(["limits", label, value])).digest("base64url"),
+    keyed: keyedWith(key),
+    // While the ledger's key is being replaced, what the old one made still counts.
+    keyedBefore: env.LEDGER_KEY_OLD ? keyedWith(env.LEDGER_KEY_OLD) : undefined,
     senders: {
       dm: createDmSender({ did, prepare: dmAccount.prepare, now }),
       email: createEmailSender({ binding: mail, allowed: (to) => canReach("email", to) }),

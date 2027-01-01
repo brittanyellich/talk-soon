@@ -59,7 +59,8 @@ export class ReminderError extends Error {
 // `ledger` has to agree before anything is sent. See choices.js.
 //
 // `keyed(label, value)` gives a keyed hash, and always the same one. The limits
-// on sending use it. `emailsPerDay` is the email service's limit, and `dmsPerDay`
+// on sending use it. `keyedBefore` is the same with the key from before, if it was
+// replaced. `emailsPerDay` is the email service's limit, and `dmsPerDay`
 // is the most DMs this site sends in a day.
 // For `forceOff` and `startOn`, see switches.js.
 // `canReach(channel, to)` says whether this site may send to a DID or an address
@@ -71,6 +72,7 @@ export function createReminders({
   senders: { dm, email } = {},
   appUrl,
   keyed,
+  keyedBefore,
   emailsPerDay,
   dmsPerDay,
   sendingDomain,
@@ -315,8 +317,10 @@ export function createReminders({
     !!q(`SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND ${WAITING}`).get(did, letter);
   // After an account is deleted, nothing here says what was in it. If they come
   // back, a tab from before could add it again. So we keep that it was deleted,
-  // with only a keyed hash of who it was.
-  const deletedAs = (did) => keyed("deleted account", did);
+  // with only a keyed hash of who it was. It's saved with the key we have now, and
+  // looked up with the one from before too.
+  const deletedAs = (did, hash = keyed) => hash("deleted account", did);
+  const deletions = (did) => [keyed, keyedBefore].filter(Boolean).map((hash) => choices.get(deletedAs(did, hash), undefined, "reread"));
   const versionsIn = (rows) => rows.filter(Boolean).map(({ restore, count }) => [restore, count]);
   // The versions of what we have for one letter.
   const saved = (did, letter) => versionsIn([
@@ -326,7 +330,7 @@ export function createReminders({
   // move we never heard back about, which the ledger may have, and what was noted.
   const notSaved = (did, letter) => [...choices.onTheirWay(did, letter), ...versionsIn([
     q("SELECT (SELECT restore FROM office) AS restore, moving AS count FROM reminders WHERE did = ? AND letter = ? AND moving IS NOT NULL").get(did, letter),
-    choices.get(did, letter, "reread"), choices.get(deletedAs(did), undefined, "reread")])];
+    choices.get(did, letter, "reread"), ...deletions(did)])];
   // Whether one of those is newer, and could still replace what we have.
   const mayChange = (did, letter) => {
     const ours = saved(did, letter).sort(compareVersions).at(-1);
