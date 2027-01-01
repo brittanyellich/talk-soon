@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { LEDGER_STEPS } from "./ledger-schema.js";
 import { prepareSchema } from "./schema.js";
+import { isDate, isTimeZone } from "./shared/dates.js";
 
 // A second, small database that remembers what was turned off, deleted or sent,
 // so restoring the main one (the office) can't undo it or send anything twice.
@@ -25,7 +26,7 @@ const KINDS = {
   // Only that it changed. Never the address.
   address: { check: (value) => value === "changed" || value === "removed" },
   reminder: { item: true, check: (value) => isOnOff(value) || value === "deleted" },
-  date: { item: true, check: (value) => typeof value?.opensOn === "string" && typeof value.timeZone === "string" },
+  date: { item: true, check: (value) => isDate(value?.opensOn) && isTimeZone(value.timeZone) },
   agent: { item: true, check: (value) => value === "disconnected" },
 };
 const STOPS = ["off", "removed", "deleted", "disconnected"];
@@ -58,7 +59,14 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
   };
   const keys = [key, oldKey].filter((k) => k !== undefined).map(withKey);
   const [current] = keys;
-  db.run("INSERT INTO keys (id, first) VALUES (?, ?) ON CONFLICT DO NOTHING", current.id, now());
+  // A key put in use again starts over, or the dates from last time could say
+  // the other one can go.
+  db.together(() => {
+    if (db.get("SELECT key FROM state").key === current.id) return;
+    db.run(`INSERT INTO keys (id, since) VALUES (?, ?)
+      ON CONFLICT (id) DO UPDATE SET since = excluded.since, gone = NULL`, current.id, now());
+    db.run("UPDATE state SET key = ?", current.id);
+  });
 
   const state = () => db.get("SELECT restore, restoring FROM state");
   const versionOf = (row) => [row.restore, row.count];
@@ -171,7 +179,7 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
         if (kind === "account")
           for (const k of keys) {
             db.run("DELETE FROM entries WHERE person = ? AND (restore, count) < (?, ?)", k.person(did), ...version);
-            db.run("DELETE FROM sends WHERE person = ?", k.person(did));
+            db.run("DELETE FROM sends WHERE person = ? AND (made_restore, made_count) <= (?, ?)", k.person(did), ...version);
           }
         for (const k of keys) db.run("DELETE FROM entries WHERE person = ? AND item = ? AND kind = ?", k.person(did), k.item(did, item), kind);
         db.run("INSERT INTO entries (person, item, kind, restore, count, value, key, saved) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -207,7 +215,8 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     //   made      the version of the office's row for this reminder
     //   choices   { delivery, dm or address, reminder, date }, each with the
     //             office's `version`, and `noted` if it knows we've had it.
-    //             null if it's never been changed, for those that start on
+    //             null for one that starts on, if the office can prove it's
+    //             never been changed. Not for one that's missing or unfinished
     //   test      an admin's test letter, which has no choices of its own
     claim({ did, item, channel, attempt, restore, made, choices, test = false }) {
       if (!isText(did) || !isText(item) || !isText(attempt) || !Object.hasOwn(CHANNELS, channel) || !isVersion(made)) throw new Error("Not a send");
@@ -217,8 +226,8 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
         const why = whyNot({ did, item, channel, attempt, restore, made, choices, test });
         if (why) return { ok: false, why };
         for (const k of keys) db.run("DELETE FROM sends WHERE person = ? AND item = ? AND channel = ?", k.person(did), k.item(did, item), channel);
-        db.run("INSERT INTO sends (person, item, channel, attempt, restore, status, key, saved) VALUES (?, ?, ?, ?, ?, 'trying', ?, ?)",
-          current.person(did), current.item(did, item), channel, attempt, restore, current.id, now());
+        db.run("INSERT INTO sends (person, item, channel, attempt, restore, made_restore, made_count, status, key, saved) VALUES (?, ?, ?, ?, ?, ?, ?, 'trying', ?, ?)",
+          current.person(did), current.item(did, item), channel, attempt, restore, ...made, current.id, now());
         return { ok: true };
       });
     },
@@ -291,12 +300,12 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       const count = (sql, ...values) => db.get(`SELECT count(*) AS n FROM ${sql}`, ...values).n;
       const waiting = (before) =>
         ["entries", "sends", "closed"].reduce((n, table) => n + count(`${table} WHERE confirmed IS NULL AND saved <= ?`, before), 0);
-      const replaced = db.get("SELECT first FROM keys WHERE id = ?", current.id).first;
+      const replaced = db.get("SELECT since FROM keys WHERE id = ?", current.id).since;
       return {
         unconfirmed: waiting(now()),
         unconfirmedForADay: waiting(now() - DAY),
         keyIsMissing: keyIsMissing(),
-        oldKeys: db.all("SELECT id, gone FROM keys WHERE id <> ? ORDER BY first", current.id).map(({ id, gone }) => ({
+        oldKeys: db.all("SELECT id, gone FROM keys WHERE id <> ? ORDER BY since", current.id).map(({ id, gone }) => ({
           id,
           left: count("entries WHERE key = ?", id) + count("sends WHERE key = ?", id),
           lastWent: gone,

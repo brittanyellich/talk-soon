@@ -106,7 +106,8 @@ test("only hashes of people and letters are kept, and nothing odd can be saved",
   s.finish("sent");
   const all = JSON.stringify(["entries", "sends", "closed", "keys"].map((t) => s.db.all(`SELECT * FROM ${t}`)));
   for (const secret of [robin, letter, KEY, "made-up words"]) assert.equal(all.includes(secret), false, secret);
-  for (const [kind, value] of [["address", "robin@example.com"], ["account", "on"], ["delivery", true], ["date", "2028-01-01"], ["toString", "on"]])
+  for (const [kind, value] of [["address", "robin@example.com"], ["account", "on"], ["delivery", true], ["date", "2028-01-01"],
+    ["date", { opensOn: "2028-02-30", timeZone: "UTC" }], ["date", { opensOn: "made-up words", timeZone: "UTC" }], ["date", { opensOn: "2028-01-01", timeZone: "Made/Up" }], ["toString", "on"]])
     assert.throws(() => s.record(kind, value, 9), /Not a ledger entry/);
   assert.throws(() => s.ledger.record({ did: robin, kind: "reminder", value: "off", version: [1, 9] }), /Not a ledger entry/);
   assert.throws(() => s.record("delivery", "off", 1.5), /Not a ledger entry/);
@@ -200,6 +201,25 @@ test("deleting an account stops everything older and nothing newer", () => {
   assert.deepEqual(s.record("dm", "on", 6), { saved: true });
   assert.deepEqual(s.record("account", "deleted", 5), { saved: true });
   assert.deepEqual(s.claim({ attempt: "a3", made: [1, 7], choices: { dm: { version: [1, 6] } } }), OK);
+});
+
+test("a late deletion keeps how newer reminders went, so they aren't sent again", () => {
+  for (const status of [null, "sent", "unsure"])
+    for (const newKey of [false, true]) {
+      const s = setup();
+      const dm = { version: [1, 6] };
+      s.record("dm", "on", 6);
+      const newer = (attempt) => s.claim({ attempt, made: [1, 7], choices: { dm } });
+      const older = { item: "3kabcdefghij3", attempt: "b1" };
+      assert.deepEqual(s.claim({ ...older, made: [1, 4], choices: { dm } }), OK);
+      assert.deepEqual(newer("a1"), OK);
+      if (status) s.finish(status);
+      if (newKey) s.open(NEW_KEY, KEY);
+      assert.deepEqual(s.record("account", "deleted", 5), { saved: true });
+      assert.equal(s.result(), status ?? "trying");
+      assert.deepEqual(newer("a2"), no("handled"));
+      assert.equal(s.result(older), undefined);
+    }
 });
 
 test("an entry goes 31 days after it's confirmed, and never before that", () => {
@@ -322,6 +342,26 @@ test("an old key can go 30 days after its last entry, and no sooner than 61 days
   assert.equal(late.ledger.report().oldKeys[0].canGo, false);
   late.now += 30 * DAY;
   assert.equal(late.ledger.report().oldKeys[0].canGo, true);
+});
+
+test("a key that's used again starts over", () => {
+  const s = setup();
+  s.confirm("dm", 2);
+  const swap = (key, oldKey) => {
+    s.open(key, oldKey);
+    s.now += 100 * DAY;
+    s.ledger.tidy();
+  };
+  swap(NEW_KEY, KEY);
+  swap(KEY, NEW_KEY);
+  s.open(NEW_KEY, KEY);
+  const canGo = () => (s.ledger.tidy(), s.ledger.report().oldKeys.map((k) => k.canGo));
+  assert.deepEqual(canGo(), [false]);
+  s.now += 61 * DAY - 1;
+  s.open(NEW_KEY, KEY); // A restart doesn't start it over.
+  assert.deepEqual(canGo(), [false]);
+  s.now += 1;
+  assert.deepEqual(canGo(), [true]);
 });
 
 test("a missing, short or repeated key stops it from starting", () => {
