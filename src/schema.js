@@ -94,6 +94,8 @@ export const STEPS = [
    CREATE TABLE times (name TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
    -- When a reminder that's on its way was due. Cleared once it's finished.
    ALTER TABLE deliveries ADD COLUMN due INTEGER;`,
+  `-- When this address was given. Not when it was confirmed, or last in the ledger.
+   ALTER TABLE people ADD COLUMN email_since INTEGER;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

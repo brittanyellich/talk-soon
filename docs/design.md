@@ -60,7 +60,7 @@ It stores:
 
 | Table | Contents |
 |---|---|
-| people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. An address nobody confirms is deleted after 24 hours. |
+| people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. When the address was given. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
 | dm_account | Talk Soon's own Bluesky sign-in, encrypted |
@@ -204,6 +204,19 @@ Every reminder email has a link that works without signing in, and the same link
 - **The page** has no script and loads nothing else. It doesn't read cookies, or say whose link it is.
 - **Mail apps send the request from their own servers,** so this is the one address that doesn't check which site a request comes from.
 - **The link must never be logged,** so request logs stay off.
+
+### Addresses that stop working
+
+Cloudflare tells us later if an email couldn't be delivered. We delete the address, like removing it in Settings, when:
+
+- **the mailbox doesn't exist,** or
+- **the person marked one of our emails as spam.**
+
+Only events about our own sending domain count, which is the `sendingDomain` setting. Other apps in the same Cloudflare account can send email too.
+
+If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again, or from the very same moment, changes nothing either.
+
+If the ledger doesn't answer, or the person is changing their settings at that moment, the event has to be given to us again later. We never log the address.
 
 ### Limits on confirmation emails
 
