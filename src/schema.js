@@ -64,6 +64,9 @@ export const STEPS = [
    -- How an attempt went, until the ledger has it too.
    ALTER TABLE deliveries ADD COLUMN outcome TEXT;
    ALTER TABLE deliveries ADD COLUMN retry_at INTEGER;`,
+  `-- A way of sending whose service can't send anything for now, and why.
+   CREATE TABLE waits (
+     channel TEXT PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.
