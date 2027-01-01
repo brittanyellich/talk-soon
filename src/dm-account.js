@@ -58,14 +58,19 @@ export async function createDmAccount({ db, did, origin, clientKey, sessionKey, 
   const box = await crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["encrypt", "decrypt"]);
   // The name is part of what's sealed, so one row can't stand in for another.
   const seal = (name, iv) => ({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(`${did} ${name}`) });
-  const store = (name, { ends }) => ({
-    async set(id, { dpopKey, ...rest }) {
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const text = new TextEncoder().encode(JSON.stringify({ ...rest, id, dpopKey: dpopKey.privateJwk }));
-      const sealed = new Uint8Array(await crypto.subtle.encrypt(seal(name, iv), box, text));
-      db.run(`INSERT INTO dm_account (name, value, saved) VALUES (?, ?, ?)
-        ON CONFLICT (name) DO UPDATE SET value = excluded.value, saved = excluded.saved`,
-      name, `${base64url(iv)}.${base64url(sealed)}`, now());
+  const sealed = async (name, id, { dpopKey, ...rest }) => {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const text = new TextEncoder().encode(JSON.stringify({ ...rest, id, dpopKey: dpopKey.privateJwk }));
+    return `${base64url(iv)}.${base64url(new Uint8Array(await crypto.subtle.encrypt(seal(name, iv), box, text)))}`;
+  };
+  const save = (name, value) =>
+    db.run(`INSERT INTO dm_account (name, value, saved) VALUES (?, ?, ?)
+      ON CONFLICT (name) DO UPDATE SET value = excluded.value, saved = excluded.saved`, name, value, now());
+  // `current` says whether this may still change what's saved.
+  const store = (name, { ends, current = () => true }) => ({
+    async set(id, session) {
+      const value = await sealed(name, id, session);
+      if (current()) save(name, value);
     },
     async get(id) {
       const row = db.get("SELECT value, saved FROM dm_account WHERE name = ?", name);
@@ -75,16 +80,15 @@ export async function createDmAccount({ db, did, origin, clientKey, sessionKey, 
       return saved === id ? { ...rest, dpopKey: await JoseKey.fromJWK(dpopKey) } : undefined;
     },
     async del() {
-      db.run("DELETE FROM dm_account WHERE name = ?", name);
+      if (current()) db.run("DELETE FROM dm_account WHERE name = ?", name);
     },
   });
-  const sessions = store("session", {});
   // A lost connection is a TypeError, and the library takes one of those to mean
   // that the saved sign-in is broken, and deletes it. So it gets another kind.
   const calmly = (...request) => send(...request).catch(() => { throw new Error("No answer"); });
   const nonces = new Map();
 
-  const client = new OAuthClient({
+  const clientWith = (sessionStore) => new OAuthClient({
     clientMetadata,
     keyset: keys,
     responseMode: "query",
@@ -92,7 +96,7 @@ export async function createDmAccount({ db, did, origin, clientKey, sessionKey, 
     fetch: calmly,
     safeFetch: calmly,
     stateStore: store("connecting", { ends: CONNECT_FOR }),
-    sessionStore: sessions,
+    sessionStore,
     dpopNonceCache: { get: (key) => nonces.get(key), set: (key, value) => void nonces.set(key, value), del: (key) => void nonces.delete(key) },
     // We only ever look up our own account, so a sign-in as anyone else fails.
     identityResolver: {
@@ -108,27 +112,54 @@ export async function createDmAccount({ db, did, origin, clientKey, sessionKey, 
     },
   });
 
+  // For the account that's connected now. After connecting again there's a new
+  // one, and a renewal that was still on its way can't change what's saved.
+  let connection = 0;
+  const sessions = store("session", {});
+  const clientFor = (mine) => clientWith(store("session", { current: () => mine === connection }));
+  let client = clientFor(connection);
+
   const status = () => {
     const saved = db.get("SELECT saved FROM dm_account WHERE name = 'session'")?.saved;
     return { connected: saved !== undefined, renewed: saved ?? null };
   };
 
   return {
+    did,
     metadata: () => clientMetadata,
+    // Its host reads this to know who's asking.
+    documents: local ? {} : { "/oauth/dm-client-metadata.json": clientMetadata },
     status,
     // Where to send the admin to say yes.
-    connect: async () => (await client.authorize(did)).href,
-    // With what the account's host sent back.
-    async finish(params) {
-      const { session } = await client.callback(new URLSearchParams(params));
-      if (grantedAll((await session.getTokenSet(false)).scope)) return;
-      await client.revoke(did);
-      throw problem("The account's host didn't give Talk Soon access to its chats", { status: 409, code: "NoChatAccess" });
+    async connect() {
+      try {
+        return (await client.authorize(did)).href;
+      } catch {
+        throw problem("We couldn't reach the account's host. Try again in a moment.", { status: 502, code: "Unreachable" });
+      }
     },
-    // Forgets it here even if the host doesn't answer.
-    disconnect: async () => {
-      await client.revoke(did).catch(() => {});
-      await sessions.del();
+    // With what the account's host sent back. The new sign-in is only kept in
+    // memory until everything about it is right. So whatever goes wrong, the
+    // connection we already had stays as it was. `allowed` is asked last.
+    async finish({ state, iss, code, error }, allowed = () => true) {
+      const params = Object.entries({ state, iss, code, error }).filter(([, value]) => typeof value === "string");
+      const kept = new Map();
+      const connecting = clientWith({ get: async (id) => kept.get(id), set: async (id, value) => void kept.set(id, value), del: async (id) => void kept.delete(id) });
+      const { session } = await connecting.callback(new URLSearchParams(params)).catch((failure) => {
+        throw failure.params?.get("error") === "access_denied"
+          ? problem("The account didn't give permission, so nothing changed.", { status: 409, code: "Refused" })
+          : problem("Connecting didn't finish, so nothing changed. Try again.", { status: 409, code: "NotFinished" });
+      });
+      const giveUp = async (failure) => {
+        await connecting.revoke(did); // Doesn't fail if the host can't be reached.
+        throw failure;
+      };
+      if (!grantedAll((await session.getTokenSet(false)).scope))
+        await giveUp(problem("The account's host didn't give Talk Soon access to its chats, so nothing changed.", { status: 409, code: "NoChatAccess" }));
+      const value = await sealed("session", did, kept.get(did));
+      if (!allowed()) await giveUp(problem("Not found.", { status: 404, code: "NotFound" }));
+      save("session", value);
+      client = clientFor(++connection);
     },
 
     // Does everything that takes time, then gives back a function that makes the

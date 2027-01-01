@@ -138,9 +138,9 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 ### Bluesky DM
 
-DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. So far both have only been tested with a made-up account host and chat service, and nothing uses them yet.
+DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. Connecting has been tried with a real account host running on one computer. Everything else has only been tested with made-up ones, and the app doesn't send real DMs yet.
 
-- **Connecting it:** an admin signs in to the account at its own host and says yes. We ask for four chat methods and nothing else, so this can't post, follow anyone or change the profile. It can read the account's conversations, because that's how we check if a message went out.
+- **Connecting it:** an admin signs in to the account at its own host and says yes. We ask for four chat methods and nothing else, so this can't post, follow anyone or change the profile. It can read the account's conversations, because that's how we check if a message went out. This is done from Admin, which shows whether the account is connected and why DMs are waiting, if they are. Connecting needs a new proof of the admin's own sign-in. Only the one account in `DM_ACCOUNT_DID` can be connected. If a try is cancelled, abandoned or goes wrong, the connection that was already there stays. To stop DMs, pause them in Admin. To take the access away for good, remove it at the account's own host.
 - **Keeping it:** the sign-in is saved encrypted, with a key that isn't in the database. It's renewed when it's about to end. If a renewal's answer gets lost, that sign-in is used up, and an admin has to connect the account again.
 - **Can we message them?** `getConvoAvailability` says so, without starting a conversation. The app checks when someone turns DMs on, and tells them if not.
 - **Sending:** find the conversation, renew and sign everything, ask the ledger, check that it's still wanted, then send, with no waiting in between.
