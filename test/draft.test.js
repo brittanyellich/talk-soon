@@ -18,7 +18,7 @@ function browser() {
       },
       removeItem: (key) => kept.delete(key),
     },
-    tab: () => createDrafts({ now: () => b.now, storage: () => {
+    tab: (ahead = 0) => createDrafts({ now: () => b.now + ahead, storage: () => {
       if (b.blocked) throw new Error("Blocked");
       return b.storage;
     } }),
@@ -71,7 +71,7 @@ test("it's deleted after 7 days without changes, or if it can't be trusted", () 
   assert.ok(tab.isSaved(robin, draft));
 
   const good = b.saved();
-  for (const bad of ["not JSON", "null", "[]", ...[{ at: b.now + 1 }, { at: "soon" }, { at: null }, { text: 5 }, { text: " " }, { id: null }, { did: null }, { choice: null }, { custom: null }].map((wrong) => JSON.stringify({ ...good, ...wrong }))]) {
+  for (const bad of ["not JSON", "null", "[]", ...[{ at: b.now + DAY + 1 }, { at: "soon" }, { at: null }, { text: 5 }, { text: " " }, { id: null }, { did: null }, { choice: null }, { custom: null }].map((wrong) => JSON.stringify({ ...good, ...wrong }))]) {
     b.kept.set("talksoon.draft", bad);
     b.tab().tidy();
     assert.equal(b.kept.size, 0, bad);
@@ -95,27 +95,111 @@ test("two tabs with different letters don't touch each other's", () => {
   assert.ok(two.isSaved(robin, third));
 });
 
-test("sealing a letter deletes it even if another tab saved it last, and that tab can't bring it back", () => {
+test("once a letter is sealed or cleared, or they sign out, another tab can't bring it back", () => {
+  for (const [what, end] of [["sealed or cleared", (tab, id) => tab.removeLetter(id)], ["signed out", (tab) => tab.remove()]]) {
+    const b = browser();
+    const [one, two] = [b.tab(), b.tab()];
+    const draft = write("Dear me");
+    one.save(robin, draft);
+    const other = two.find(robin);
+    other.text += ", and more";
+    two.save(robin, other);
+    assert.equal(one.isSaved(robin, draft), false);
+    end(two, draft.id);
+    assert.equal(b.kept.size, 0, what);
+    assert.equal(two.isSaved(robin, other), false);
+    for (const tab of [one, two]) {
+      tab.save(robin, { ...other, text: "Typing more" });
+      assert.equal(b.kept.size, 0, what);
+    }
+    // Nor over a letter started since.
+    const next = write("Next letter");
+    one.save(robin, next);
+    two.save(robin, other);
+    assert.ok(one.isSaved(robin, next));
+  }
+});
+
+test("sealing an old copy leaves newer words, and signing out still deletes them", () => {
+  const b = browser();
+  const [old, newer] = [b.tab(), b.tab()];
+  const draft = write("Hello");
+  old.save(robin, draft);
+  const more = { ...newer.find(robin), text: "Hello, and an hour more" };
+  newer.save(robin, more);
+  old.removeLetter(draft.id);
+  assert.ok(newer.isSaved(robin, more));
+  // The other tab can carry on, or if it's closed, they're there next time.
+  const still = { ...more, text: "Hello, and more still" };
+  newer.save(robin, still);
+  assert.ok(newer.isSaved(robin, still));
+  assert.equal(old.find(robin).text, still.text);
+  b.tab().remove();
+  assert.equal(b.kept.size, 0);
+});
+
+test("an old tab can't replace or clear newer words in the same letter", () => {
+  const b = browser();
+  const [old, newer] = [b.tab(), b.tab()];
+  const draft = write("Hello");
+  old.save(robin, draft);
+  const more = { ...newer.find(robin), text: "Hello, and an hour more" };
+  newer.save(robin, more);
+  for (const change of [{ text: "Hello!" }, { choice: "5y" }]) {
+    old.save(robin, { ...draft, ...change });
+    assert.equal(b.saved().text, more.text);
+    assert.equal(old.isSaved(robin, { ...draft, ...change }), false);
+  }
+  old.removeLetter(draft.id);
+  assert.equal(b.saved().text, more.text);
+  // The newer tab carries on, and a reload catches the old one up.
+  newer.save(robin, { ...more, text: "Hello, and more still" });
+  const reloaded = b.tab();
+  const caughtUp = reloaded.find(robin);
+  assert.equal(caughtUp.text, "Hello, and more still");
+  reloaded.save(robin, { ...caughtUp, text: "From the old tab" });
+  assert.equal(b.saved().text, "From the old tab");
+  reloaded.removeLetter(draft.id);
+  assert.equal(b.kept.size, 0);
+  // If both end up with the same words, either can carry on.
+  const [one, two] = [b.tab(), b.tab()];
+  const shared = write("Same");
+  one.save(robin, shared);
+  two.find(robin);
+  b.now += 5;
+  two.save(robin, shared);
+  assert.ok(one.isSaved(robin, shared));
+  one.save(robin, { ...shared, text: "Same, and more" });
+  assert.equal(b.saved().text, "Same, and more");
+});
+
+test("a clock that's a little behind doesn't delete it", () => {
   const b = browser();
   const [one, two] = [b.tab(), b.tab()];
   const draft = write("Dear me");
   one.save(robin, draft);
-  const other = two.find(robin);
-  other.text += ", and more";
-  two.save(robin, other);
-  assert.equal(one.isSaved(robin, draft), false);
-  one.removeLetter(draft.id);
-  assert.equal(b.kept.size, 0);
-  assert.equal(two.isSaved(robin, other), false);
-  for (const tab of [one, two]) {
-    tab.save(robin, { ...other, text: "Typing more" });
-    assert.equal(b.kept.size, 0);
+  for (const back of [1, 2000, DAY - 2001]) {
+    b.now -= back;
+    two.tidy();
+    assert.ok(one.isSaved(robin, draft), String(back));
   }
-  // Nor over a letter started since.
-  const next = write("Next letter");
-  one.save(robin, next);
-  two.save(robin, other);
-  assert.ok(one.isSaved(robin, next));
+  one.save(robin, { ...draft, text: "Still writing" });
+  assert.equal(b.tab().find(robin).text, "Still writing");
+
+  // Two tabs that disagree, whichever is ahead.
+  for (const [first, second] of [[0, 1], [1, 0], [0, 100], [100, 0]]) {
+    const b = browser();
+    const [one, two] = [b.tab(first), b.tab(second)];
+    const draft = write("Hello");
+    one.save(robin, draft);
+    const before = b.kept.get("talksoon.draft");
+    const more = two.find(robin);
+    assert.equal(b.kept.get("talksoon.draft"), before, "reading never rewrites it");
+    more.text += ", and more";
+    two.save(robin, more);
+    assert.equal(one.isSaved(robin, draft), false);
+    assert.ok(two.isSaved(robin, more), `${first} and ${second}`);
+  }
 });
 
 test("a letter sealed before it could be saved isn't saved by typing more", () => {

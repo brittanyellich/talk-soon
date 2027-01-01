@@ -2,16 +2,20 @@
 // doesn't lose it. There's one for the whole browser, only for whoever wrote it.
 // The words never go to our server.
 const DRAFT = "talksoon.draft";
-const WEEK = 7 * 24 * 60 * 60_000;
+const DAY = 24 * 60 * 60_000;
+const WEEK = 7 * DAY;
 
 // `id` belongs to the letter, so two tabs can tell if they're writing the same one.
 export const newDraft = () => ({ id: crypto.randomUUID(), text: "", choice: "1y", custom: "" });
 
 // `storage` gives the browser's storage. Just asking for it can fail.
 export function createDrafts({ storage, now }) {
-  // Letters this tab has seen saved. If one is gone, it was sealed, cleared or
-  // deleted, maybe in another tab, so it's never saved again.
-  const seen = new Set();
+  // Letters this tab has seen saved, and exactly what it last saw of each. If one
+  // is gone, it was sealed, cleared or deleted, maybe in another tab, so it's
+  // never saved again. If it's different, another tab has newer words.
+  const seen = new Map();
+  const raw = () => storage().getItem(DRAFT);
+  const isLatest = (id) => seen.get(id) === raw();
   function remove() {
     try {
       storage().removeItem(DRAFT);
@@ -21,12 +25,14 @@ export function createDrafts({ storage, now }) {
   }
   const good = (kept) =>
     ["did", "id", "text", "choice", "custom"].every((name) => typeof kept?.[name] === "string") &&
-    !!kept.text.trim() && Number.isFinite(kept.at) && kept.at <= now();
-  // Deletes anything too old, dated in the future or unreadable.
+    !!kept.text.trim() && Number.isFinite(kept.at) &&
+    // Tabs can disagree by a moment, and clocks get corrected.
+    kept.at - now() <= DAY;
+  // Deletes anything too old, dated far ahead or unreadable.
   function read() {
     let kept;
     try {
-      const saved = storage().getItem(DRAFT);
+      const saved = raw();
       if (saved == null) return null;
       kept = JSON.parse(saved);
     } catch {
@@ -39,32 +45,34 @@ export function createDrafts({ storage, now }) {
     remove();
     return null;
   }
-  // Leaves a different letter alone, because another tab is writing that one.
-  function removeLetter(id) {
-    seen.add(id);
-    if (read()?.id === id) remove();
-  }
 
   return {
     tidy: () => void read(),
     remove,
-    removeLetter,
+    // For a letter that's sealed or cleared. Leaves a different letter, or newer
+    // words in this one, because another tab wrote those.
+    removeLetter(id) {
+      if (read()?.id === id && isLatest(id)) remove();
+      if (!seen.has(id)) seen.set(id, null);
+    },
     // For someone who's just signed in. Another person's is deleted, not shown.
     find(did) {
       const kept = read();
       if (!kept) return null;
       if (kept.did !== did) return remove(), null;
       const { id, text, choice, custom } = kept;
-      seen.add(id);
+      seen.set(id, raw());
       return { id, text, choice, custom };
     },
-    // Only for something they just typed or picked. It never replaces another letter.
+    // Only for something they just typed or picked. It never replaces another
+    // letter, or newer words in this one.
     save(did, { id, text, choice, custom }) {
       const kept = read();
-      if (kept ? kept.id !== id || kept.did !== did : seen.has(id)) return;
+      if (kept ? kept.id !== id || kept.did !== did || !isLatest(id) : seen.has(id)) return;
       try {
-        storage().setItem(DRAFT, JSON.stringify({ did, id, text, choice, custom, at: now() }));
-        seen.add(id);
+        const saving = JSON.stringify({ did, id, text, choice, custom, at: now() });
+        storage().setItem(DRAFT, saving);
+        seen.set(id, saving);
       } catch {
         // Full or blocked. `isSaved` says so.
       }
@@ -73,7 +81,9 @@ export function createDrafts({ storage, now }) {
     // What's really there now, so the page never says it's saved when it isn't.
     isSaved(did, { id, text, choice, custom }) {
       const kept = read();
-      return kept?.did === did && kept.id === id && kept.text === text && kept.choice === choice && (choice !== "custom" || kept.custom === custom);
+      const same = kept?.did === did && kept.id === id && kept.text === text && kept.choice === choice && (choice !== "custom" || kept.custom === custom);
+      if (same) seen.set(id, raw()); // Whichever tab saved it, this one has it all.
+      return same;
     },
   };
 }
