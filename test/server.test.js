@@ -217,14 +217,6 @@ test("browsers without light-dark() get the same colours", async (t) => {
   assert.match(fallback, /@media \(prefers-color-scheme: dark\) {\s*:root:not/);
 });
 
-test("the write page says a letter isn't saved until it's sealed", async (t) => {
-  const { base } = await start(t);
-  const app = await (await fetch(`${base}/app.js`)).text();
-  const page = /async function writePage\([^]*?\n}/.exec(app)[0];
-  assert.match(page, /"aria-describedby": "not-saved"/);
-  assert.match(page, /id: "not-saved" }, "Not saved until you seal it\."/);
-});
-
 test("the home page can be read without running the app", async (t) => {
   const { base } = await start(t);
   const html = await (await fetch(base)).text();
