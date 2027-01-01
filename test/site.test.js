@@ -25,7 +25,7 @@ const ENV = {
   ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US,
   LEDGER_KEY: "made-up key ".repeat(4), DM_SESSION_KEY: randomBytes(32).toString("base64url"),
   DM_CLIENT_KEY: await newKey(),
-  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, ADMIN_OPEN_ON: "2027-01-04",
+  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, EMAILS_PER_DAY: "200", ADMIN_OPEN_ON: "2027-01-04",
 };
 
 async function setup(t, { env = {}, counters } = {}) {
@@ -359,12 +359,14 @@ test("the page our account's host reads is public, and has no private keys", asy
 });
 
 test("with a setting or key missing, or wrong, the site doesn't open", async (t) => {
-  for (const name of ["ORIGIN", "SERVICE_DID", "INVITED_DIDS", "ADMIN_DIDS", "DM_ACCOUNT_DID", "LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"])
+  for (const name of ["ORIGIN", "SERVICE_DID", "INVITED_DIDS", "ADMIN_DIDS", "DM_ACCOUNT_DID", "LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "EMAILS_PER_DAY"])
     for (const value of [undefined, "", " "]) await assert.rejects(setup(t, { env: { [name]: value } }), /missing|short|read/, `${name} ${value}`);
   await assert.rejects(setup(t, { env: { INVITED_DIDS: `${ROBIN},robin.example.com` } }), /isn't a DID/);
   await assert.rejects(setup(t, { env: { ORIGIN: "http://talksoon.at" } }));
   await assert.rejects(setup(t, { env: { DM_SESSION_KEY: "short" } }), /32 bytes/);
   await assert.rejects(setup(t, { env: { INVITED_DIDS: "*" } }), /^Error: INVITED_DIDS has/);
+  for (const EMAILS_PER_DAY of ["0", "-1", "1.5", "2e2", "200 ", "two hundred", "9999999999"])
+    await assert.rejects(setup(t, { env: { EMAILS_PER_DAY } }), /EMAILS_PER_DAY has to be a whole number/, EMAILS_PER_DAY);
   // What's wrong with a key is never quoted.
   const key = JSON.parse(ENV.DM_CLIENT_KEY);
   const rsa = { ...key, kty: "made-up-secret" };
@@ -499,6 +501,45 @@ test("while the alarm is running, health knows", async (t) => {
   s.asking = (_, name) => { if (name === "state" && !inside) { s.asking = null; inside = s.office.health(); } };
   await s.ring();
   assert.deepEqual((await inside).reasons, []);
+});
+
+test("all email together stays within EMAILS_PER_DAY, and DMs carry on", async (t) => {
+  const s = await setup(t, { env: { EMAILS_PER_DAY: "2" } });
+  const call = await ready(s); // The confirmation is the first.
+  await addTest(call);
+  await s.until(s.now + 6 * MINUTE);
+  assert.deepEqual(await statuses(call), ["dm sent,email sent"]);
+  await addTest(call, "3kabcdefghij3");
+  await s.until(s.now + 6 * MINUTE);
+  assert.match((await statuses(call)).join(), /dm sent,email pending/);
+  assert.deepEqual([s.internet.dms.length, s.emails.length], [2, 1]);
+  await s.until(s.now + DAY);
+  assert.equal(s.emails.length, 2);
+});
+
+test("every answer over https tells the browser to stay on https, for a day", async (t) => {
+  const s = await setup(t);
+  const is = (answer, status) => {
+    assert.equal(answer.status, status);
+    assert.equal(answer.headers.get("strict-transport-security"), "max-age=86400");
+  };
+  const page = await s.ask("/");
+  is(page, 200);
+  // Nothing else about the answer changes.
+  assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(await page.text(), /Talk Soon/);
+  is(await s.ask("/health"), 503);
+  is(await s.ask("/nothing"), 404);
+  is(await s.ask("/api/settings"), 401);
+  is(await s.ask("/unsubscribe/nothing"), 404);
+  for (let i = 0; i < 600; i++) await s.ask("/nothing");
+  const busy = await s.ask("/nothing");
+  is(busy, 429);
+  assert.equal(busy.headers.get("retry-after"), "60");
+
+  const front = createFront({ limits: { request: async () => {} }, app: async () => new Response(null, { status: 204 }) });
+  is(await front(new Request("https://talksoon.at/")), 204);
+  assert.equal((await front(new Request("http://localhost/"))).headers.get("strict-transport-security"), null);
 });
 
 test("every request is counted first, and a missing counter only closes what needs one", async (t) => {

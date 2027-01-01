@@ -42,7 +42,10 @@
     "ORIGIN": "https://talksoon.at",
     "SERVICE_DID": "did:web:talksoon.at",
     "ADMIN_DIDS": "did:plc:4hodhjl2kposuchzvpiviwps",
-    "DM_ACCOUNT_DID": "did:plc:w56gkkfnyl5qjlh2udohemza"
+    "DM_ACCOUNT_DID": "did:plc:w56gkkfnyl5qjlh2udohemza",
+    // Cloudflare's daily limit for the whole account. If that changes, or another
+    // app in the account starts sending email, change this too.
+    "EMAILS_PER_DAY": "200"
   },
   // Only the names. The values are never in a file.
   "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"] }

@@ -112,6 +112,7 @@ On Cloudflare there are three parts. The Worker meets every request first, count
 - **Waking up:** the office has one alarm, set for the next thing to do. It's set again after every request and every run, so a switch, a new date or connecting the DM account counts straight away. A daily job puts it back if it was ever lost.
 - **After a problem** it rests for a minute, or ten if the ledger won't let it in. The rest is saved, so neither a restart nor a visitor can cut it short. It only holds back the alarm. The daily job still runs at its own time, and sends what's due if the ledger lets it in.
 - **A missing setting or key** keeps the whole site closed, and then nothing is sent. Three can be missing: the email list (no email goes out), the day Admin is open (it's closed) and `FORCE_OFF`.
+- **Only https:** every answer tells the browser to use only https for this address for the next day (`strict-transport-security`). It doesn't cover other names under ours. It can be made longer once it has worked for a while.
 - **`/health`** says "OK" or "running late", and never why. A reminder that's more than 30 minutes late counts, even if sending was paused on purpose.
 
 ### Turning delivery off
@@ -247,7 +248,7 @@ We keep the time, and keyed hashes of the account and the address, for a day. De
 
 - **Each person:** 20 a day, DMs and emails together. The rest of theirs waits until there's room, without using up a try or a place in the run, so nobody else waits for them. Waiting for this limit doesn't count as late on `/health`, but waiting for one of the site's limits below does. Confirmation emails and the note to an old address have their own limits, above.
 - **The whole site:** 300 DMs a day, or whatever `dmsPerDay` says. If that's missing or makes no sense, it's 300. At the limit, every DM waits, the same as when Bluesky says it can't send.
-- **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits.
+- **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits. Online it's the `EMAILS_PER_DAY` setting, 200 for now, so confirmations and notes can use at most 100 of those. Cloudflare's limit is for the whole account, so if another app there sends email too, ours has to be lower.
 - **Waiting letters:** 500 for each account. The next one is saved in the person's own account as usual, but gets no reminder. The app gives reminders to the soonest letters first, and adds the rest on a later visit, once there's room. A letter whose day has come keeps its place until its reminder has gone out or ended. One that's moving to a new day keeps its place until the ledger has settled it, so it can't be one too many.
 
 A reminder is counted before we ask the ledger, so one that may have gone out counts, even after a crash. Its day starts when it's handed over, which can be a few seconds later. Confirmation emails and notes work the same way. A reminder that was clearly refused doesn't count. Deleting an account doesn't remove these counts, or deleting and coming back would reset the limits.

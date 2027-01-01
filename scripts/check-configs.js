@@ -56,6 +56,7 @@ const SETTINGS = {
 const FIXED = {
   ORIGIN: "https://talksoon.at",
   SERVICE_DID: "did:web:talksoon.at",
+  EMAILS_PER_DAY: "200",
 };
 // Set in Cloudflare's dashboard only. A deploy must never set either of them.
 const DASHBOARD = ["FORCE_OFF", "ADMIN_OPEN_ON"];

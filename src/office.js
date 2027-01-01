@@ -28,6 +28,13 @@ const need = (env, name) => {
   return env[name];
 };
 
+// A limit that made no sense would mean no limit at all.
+const needNumber = (env, name) => {
+  const value = need(env, name);
+  if (!/^[1-9]\d{0,8}$/.test(value)) throw new Error(`${name} has to be a whole number, 1 or more.`);
+  return Number(value);
+};
+
 // The errors from reading a key can quote it, so none of them gets out.
 async function readClientKey(text) {
   try {
@@ -68,6 +75,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   reminders = createReminders({
     db, now, ledger, appUrl: origin, log, canReach, sendingDomain: SENDING_DOMAIN,
     forceOff: () => env.FORCE_OFF,
+    emailsPerDay: needNumber(env, "EMAILS_PER_DAY"),
     keyed: (label, value) => createHmac("sha256", key).update(JSON.stringify(["limits", label, value])).digest("base64url"),
     senders: {
       dm: createDmSender({ did, prepare: dmAccount.prepare, now }),
