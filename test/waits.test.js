@@ -20,10 +20,16 @@ const limit = (wait = 6 * HOUR, more = {}) => Object.assign(new Error("No"), { r
 
 async function setup(t, { letters = 1 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
-  const s = { now: Date.parse("2026-12-31T20:00:00Z"), asked: { dm: 0, email: 0 }, broken: {} };
+  const s = { now: Date.parse("2026-12-31T20:00:00Z"), asked: { dm: 0, email: 0 }, broken: {}, during: {} };
   const ledgerDb = openDatabase(join(dir, "ledger.db"));
   const ledger = createLedger({ db: ledgerDb, now: () => s.now, key: "made-up key ".repeat(4) });
   for (const name of ["sending", "dms"]) ledger.setSwitch(name, true);
+  // `during` can hold up an answer the ledger has already given.
+  const slow = new Proxy(ledger, { get: (_, name) => async (...input) => {
+    const answer = ledger[name](...input);
+    await s.during[name]?.(...input);
+    return answer;
+  } });
   const fakes = createFakeSenders({ people: PEOPLE, now: () => s.now });
   const sender = (channel) => ({
     ...fakes[channel],
@@ -45,7 +51,7 @@ async function setup(t, { letters = 1 } = {}) {
     restart() {
       s.reminders?.close();
       s.db = openDatabase(join(dir, "office.db"));
-      s.reminders = createReminders({ db: s.db, now: () => s.now, ledger, senders, appUrl: "http://localhost:1" });
+      s.reminders = createReminders({ db: s.db, now: () => s.now, ledger: slow, senders, appUrl: "http://localhost:1" });
     },
     sent: (channel) => fakes.outbox().filter((m) => m.channel === channel && !m.key.startsWith("confirm/")).length,
     of: (channel, n = 0) => {
@@ -208,6 +214,45 @@ test("starting over forgets the waits", async (t) => {
   await s.reminders.tick();
   s.reminders.clear();
   assert.deepEqual(s.reminders.waits(), []);
+});
+
+test("one that's already on its way stops if the channel starts waiting", async (t) => {
+  // Sam's confirmation is asking the ledger when Robin's reminder hits the limit.
+  const s = await setup(t);
+  let go;
+  const held = new Promise((resolve) => (go = resolve));
+  s.during.switches = () => held;
+  const sams = assert.rejects(s.reminders.setEmail(sam, "sam@example.com"), { status: 503, message: /can't send emails right now/ });
+  while (!s.asked.email) await new Promise(setImmediate);
+  s.broken.email = limit();
+  await s.reminders.tick();
+  s.broken = {};
+  const before = s.fakes.outbox().length;
+  go();
+  await sams;
+  assert.equal(s.fakes.outbox().length, before);
+
+  // The other way round: a reminder is asking when a confirmation hits it.
+  const other = await setup(t);
+  let claimed;
+  const asking = new Promise((resolve) => (claimed = resolve));
+  let answer;
+  const answered = new Promise((resolve) => (answer = resolve));
+  other.during.claim = ({ channel }) => channel === "email" && (claimed(), answered);
+  const ticking = other.reminders.tick();
+  await asking;
+  other.broken.email = limit();
+  await assert.rejects(other.reminders.setEmail(sam, "sam@example.com"), { status: 503 });
+  other.broken = {};
+  answer();
+  await ticking;
+  assert.deepEqual([other.sent("email"), other.of("email")[0], other.sent("dm")], [0, "pending", 1]);
+  assert.ok(other.tries().includes(0), "it isn't counted");
+  assert.equal(other.ledger.result({ did: robin, item: key(0), channel: "email" }).status, "not sent");
+  other.during.claim = undefined;
+  other.now += 6 * HOUR;
+  await other.reminders.tick();
+  assert.equal(other.sent("email"), 1);
 });
 
 test("a shorter wait never cuts a longer one short", async (t) => {
