@@ -206,7 +206,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       "PUT /api/reminder": [letter],
       "PUT /api/reminder/on": on && [letter],
     };
-    return ["account", ...(turnsOn[route] || [])];
+    // "deleted" is when it's done. The daily job can do that too, much later.
+    return ["account", "deleted", ...(turnsOn[route] || [])];
   };
   const changedMeanwhile = () =>
     Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });

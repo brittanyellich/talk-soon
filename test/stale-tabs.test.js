@@ -38,7 +38,8 @@ async function start(t) {
   const create = () => createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
   s.reminders = create();
   s.restart = () => (s.restarted = create());
-  const server = await startApp({ reminders: s.reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0, hostUrl: "http://localhost:1" });
+  const server = await startApp({ reminders: s.reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0, hostUrl: "http://localhost:1",
+    limits: { request: async () => {}, account: async (_, method, path) => s.counter?.(method, path) } });
   t.after(() => { server.close(); s.reminders.close(); });
   // The same as the app's own: an error has the answer's code and number.
   s.api = async (method, path, input) => {
@@ -292,6 +293,73 @@ test("a tab from before someone deleted their account can't bring anything back"
   assert.deepEqual((await s.have()).sort(), [june, june, july]);
 });
 
+test("a request that starts while an account is being deleted brings nothing back", async (t) => {
+  for (const when of ["finishes after it", "finishes before it"])
+    for (const [method, path, input] of [
+      ["PUT", "/api/dm", { on: true }], ["PUT", "/api/delivery", { on: false }], ["PUT", "/api/email", { email: "robin@example.com" }],
+      ["PUT", "/api/reminder", { letter: "3kabcdefghij2", opensOn: june, timeZone: zone }],
+    ]) {
+      const s = await start(t);
+      await s.write();
+      const held = hold(s, ({ kind }) => kind === "account");
+      const deleting = s.api("DELETE", "/api/me");
+      await held.started;
+      let go;
+      const counted = new Promise((started) => {
+        s.counter = (_, at) => at === path && (started(), when === "finishes after it" && new Promise((done) => (go = done)));
+      });
+      const asking = s.api(method, path, input);
+      asking.catch(() => {});
+      await counted;
+      if (go) {
+        held.go();
+        await deleting;
+        go();
+      }
+      await assert.rejects(asking, { status: 409 }, `${method} ${path}, ${when}`);
+      held.go();
+      await deleting;
+      for (const table of ["people", "reminders", "agents"]) assert.deepEqual(s.db.all(`SELECT * FROM ${table}`), [], `${path}, ${when}: ${table}`);
+      // After that they can start again.
+      s.counter = undefined;
+      assert.equal((await s.api("PUT", "/api/dm", { on: true })).dm, true);
+    }
+});
+
+test("a deletion we never heard back about ends what's waiting when the daily job finishes it", async (t) => {
+  const s = await start(t);
+  await s.write();
+  s.loses = "record";
+  await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
+  s.loses = undefined;
+  let go;
+  const counted = new Promise((started) => { s.counter = () => (started(), new Promise((done) => (go = done))); });
+  const asking = s.api("PUT", "/api/dm", { on: true });
+  asking.catch(() => {});
+  await counted;
+  await s.reminders.settleChanges();
+  assert.deepEqual(s.db.all("SELECT * FROM people"), []);
+  go();
+  await assert.rejects(asking, { status: 409 });
+  // One that starts after that isn't held up by the deletion that failed.
+  s.counter = undefined;
+  assert.equal((await s.api("PUT", "/api/dm", { on: true })).dm, true);
+});
+
+test("two deletions at once: nothing gets in until both are done", async (t) => {
+  const s = await start(t);
+  await s.write();
+  const held = hold(s, ({ kind }) => kind === "account");
+  const first = s.api("DELETE", "/api/me");
+  await held.started;
+  s.hold = undefined;
+  await s.api("DELETE", "/api/me");
+  await assert.rejects(s.api("PUT", "/api/dm", { on: true }), { status: 409 });
+  held.go();
+  await first;
+  assert.equal((await s.api("PUT", "/api/dm", { on: true })).dm, true);
+});
+
 test("an account deletion that's still being saved counts too", async (t) => {
   const s = await start(t);
   const letter = await s.write();
@@ -302,7 +370,7 @@ test("an account deletion that's still being saved counts too", async (t) => {
     deleting = s.api("DELETE", "/api/me");
     await held.started;
     return moved;
-  }), refused);
+  }), { status: 409 });
   held.go();
   await deleting;
   assert.deepEqual(await s.have(), []);
@@ -420,10 +488,13 @@ test("a move from before an account was deleted can't win after they come back",
     const leaving = hold(s, ({ kind }) => kind === "account");
     const left = s.api("DELETE", "/api/me");
     await leaving.started;
-    // Asked for after the deletion, so the deletion doesn't end it.
+    // Asked for after the deletion, so the deletion doesn't end it. The site
+    // refuses that by now, so this goes around it.
     const held = hold(s, isJuly);
     if (!heard) s.hold = undefined, s.loses = "record";
-    const moving = s.move(letter, july);
+    const moved = await s.letters.changeDate(letter.key, { opensOn: july, timeZone: zone, now: s.now });
+    const moving = askForReminder(moved, {
+      ask: ({ version = null, ...when }) => s.reminders.set(robin, letter.key, when, version), read: () => s.letters.envelope(letter.key) });
     if (heard) await held.started;
     else await assert.rejects(moving, { status: 503 });
     s.loses = undefined;

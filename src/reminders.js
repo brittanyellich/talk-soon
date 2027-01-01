@@ -188,8 +188,11 @@ export function createReminders({
   // Requests that are still arriving or waiting for something. Each one notes
   // what was turned off or deleted meanwhile, so an older request can't undo it.
   const waiting = new Set();
+  // Accounts being deleted right now. What starts before that's done counts as
+  // older, because nobody has seen the answer yet.
+  const deleting = new Map();
   const during = async (did, work) => {
-    const request = { did, stopped: new Set() };
+    const request = { did, stopped: new Set(deleting.has(did) ? ["account"] : []) };
     waiting.add(request);
     try {
       return await work(request);
@@ -817,7 +820,14 @@ export function createReminders({
     // Everything held about one person. Totals stay: they don't say who.
     async forget(did) {
       stopped(did, "account");
-      await change({ did, kind: "account", value: "deleted", version: await choices.version() });
+      deleting.set(did, (deleting.get(did) ?? 0) + 1);
+      try {
+        await change({ did, kind: "account", value: "deleted", version: await choices.version() });
+      } finally {
+        const others = deleting.get(did) - 1;
+        if (others) deleting.set(did, others);
+        else deleting.delete(did);
+      }
     },
 
     // Returns the token once. After that nobody can see it again.
