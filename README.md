@@ -33,6 +33,7 @@ The first version online won't be able to send reminders. To see the app that wa
 - `src/shared/lexicons.js`: draft record types
 - `src/shared/letters.js`: seal, list, open, change and delete
 - `src/shared/person.js`: stops one person's unfinished work when someone else signs in
+- `src/ledger.js`: a second database that remembers what was turned off, deleted or sent, so restoring the main one can't undo it. Nothing uses it yet
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
 - `src/page.js`: marks the app's page when a site can't send every kind of reminder
 - `src/cloudflare-login.js`: online, checks that a request came through Cloudflare's login. Not used on this computer
