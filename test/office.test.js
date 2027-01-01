@@ -484,6 +484,21 @@ test("a deleted letter's changed date is forgotten with it, and no other letter'
   assert.deepEqual(here(recent), ["date", "reminder"]);
 });
 
+test("a changed date stays if it, or the deletion, isn't settled, or someone else deleted that letter", async (t) => {
+  for (const unsettled of ["date", "reminder", "someone else's"]) {
+    const s = setup(t);
+    await s.ready();
+    await s.reminders.set(robin, KEY, { ...when, opensOn: "2027-06-29" });
+    await s.reminders.removeWaiting(robin, KEY, { ...when, opensOn: "2027-06-29" });
+    await s.reminders.remove(unsettled === "someone else's" ? sam : robin, KEY);
+    s.now += 63 * DAY;
+    // The daily job settles what's old before it tidies, so this is the last moment.
+    s.lose.report = () => s.office("UPDATE choices SET noted = 0 WHERE item = ? AND kind = ? RETURNING 1", KEY, unsettled);
+    await s.reminders.settleChanges();
+    assert.equal(s.office("SELECT 1 FROM choices WHERE did = ? AND item = ? AND kind = 'date'", robin, KEY).length, 1, unsettled);
+  }
+});
+
 test("a confirmation email needs sending to be on", async (t) => {
   const s = setup(t);
   await s.reminders.setSwitch("sending", false);

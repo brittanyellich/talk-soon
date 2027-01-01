@@ -3,13 +3,14 @@ import test from "node:test";
 import { saveChoices, sealWithout } from "../src/shared/choices.js";
 
 // A made-up server with one person's settings. `broken` has the requests that fail.
-function setup({ dm = false, email = null, chosen = true, can = { dm: true, email: true }, broken = [], paused = {}, after = [] } = {}) {
+function setup({ dm = false, email = null, chosen = true, can = { dm: true, email: true }, broken = [], paused = {}, after = [], refused = [] } = {}) {
   // `after` has the requests that do their work, and then fail.
   const s = { server: { chosen, delivery: true, dm, email, emailConfirmed: !!email }, asked: [] };
   const api = async (method, path, input) => {
     const name = `${method} ${path}${input?.on === undefined ? "" : input.on ? " on" : " off"}`;
     s.asked.push(name);
     if (broken.includes(name)) throw Object.assign(new Error("Made-up problem."), { status: 503 });
+    if (refused.includes(input?.email)) throw Object.assign(new Error("Made-up problem."), { status: 503 });
     if (input?.email === "typo") throw Object.assign(new Error("That doesn't look like an email address."), { status: 400 });
     if (paused[name]) throw Object.assign(new Error(paused[name]), { code: "Paused" });
     if (path === "/api/dm") Object.assign(s.server, { dm: input.on, chosen: true });
@@ -17,7 +18,7 @@ function setup({ dm = false, email = null, chosen = true, can = { dm: true, emai
     if (after.includes(name)) throw Object.assign(new Error("We're not sure it was sent."), { status: 503 });
     return { ...s.server };
   };
-  const page = { ...s.server };
+  const page = s.page = { ...s.server };
   s.save = (want, more) => saveChoices({ api, can, now: page, want, ...more });
   return s;
 }
@@ -156,9 +157,10 @@ test("an address that's saved without its link being sent isn't called unsaved",
   for (const email of [null, ADDRESS, other]) {
     const s = setup({ email, after: ["PUT /api/email"] });
     s.server.emailConfirmed = email === ADDRESS;
-    const { problem, settings, unsent } = await s.save({ dm: false, email: other }, { resend: true, instead: sealWithout });
+    const unsent = new Set();
+    const { problem, settings } = await s.save({ dm: false, email: other }, { resend: true, unsent, instead: sealWithout });
     assert.equal(problem, "Your email address is saved, but it isn't confirmed yet. We're not sure it was sent. Untick Email to seal this letter without a reminder.");
-    assert.deepEqual([settings.email, settings.emailConfirmed, unsent], [other, false, other]);
+    assert.deepEqual([settings.email, settings.emailConfirmed, [...unsent]], [other, false, [other]]);
   }
   // It was confirmed in another tab meanwhile, so nothing is left to do.
   const done = setup({ email: other, broken: ["PUT /api/email"] });
@@ -167,8 +169,35 @@ test("an address that's saved without its link being sent isn't called unsaved",
 
 test("if we can't tell whether an address was saved, it says so", async () => {
   const s = setup({ email: ADDRESS, after: ["PUT /api/email"], broken: ["GET /api/settings"] });
-  const { problem, unsent } = await s.save({ dm: false, email: "sam@example.com" });
-  assert.deepEqual([problem, unsent], ["We're not sure we saved your email address. We're not sure it was sent.", null]);
+  const { problem } = await s.save({ dm: false, email: "sam@example.com" });
+  assert.equal(problem, "We're not sure we saved your email address. We're not sure it was sent.");
+});
+
+test("an address whose link may not have been sent gets a new one before the letter is sealed", async () => {
+  const other = "sam@example.com";
+  const links = (s) => s.asked.filter((name) => name === "PUT /api/email").length;
+  for (const broken of [[], ["GET /api/settings"]]) {
+    const after = ["PUT /api/email"], refused = [], unsent = new Set();
+    const s = setup({ broken, after, refused });
+    const save = async (email) => {
+      const { settings, problem } = await s.save({ dm: false, email }, { now: s.last ?? s.page, unsent, instead: sealWithout });
+      s.last = settings;
+      return problem;
+    };
+    assert.notEqual(await save(ADDRESS), null);
+    // It keeps failing, so the letter still isn't sealed.
+    assert.notEqual(await save(ADDRESS), null);
+    assert.equal(links(s), 2);
+    // They try another address, which is refused, and then go back to the first.
+    after.length = broken.length = 0;
+    refused.push(other);
+    assert.notEqual(await save(other), null);
+    assert.equal(await save(ADDRESS), null);
+    assert.equal(links(s), 4);
+    // Now it's been sent, so it isn't sent again.
+    assert.equal(await save(ADDRESS), null);
+    assert.equal(links(s), 4);
+  }
 });
 
 test("someone who can't change their address is told to put it back, not to turn email off", async () => {

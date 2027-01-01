@@ -10,15 +10,15 @@
 // "email" or both), whether they asked for another way too, and the address we still
 // have if they were changing it. Without it, they're told to try again later if it's
 // paused.
-// Gives what the server has now, what to tell them if anything failed, and `unsent`:
-// an address we saved that may not have been sent its link.
-export async function saveChoices({ api, can, want, now, resend = false, instead }) {
+// `unsent` is a Set that this adds to: addresses we tried to save here that may not
+// have been sent their link. Give it the same one each time, and they get a new link.
+// Gives what the server has now, and what to tell them if anything failed.
+export async function saveChoices({ api, can, want, now, resend = false, unsent = new Set(), instead }) {
   const done = [];
   const failed = [];
   const paused = new Set(); // So it's only said once, if it's about both.
   const notOn = new Set();
   let heard = false;
-  let unsent = null;
   const part = async (request, didIt, couldNot, turnsOn) => {
     try {
       const before = now;
@@ -47,11 +47,12 @@ export async function saveChoices({ api, can, want, now, resend = false, instead
   // If we can't tell whether there's an address, it's removed to be sure.
   if (noEmail && !hadEmail && (now.email || !heard)) await removeEmail();
   if (can.email && want.email === "") failed.push("Add an email address, or turn email off.");
-  if (can.email && want.email && (resend || want.email !== now.email))
+  if (can.email && want.email && (resend || unsent.has(want.email) || want.email !== now.email))
     try {
       const before = now.email;
       now = await api("PUT", "/api/email", { email: want.email });
       heard = true;
+      unsent.delete(want.email);
       if (before !== now.email) done.push("Your email address is saved.");
     } catch (error) {
       // The address is saved before its link is sent, so it may be there anyway.
@@ -66,9 +67,12 @@ export async function saveChoices({ api, can, want, now, resend = false, instead
       const saved = known && now.email === want.email;
       // Confirmed is all they wanted, whatever went wrong on the way.
       if (!saved || !now.emailConfirmed) {
-        if (saved) unsent = want.email;
-        // A typo is for them to fix.
-        if (error.status !== 400) notOn.add("email");
+        // A typo is for them to fix. After anything else, it may have been saved
+        // without a link, even if we can't tell.
+        if (error.status !== 400) {
+          notOn.add("email");
+          unsent.add(want.email);
+        }
         if (saved) done.push("Your email address is saved, but it isn't confirmed yet.");
         if (error.code === "Paused") paused.add(error.message);
         else failed.push(saved ? error.message
@@ -84,7 +88,7 @@ export async function saveChoices({ api, can, want, now, resend = false, instead
     failed.push(instead(ways, ["dm", "email"].some((way) => want[way] && !notOn.has(way)),
       notOn.has("email") && now.email !== want.email ? now.email : null));
   } else if (paused.size) failed.push("Try again later.");
-  return { settings: now, unsent, problem: failed.length ? [...done, ...failed].join(" ") : null };
+  return { settings: now, problem: failed.length ? [...done, ...failed].join(" ") : null };
 }
 
 // For sealing a letter. It isn't sealed without a reminder they asked for, so this
