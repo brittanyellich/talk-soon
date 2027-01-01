@@ -128,7 +128,7 @@ const emails = () => {
   const db = openDatabase();
   db.exec(TABLE);
   const clock = { time: Date.parse("2027-01-01T00:00:00Z") };
-  const count = (did, email) => db.together(() => countConfirmation(db, { did, email, now: clock.time, hash }));
+  const count = (did, email, more) => db.together(() => countConfirmation(db, { did, email, now: clock.time, hash, ...more }));
   return { db, clock, count, rows: () => db.get("SELECT count(*) AS n FROM confirmation_emails").n };
 };
 const wait = (when) => ({ status: 429, code: "TooManyTries", message: `Too many confirmation emails. Try again in ${when}.` });
@@ -169,9 +169,23 @@ test("one address gets 3 a day, however it's written and whoever asks", () => {
 test("the whole site sends 100 a day", () => {
   const { clock, count } = emails();
   for (let i = 0; i < 100; i++) count(`did:example:p${i}`, `${i}@example.com`);
-  assert.throws(() => count("did:example:robin", "robin@example.com"), wait("24 hours"));
+  const full = "We've sent all the confirmation emails we can for now. Try again in 24 hours.";
+  const robin = (more) => count("did:example:robin", "robin@example.com", more);
+  assert.throws(() => robin(), { ...wait("24 hours"), message: full });
+  assert.throws(() => robin({ dms: true }), { ...wait("24 hours"), message: `${full} Bluesky DMs still work.` });
   clock.time += DAY;
-  count("did:example:robin", "robin@example.com");
+  robin();
+});
+
+test("confirmations never use more than half of the email service's daily limit", () => {
+  for (const [emailsPerDay, most] of [[1, 1], [2, 1], [51, 25], [199, 99], [200, 100], [5000, 100],
+    // Not a limit we can use, so it's the usual 100.
+    ...[undefined, null, 0, -1, 2.5, NaN, Infinity, "50", ""].map((bad) => [bad, 100])]) {
+    const { count, rows } = emails();
+    for (let i = 0; i < most; i++) count(`did:example:p${i}`, `${i}@example.com`, { emailsPerDay });
+    assert.throws(() => count("did:example:robin", "robin@example.com", { emailsPerDay }), { status: 429, message: /^We've sent all/ }, `${emailsPerDay}`);
+    assert.equal(rows(), most);
+  }
 });
 
 test("a confirmation email that's refused, or can't be counted, changes nothing", () => {

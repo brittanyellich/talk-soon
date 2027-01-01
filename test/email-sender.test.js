@@ -12,7 +12,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const [robin, sam] = PEOPLE.map((p) => p.did);
 const ADDRESS = "robin@example.com";
-const email = letterReady({ openUrl: "https://talksoon.at/#/letter/3kmadeupkey22", unsubscribeUrl: "https://talksoon.at/#/settings/reminders" });
+const email = letterReady({ openUrl: "https://talksoon.at/#/letter/3kmadeupkey22", unsubscribeUrl: "https://talksoon.at/unsubscribe?t=made-up" });
 
 // A made-up binding. `answer` can be changed for the next send.
 function fakeBinding() {
@@ -209,7 +209,7 @@ function app({ appUrl = "http://localhost:1" } = {}) {
   const { ledger } = openLocalLedger({ now });
   const log = [];
   const reminders = createReminders({
-    db, now, ledger, appUrl, log: (line) => log.push(line),
+    db, now, ledger, appUrl, keyed: (label, value) => `${label} ${value}`, log: (line) => log.push(line),
     senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
   });
   const sent = () => binding.sent.map(([m]) => m);
@@ -221,7 +221,7 @@ function app({ appUrl = "http://localhost:1" } = {}) {
   const fail = (code) => { binding.answer = async () => { throw refusal(code); }; };
   const work = () => { binding.answer = () => ({ messageId: "made-up" }); };
   const restart = () => createReminders({
-    db, now, ledger, appUrl, senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
+    db, now, ledger, appUrl, keyed: (label, value) => `${label} ${value}`, senders: { email: createEmailSender({ binding, allowed: () => true, timeout: 5 }) },
   });
   return { time, db, ledger, log, binding, reminders, sent, confirm, row, fail, work, restart };
 }
@@ -269,6 +269,7 @@ test("the old address is told about a change, without the new one", async () => 
   assert.deepEqual([notice.subject, notice.text], [addressChanged({ settingsUrl: SETTINGS }).subject, addressChanged({ settingsUrl: SETTINGS }).text]);
   assert.ok(!JSON.stringify(notice).includes("new@example.com"));
   assert.equal(confirmation.to, "new@example.com");
+  s.time.now += HOUR; // Past the limit on confirmation emails.
   // That one was never confirmed, so it isn't told anything.
   await s.reminders.setEmail(robin, "newer@example.com");
   assert.deepEqual(s.sent().slice(3).map((m) => m.to), ["newer@example.com"]);
@@ -305,6 +306,7 @@ test("someone is told what happened when a confirmation can't be sent", async ()
     await assert.rejects(s.reminders.setEmail(robin, ADDRESS), { status, message });
   }
   assert.equal(s.reminders.settings(robin).emailConfirmed, false);
+  s.time.now += 24 * HOUR; // Past the limit on confirmation emails.
   const before = s.sent().length;
   s.ledger.setSwitch("sending", false);
   s.work();
@@ -456,7 +458,7 @@ test("a deletion stops the emails as soon as it's asked for", async () => {
 test("with email on, a wrong site address stops the app from starting", () => {
   for (const appUrl of ["http://wrong.example", "talksoon.at", "", undefined])
     assert.throws(() => createReminders({
-      db: openDatabase(), now: () => NINE, ledger: openLocalLedger({ now: () => NINE }).ledger, appUrl,
+      db: openDatabase(), now: () => NINE, ledger: openLocalLedger({ now: () => NINE }).ledger, appUrl, keyed: () => "made-up",
       senders: { email: createEmailSender({ binding: fakeBinding(), allowed: () => true }) },
     }), /https|Invalid URL/);
   for (const appUrl of ["https://talksoon.at", "http://localhost:1", "http://127.0.0.1:1"]) app({ appUrl });

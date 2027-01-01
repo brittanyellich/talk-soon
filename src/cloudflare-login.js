@@ -11,9 +11,14 @@ const MINUTE = 60_000;
 const PAUSE = 5000; // After failing to get the keys, before asking again.
 const SLACK = 5; // Seconds. The two clocks can differ.
 
-// `locked` sites have a login for everything except these paths.
+// `locked` sites have a login for everything except these paths and /unsubscribe.
 const SITES = { practice: { locked: true }, staging: { locked: true }, live: { locked: false } };
 const PUBLIC = new Set(["/.well-known/did.json", "/oauth/client-metadata.json", "/oauth/dm-client-metadata.json"]);
+
+// The link in our emails has to work without a login, and so does the request a
+// mail app sends to it.
+const isPublic = (method, path) =>
+  (method === "GET" && PUBLIC.has(path)) || (["GET", "POST"].includes(method) && path === "/unsubscribe");
 
 const isAdmin = (path) => path === "/admin" || path === "/api/admin" || path.startsWith("/api/admin/");
 // Every address we have looks like this. Cloudflare and our code could read
@@ -93,7 +98,7 @@ export function createCloudflareLogin({ site, team, adminLogin, siteLogin, fetch
     const path = new URL(request.url).pathname;
     if (locked === undefined || !isPlain(path)) return false;
     const admin = isAdmin(path);
-    if (!admin && (!locked || (request.method === "GET" && PUBLIC.has(path)))) return true;
+    if (!admin && (!locked || isPublic(request.method, path))) return true;
     // One login can't stand in for the other.
     if (adminLogin === siteLogin) return false;
     try {
