@@ -43,6 +43,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in. `npm run real` uses it in place of the made-up one. So far it has only been tested with made-up accounts
 - `src/shared/permissions.js`: what the app asks an account host for
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
+- `wrangler.*.jsonc`: settings for each site on Cloudflare. Nothing is deployed yet. `scripts/check-configs.js` has their rules
 
 `design/` has the full-size artwork. The app uses the smaller copies in `public/`.
 
