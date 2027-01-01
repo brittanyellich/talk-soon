@@ -47,7 +47,7 @@ test("a passkey opens Admin for the sign-in that used it", () => {
   assert.equal(s.isOpen(), true);
   // Not for another account, another sign-in of the same one, or nobody.
   const [other, sam] = [s.sessions.open(ROBIN), s.sessions.open(SAM)];
-  for (const [cookie, did] of [[s.cookie, SAM], [other, ROBIN], [sam, SAM], [sam, ROBIN], [undefined, ROBIN], [null, ROBIN], ["", ROBIN], ["made-up", ROBIN], [s.cookie, "did:example:nobody"], [s.cookie, undefined]])
+  for (const [cookie, did] of [[s.cookie, SAM], [other, ROBIN], [sam, SAM], [sam, ROBIN], [undefined, ROBIN], [null, ROBIN], ["", ROBIN], ["made-up", ROBIN], [s.cookie, "did:example:nobody"], [s.cookie, undefined], [s.cookie, {}]])
     assert.equal(s.passkeys.isUnlocked(cookie, did), false);
   // Not if what's saved says it was someone else's.
   s.db.run("UPDATE passkey_unlocks SET did = ?", SAM);

@@ -30,7 +30,7 @@ export function createPasskeys({ db, now, origin, setting }) {
   const passkeysOf = (did) => readPasskeys(setting()).passkeys.filter((p) => p.did === did);
   // Signing out, signing in again and deleting the account all remove the
   // session, so everything here ends with it.
-  const signedIn = (cookie, did) => typeof cookie === "string" && !!cookie &&
+  const signedIn = (cookie, did) => typeof cookie === "string" && !!cookie && typeof did === "string" &&
     !!db.get("SELECT 1 FROM sessions WHERE id = ? AND did = ? AND ends > ?", hash(cookie), did, now());
 
   const tidy = () => {
