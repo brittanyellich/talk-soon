@@ -10,7 +10,7 @@ import { compareVersions } from "./ledger.js";
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const ANSWER_WITHIN = 5000;
-const UNFINISHED_AFTER = 10 * MINUTE; // Before then it may still be going on.
+export const UNFINISHED_AFTER = 10 * MINUTE; // Before then it may still be going on.
 const FORGET_DELETED = 62 * DAY; // By then the ledger has forgotten it too.
 const AT_ONCE = 200;
 

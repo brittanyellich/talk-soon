@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { goneForGood } from "./bounces.js";
-import { createChoices } from "./choices.js";
+import { createChoices, UNFINISHED_AFTER } from "./choices.js";
 import * as emails from "./emails.js";
 import { compareVersions, SWITCHES } from "./ledger.js";
 import { MOST_WAITING, countConfirmation, countNote, countedNow, createSendLimits, tidyConfirmations } from "./limits.js";
@@ -746,6 +746,7 @@ export function createReminders({
       // signed in since, and that stays.
       const isDone = versionsIn(deletions(did)).some((done) => compareVersions(done, version) >= 0);
       deleteOlder(did, version);
+      q("DELETE FROM leaving WHERE did = ? AND (restore, count) <= (?, ?)").run(did, ...version);
       if (isDone) return;
       if (!hasSomething(did)) return deleted(did);
       // What's here is newer. It may be an address we're about to refuse: see setEmail.
@@ -755,8 +756,9 @@ export function createReminders({
   const settleChange = (thing) => makes[thing.kind](thing);
   const change = (thing, apply = settleChange(thing)) => choices.change({ ...thing, apply });
   // Everything here that the ledger could know about.
+  // Cloudflare's database can join five lists at most.
   const things = () => [
-    ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices WHERE kind <> 'reread' UNION SELECT did FROM agents").all()
+    ...q("SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM choices WHERE kind <> 'reread' UNION SELECT did FROM agents UNION SELECT did FROM leaving").all()
       .flatMap(({ did }) => ["account", "delivery", "dm", "address"].map((kind) => ({ did, kind }))),
     ...q("SELECT did, letter AS item FROM reminders WHERE test = 0 UNION SELECT did, item FROM choices WHERE kind IN ('reminder', 'date')").all()
       .flatMap(({ did, item }) => ["reminder", "date"].map((kind) => ({ did, item, kind }))),
@@ -852,7 +854,11 @@ export function createReminders({
       stopped(did, "account");
       deleting.set(did, (deleting.get(did) ?? 0) + 1);
       try {
-        await change({ did, kind: "account", value: "deleted", version: await choices.version() });
+        const version = await choices.version();
+        q(`INSERT INTO leaving (did, restore, count, saved) VALUES (?, ?, ?, ?) ON CONFLICT (did) DO UPDATE
+          SET restore = excluded.restore, count = excluded.count, saved = excluded.saved
+          WHERE (excluded.restore, excluded.count) > (leaving.restore, leaving.count)`).run(did, ...version, now());
+        await change({ did, kind: "account", value: "deleted", version });
       } finally {
         const others = deleting.get(did) - 1;
         if (others) deleting.set(did, others);
@@ -1323,6 +1329,13 @@ export function createReminders({
     settleChanges: async () => {
       const { count } = q("SELECT count FROM office").get();
       await choices.repair({ things, missing, settle: settleChange });
+      // Someone who asked to leave, and the ledger never heard. They were told it
+      // didn't work, so their account stays.
+      for (const { did, restore, count } of q("SELECT * FROM leaving WHERE saved <= ?").all(now() - UNFINISHED_AFTER)) {
+        const entry = await choices.ask("look", { did, kind: "account" });
+        if (!entry || compareVersions(entry.version, [restore, count]) < 0)
+          q("DELETE FROM leaving WHERE did = ? AND restore = ? AND count = ?").run(did, restore, count);
+      }
       // An address we refused because the account was deleted. Only its version is
       // left, and nothing else about them, so the deletion is made to cover it.
       const left = `SELECT did, restore, count FROM choices WHERE kind = 'address' AND value = 'changed' AND did NOT IN
@@ -1342,7 +1355,7 @@ export function createReminders({
       }
       q("UPDATE reminders SET moving = NULL WHERE moving <= ?").run(count);
     },
-    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),
+    clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM leaving; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),
     close: () => db.close(),
   };
 }

@@ -67,6 +67,7 @@ It stores:
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
 | joined | a keyed hash of each account that has signed in and hasn't been deleted, and which key made it |
+| leaving | DID of someone who has asked to delete their account, until it's done |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 

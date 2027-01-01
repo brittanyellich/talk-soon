@@ -650,6 +650,62 @@ test("an address that's refused after the deletion is done doesn't keep them her
   }
 });
 
+test("someone who only signed in is deleted too when the ledger's answer is lost, even after a restart or once their session is over", async (t) => {
+  for (const [what, before] of Object.entries({
+    "straight away": () => {},
+    "after a restart": (s) => s.start(),
+    "after their session is over": (s) => { s.now += 13 * 60 * MINUTE; },
+    "after signing out": (s, sam) => ok(sam("DELETE", "/api/session")),
+  })) {
+    const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
+    const sam = await s.signIn(SAM);
+    const { ask } = s.ledger;
+    s.ledger.ask = (office, name, input) => {
+      const answer = ask.call(s.ledger, office, name, input);
+      if (name === "record" && input[0].kind === "account") { s.ledger.ask = ask; throw new Error("Lost"); }
+      return answer;
+    };
+    assert.equal((await sam("DELETE", "/api/me")).status, 503);
+    assert.equal(codes(s).length, 1);
+    await before(s, sam);
+    s.now += MINUTE;
+    await s.office.daily();
+    assert.deepEqual(codes(s), [], what);
+    assert.equal((await sam("GET", "/api/settings")).status, 401, what);
+    for (const table of ["leaving", "sessions", "people"]) assert.deepEqual(s.db.all(`SELECT * FROM ${table}`), [], `${what}: ${table}`);
+    s.env.OPEN_TO_EVERYONE = "no new people";
+    assert.equal((await tries(s, SAM)).status, 403, what);
+    // It's only done once. Signing in again later isn't undone.
+    s.env.OPEN_TO_EVERYONE = "yes";
+    const back = await s.signIn(SAM);
+    s.now += DAY / 4;
+    await s.office.daily();
+    assert.equal((await back("GET", "/api/settings")).status, 200, what);
+  }
+});
+
+test("a deletion the ledger never heard of didn't happen, and isn't done later", async (t) => {
+  const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
+  const sam = await s.signIn(SAM);
+  const { ask } = s.ledger;
+  s.ledger.ask = (office, name, input) => {
+    if (name === "record") throw new Error("Lost");
+    return ask.call(s.ledger, office, name, input);
+  };
+  assert.equal((await sam("DELETE", "/api/me")).status, 503);
+  s.ledger.ask = ask;
+  const leaving = () => s.db.all("SELECT did FROM leaving").length;
+  // It may still be on its way.
+  await s.office.daily();
+  assert.equal(leaving(), 1);
+  s.now += 11 * MINUTE;
+  await s.office.daily();
+  assert.deepEqual([leaving(), codes(s).length], [0, 1]);
+  assert.equal((await sam("GET", "/api/settings")).status, 200);
+  await ok(sam("DELETE", "/api/me"));
+  assert.deepEqual([leaving(), codes(s).length], [0, 0]);
+});
+
 test("a sign-in that's waiting when the daily job finishes a deletion doesn't add them back", async (t) => {
   const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
   const sam = await s.signIn(SAM);

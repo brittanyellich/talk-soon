@@ -119,7 +119,11 @@ export const STEPS = [
    CREATE INDEX deliveries_turn ON deliveries (turn);`,
   `-- Who has signed in and hasn't deleted their account, for when no new people can
    -- join. Only a keyed hash of each account, and which key made it.
-   CREATE TABLE joined (person TEXT PRIMARY KEY, made_with TEXT NOT NULL) STRICT;`,
+   CREATE TABLE joined (person TEXT PRIMARY KEY, made_with TEXT NOT NULL) STRICT;
+   -- Who has asked to delete their account, until that's done. If we never hear if
+   -- the ledger has it, the daily job looks. Someone who only signed in has nothing
+   -- else here to look for.
+   CREATE TABLE leaving (did TEXT PRIMARY KEY, restore INTEGER NOT NULL, count INTEGER NOT NULL, saved INTEGER NOT NULL) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.
