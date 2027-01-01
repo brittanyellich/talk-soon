@@ -27,6 +27,10 @@ async function setup(t, { letters = 1 } = {}) {
   const fakes = createFakeSenders({ people: PEOPLE, now: () => s.now });
   const sender = (channel) => ({
     ...fakes[channel],
+    async canSend(did) {
+      if (s.cannotCheck) throw s.cannotCheck;
+      return fakes.dm.canSend(did);
+    },
     async send(message) {
       s.asked[channel]++;
       const problem = s.broken[channel];
@@ -182,6 +186,20 @@ test("if telling the old address finds the limit, the new one isn't tried", asyn
   s.broken.email = limit();
   await assert.rejects(s.reminders.setEmail(robin, "new@example.com"), { status: 503 });
   assert.deepEqual([s.asked.email, s.reminders.waits().length], [1, 1]);
+});
+
+test("if we can't check someone's chat settings, they're told, and DMs wait if they have to", async (t) => {
+  const s = await setup(t);
+  const later = { status: 503, message: "We can't check your Bluesky chat settings right now. Try again later." };
+  s.cannotCheck = new TypeError("fetch failed");
+  await assert.rejects(s.reminders.setDm(sam, true), later);
+  assert.deepEqual([s.reminders.waits(), s.reminders.settings(sam).dm], [[], false]);
+  s.cannotCheck = limit(HOUR, { code: "SlowDown" });
+  await assert.rejects(s.reminders.setDm(sam, true), later);
+  assert.deepEqual(s.reminders.waits().map((w) => w.reason), ["SlowDown"]);
+  // Turning them off never needs to check.
+  await s.reminders.setDm(robin, false);
+  assert.equal(s.reminders.settings(robin).dm, false);
 });
 
 test("starting over forgets the waits", async (t) => {

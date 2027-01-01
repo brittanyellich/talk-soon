@@ -63,6 +63,7 @@ It stores:
 | people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
+| dm_account | Talk Soon's own Bluesky sign-in, encrypted |
 | waits | a channel whose service can't send for now, until when, and why |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
@@ -105,10 +106,24 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 ### Bluesky DM
 
-- It needs an app account signed in with chat access. That's a credential on the server, so it needs a separate decision.
-- `getConvoAvailability` says whether the app account can message the person. The app checks when they turn DMs on, and says so if not. The person's chat setting can be everyone, people they follow, or no one.
-- `getConvoForMembers` then `sendMessage`. `MessagesDisabled`, `NotFollowedBySender` and `BlockedActor` are final: don't retry, show it in the app.
-- Not known yet: sending limits for a new app account, and how often its DMs land in "requests". Needs a live test with approval.
+DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. So far both have only been tested with a made-up account host and chat service, and nothing uses them yet.
+
+- **Connecting it:** an admin signs in to the account at its own host and says yes. We ask for four chat methods and nothing else, so this can't post, follow anyone or change the profile. It can read the account's conversations, because that's how we check if a message went out.
+- **Keeping it:** the sign-in is saved encrypted, with a key that isn't in the database. It's renewed when it's about to end. If a renewal's answer gets lost, that sign-in is used up, and an admin has to connect the account again.
+- **Can we message them?** `getConvoAvailability` says so, without starting a conversation. The app checks when someone turns DMs on, and tells them if not.
+- **Sending:** find the conversation, renew and sign everything, ask the ledger, check that it's still wanted, then send, with no waiting in between.
+- **Did it go out?** We look in our conversation with them for our own message with that letter's link.
+- **If DMs are switched off,** nothing is asked of Bluesky, not even to renew.
+
+| Answer | What happens |
+|---|---|
+| Accepted, with a message ID | Sent |
+| This person blocked us, doesn't allow it or can't be found | Failed, and not tried again |
+| Slow down, our sign-in isn't accepted, or Bluesky can't be reached before the message is handed over | Not sent. All DMs wait |
+| Any other clear no | Not sent, and tried again later |
+| A server error or no answer after the message is handed over | "Not sure": we look for it, and never send it again |
+
+Not known yet: sending limits for a new account, and how often its DMs land in "requests". Needs a live test with approval.
 
 ### Email
 

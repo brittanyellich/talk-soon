@@ -676,7 +676,15 @@ export function createReminders({
       }
       return during(did, async (request) => {
         const version = await choices.version();
-        if (on && !(await dm.canSend(did)))
+        let canSend = true;
+        if (on)
+          try {
+            canSend = await dm.canSend(did);
+          } catch (problem) {
+            hold("dm", problem ?? {});
+            throw new ReminderError(503, "We can't check your Bluesky chat settings right now. Try again later.");
+          }
+        if (!canSend)
           throw new ReminderError(
             409,
             "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",

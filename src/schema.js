@@ -67,6 +67,9 @@ export const STEPS = [
   `-- A way of sending whose service can't send anything for now, and why.
    CREATE TABLE waits (
      channel TEXT PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL) STRICT;`,
+  `-- Talk Soon's own Bluesky sign-in, encrypted. Nobody else's is ever here.
+   CREATE TABLE dm_account (
+     name TEXT PRIMARY KEY, value TEXT NOT NULL, saved INTEGER NOT NULL) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.
