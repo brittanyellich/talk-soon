@@ -66,7 +66,7 @@ It stores:
 | dm_account | Talk Soon's own Bluesky sign-in, encrypted |
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
-| joined | a keyed hash of each account that has signed in and hasn't been deleted |
+| joined | a keyed hash of each account that has signed in and hasn't been deleted, and which key made it |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -89,7 +89,7 @@ While it's paused, reminders wait and don't use up a try. New email addresses ca
 
 ### Who can use it
 
-`OPEN_TO_EVERYONE` is a setting in Cloudflare's dashboard. It's read each time it's needed, so a change counts for everyone without a new sign-in.
+`OPEN_TO_EVERYONE` is saved in Cloudflare as a Secret, like `FORCE_OFF`, so a deploy leaves it alone. It's read each time it's needed, so a change counts for everyone without a new sign-in.
 
 | Setting | Who can sign in and get messages |
 |---|---|
@@ -97,13 +97,13 @@ While it's paused, reminders wait and don't use up a try. New email addresses ca
 | `no new people` | Anyone who has joined, and people on the invite list |
 | Missing, or anything else | Only people on the invite list |
 
-It has to match exactly, so a typing mistake never opens it. Everyone else's reminders wait, and go out if the setting is put right. It only says who can be reached. It can't turn sending on. Unsubscribing works whatever it says. Admin shows which of these counts now. A deploy removes the setting, so it has to be added again after each one.
+It has to match exactly, so a typing mistake never opens it. Everyone else's reminders wait, and go out if the setting is put right. It only says who can be reached. It can't turn sending on. Unsubscribing works whatever it says. Nobody can read a Secret back, so Admin is the only place that shows which of these counts now. If it's there as plain text, a deploy would remove it, so `deploy.js --again` stops. If it can't tell, it says so and carries on.
 
-**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing. Deleting the account removes it in the same step, along with every session. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
+**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing, and the page ends that sign-in at the person's host. Deleting the account removes it in the same step, along with every session. So does the daily job when it finishes a deletion, unless they've chosen something newer. Tidying up what a deletion left behind never does, because they may have signed in again. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
 
-The list was filled once, from everyone we already kept something for. If that fails, nothing is saved and the site stays closed until it works.
+The list was filled once, from everyone we already kept something for. A saved change of address isn't enough by itself, because one that was refused can be left after a deletion. If that fails, nothing is saved and the site stays closed until it works.
 
-While the ledger's key is being replaced, hashes made with either key count. Each one is made again with the new key the next time that person's page gets a new session. Anyone who hasn't come back by the time the old key goes has to sign in again while the site is open to everyone. The same goes for everyone if the main database is lost, because the list goes with it.
+While the ledger's key is being replaced, hashes made with either key count. Each time the office starts, it makes them again with the new key for everyone here who has joined. Someone who had only signed in, and isn't signed in now, gets theirs the next time their page gets a new session. Once the old key goes, so do the hashes made with it. Anyone who hasn't come back by the time the old key goes has to sign in again while the site is open to everyone. The same goes for everyone if the main database is lost, because the list goes with it.
 
 **When someone is refused,** the answer doesn't say who is on the invite list or has joined. While only the invite list counts, they're refused before they go to their account host, with the same answer as for a handle that doesn't exist. Under `no new people` that would let anyone find out who uses Talk Soon by trying handles. So everyone goes to their host first, and we only say no once we know it's really them.
 

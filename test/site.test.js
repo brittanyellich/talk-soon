@@ -384,7 +384,10 @@ test("no new people: whoever has signed in or has something here stays, and nobo
   assert.equal(before.length, 2);
   // Someone new, and someone whose sign-in didn't work, save nothing.
   s.db.run("DELETE FROM joined");
+  const all = () => JSON.stringify(s.db.all("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").map(({ name }) => [name, s.db.all(`SELECT * FROM "${name}"`)]));
+  const saved = all();
   const { status, body } = await tries(s, SAM);
+  assert.equal(all(), saved, "nothing is saved about them");
   assert.deepEqual([status, body.error], [403, "NotOpen"]);
   assert.match(body.message, /isn't taking new people/);
   assert.equal((await post(s, "/api/session", { token: "made.up.token" })).status, 401);
@@ -498,6 +501,124 @@ test("a sign-in that's still going on when the account is deleted doesn't add it
   assert.equal((await tries(s, ROBIN)).status, 200);
 });
 
+// Sam deletes their account, and the ledger's answer gets lost. Then they change
+// their address, and that waits at `at`. The daily job finishes the deletion, unless
+// it's too `early`.
+async function refusedAddress(t, at, { early = false } = {}) {
+  const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
+  await ready(s);
+  const sam = await s.signIn(SAM);
+  await ok(sam("PUT", "/api/dm", { on: true }));
+  s.loseDeletion = () => {
+    const { ask } = s.ledger;
+    s.ledger.ask = (office, name, input) => {
+      const answer = ask.call(s.ledger, office, name, input);
+      if (name === "record" && input[0].kind === "account") { s.ledger.ask = ask; throw new Error("Lost"); }
+      return answer;
+    };
+  };
+  s.loseDeletion();
+  assert.equal((await sam("DELETE", "/api/me")).status, 503);
+  let go;
+  const waiting = new Promise((started) => {
+    s.asking = (office, name, input) => {
+      if (name !== at || (name === "record" && input[0].kind !== "address")) return;
+      s.asking = undefined;
+      return new Promise((done) => { go = done; started(); });
+    };
+  });
+  const asked = sam("PUT", "/api/email", { email: "sam@example.com" });
+  await waiting;
+  if (!early) await s.office.daily();
+  s.finish = async () => { go(); assert.equal((await asked).status, 409); };
+  s.sam = sam;
+  s.left = () => s.db.all("SELECT kind FROM choices WHERE did = ?", SAM).map(({ kind }) => kind);
+  s.joined = () => s.db.get("SELECT count(*) AS n FROM joined").n - 1; // Robin has too.
+  s.sessions = () => s.db.get("SELECT count(*) AS n FROM sessions WHERE did = ?", SAM).n;
+  return s;
+}
+
+test("what's left of a refused address doesn't count as joined, and cleaning it up doesn't undo a new sign-in", async (t) => {
+  for (const lost of [false, true]) {
+    const s = await refusedAddress(t, "record");
+    await s.finish();
+    assert.deepEqual([s.left(), s.joined(), s.sessions()], [["address"], 0, 0]);
+    await s.start();
+    assert.equal(s.joined(), 0);
+    const again = await s.signIn(SAM);
+    s.env.OPEN_TO_EVERYONE = "no new people";
+    // Even if we never hear that the ledger has it, and it's finished a day later.
+    if (lost) {
+      s.loseDeletion();
+      await s.office.daily();
+      assert.deepEqual(s.left(), ["address"]);
+    }
+    await s.office.daily();
+    assert.deepEqual([s.left(), s.joined(), s.sessions()], [[], 1, 1]);
+    await ok(again("GET", "/api/settings"));
+    assert.equal((await tries(s, SAM)).status, 200);
+    // A deletion they ask for after that still removes it all.
+    await ok((await s.signIn(SAM))("DELETE", "/api/me"));
+    assert.deepEqual([s.joined(), s.sessions()], [0, 0]);
+  }
+});
+
+test("an address that was refused before the deletion is done doesn't keep them here", async (t) => {
+  const s = await refusedAddress(t, "record", { early: true });
+  // They ask again, and the ledger never hears it. So the first one still counts.
+  s.asking = (office, name, input) => { if (name === "record" && input[0].kind === "account") throw new Error("No answer"); };
+  assert.equal((await s.sam("DELETE", "/api/me")).status, 503);
+  s.asking = undefined;
+  await s.finish();
+  assert.deepEqual([s.left().includes("address"), s.joined(), s.sessions()], [true, 1, 1]);
+  await s.office.daily();
+  assert.deepEqual([s.joined(), s.sessions()], [0, 0]);
+});
+
+test("a deletion that's already done, and found again by the daily job, doesn't undo a new sign-in", async (t) => {
+  const s = await refusedAddress(t, "record");
+  await s.finish();
+  await s.signIn(SAM);
+  // Something else isn't confirmed yet, so the daily job looks at everything.
+  s.ledgerDb.run("UPDATE entries SET confirmed = NULL");
+  await s.office.daily();
+  assert.deepEqual([s.joined(), s.sessions()], [1, 1]);
+});
+
+test("an address that's refused after the deletion is done doesn't keep them here, unless they've signed in again", async (t) => {
+  for (const how of ["not at all", "again by itself", "signed in"]) {
+    const s = await refusedAddress(t, "switches");
+    assert.deepEqual([s.joined(), s.sessions()], [1, 1], "it might still be saved");
+    if (how !== "not at all") assert.equal((await tries(s, SAM, { again: how === "again by itself" })).status, 200);
+    await s.finish();
+    assert.deepEqual(s.db.all("SELECT 1 FROM people WHERE did = ?", SAM), []);
+    assert.deepEqual([s.joined(), s.sessions()], how === "signed in" ? [1, 2] : [0, 0], how);
+  }
+});
+
+test("a sign-in that's waiting when the daily job finishes a deletion doesn't add them back", async (t) => {
+  const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
+  const sam = await s.signIn(SAM);
+  await ok(sam("PUT", "/api/delivery", { on: false }));
+  const { ask } = s.ledger;
+  s.ledger.ask = (office, name, input) => {
+    const answer = ask.call(s.ledger, office, name, input);
+    if (name === "record" && input[0].kind === "account") { s.ledger.ask = ask; throw new Error("Lost"); }
+    return answer;
+  };
+  assert.equal((await sam("DELETE", "/api/me")).status, 503);
+  const { person } = s.identity;
+  s.identity.person = async (did) => {
+    s.identity.person = person;
+    const found = await person(did);
+    await s.office.daily();
+    return found;
+  };
+  const token = await s.internet.proof(SAM);
+  assert.equal((await post(s, "/api/session", { token })).status, 401);
+  assert.deepEqual([codes(s), s.db.all("SELECT * FROM sessions")], [[], []]);
+});
+
 test("everyone we keep something for is added once, and a deletion after that lasts", async (t) => {
   const s = await setup(t);
   const other = (n) => `did:plc:${String(n).repeat(24)}`;
@@ -507,7 +628,7 @@ test("everyone we keep something for is added once, and a deletion after that la
   s.db.run("INSERT INTO people (did) VALUES (?)", other(2));
   s.db.run("INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, done) VALUES (?, ?, '', '', 0, 1)", other(3), LETTER);
   s.db.run("INSERT INTO deliveries (did, letter, channel, status, next_try) VALUES (?, ?, 'dm', 'sent', 0)", other(4), LETTER);
-  s.db.run("INSERT INTO choices (did, item, kind, restore, count, value, noted, saved) VALUES (?, '', 'dm', 1, 0, 'off', 1, ?), ('a hash', '', 'reread', 1, 0, 'deleted', 1, ?)", other(5), at, at);
+  s.db.run("INSERT INTO choices (did, item, kind, restore, count, value, noted, saved) VALUES (?, '', 'dm', 1, 0, 'off', 1, ?), ('a hash', '', 'reread', 1, 0, 'deleted', 1, ?), (?, '', 'address', 1, 0, 'changed', 1, ?)", other(5), at, at, other(8), at);
   s.db.run("INSERT INTO agents (id, did, name, token, added) VALUES ('a', ?, 'a', 'a', 0)", other(6));
   s.db.run("INSERT INTO sessions (id, did, ends) VALUES ('a', ?, ?), ('b', ?, ?)", SAM, at + DAY, other(7), at);
   // It fails partway: nothing is saved, and the site doesn't open.
@@ -517,7 +638,7 @@ test("everyone we keep something for is added once, and a deletion after that la
   await assert.rejects(s.start(), /Made-up problem/);
   assert.deepEqual([n, codes(s), s.db.get("SELECT 1 FROM times WHERE name = 'joined'")], [4, [], undefined]);
   // And if it fails at the very end.
-  s.db.run = (sql, ...values) => { if (sql.includes("'joined'")) throw new Error("Made-up problem"); return run(sql, ...values); };
+  s.db.run = (sql, ...values) => { if (sql.includes("INTO times") && values[0] === "joined") throw new Error("Made-up problem"); return run(sql, ...values); };
   await assert.rejects(s.start(), /Made-up problem/);
   assert.deepEqual(codes(s), []);
   s.db.run = run;
@@ -540,6 +661,10 @@ test("while the key is being replaced, both codes count, and signing in saves th
   const old = codes(s);
   s.env.OPEN_TO_EVERYONE = "no new people";
   await swap(second, first);
+  // Everyone we hold something for gets a new one straight away. This is for
+  // someone who had only signed in, and comes back later.
+  const swapCode = (code) => { s.db.run("DELETE FROM joined"); s.db.run("INSERT INTO joined (person, made_with) VALUES (?, 'the old key')", code); };
+  swapCode(old[0]);
   await ok(call("GET", "/api/settings"));
   assert.deepEqual(codes(s), old);
   // A page that's still signed in counts as well.
@@ -554,14 +679,53 @@ test("while the key is being replaced, both codes count, and signing in saves th
     await ok((await s.signIn(SAM))("GET", "/api/settings"));
     const page = await s.signIn(SAM);
     s.db.run("DELETE FROM joined");
-    for (const code of saved) s.db.run("INSERT INTO joined (person) VALUES (?)", code);
+    for (const code of saved) s.db.run("INSERT INTO joined (person, made_with) VALUES (?, 'a key')", code);
     await ok(page("DELETE", "/api/me"));
     assert.deepEqual(codes(s), []);
-    s.db.run("INSERT INTO joined (person) VALUES (?)", old[0]);
+    swapCode(old[0]);
   }
   // Someone who didn't sign in in time has to be let in again.
   await swap(second, undefined);
   assert.equal((await tries(s, SAM)).status, 403);
+});
+
+test("with two keys, everyone here who has joined gets a new code, and the old ones go with the old key", async (t) => {
+  const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
+  const swap = async (key, old) => { Object.assign(s.env, { LEDGER_KEY: key, LEDGER_KEY_OLD: old }); await s.start(); };
+  const [first, second, third] = [ENV.LEDGER_KEY, "another made-up key ".repeat(3), "a third made-up key ".repeat(3)];
+  const call = await ready(s);
+  await ok(call("PUT", "/api/reminder", { letter: LETTER, opensOn: "2027-06-30", timeZone: "UTC" }));
+  await s.signIn(SAM);
+  const old = codes(s);
+  // Robin has settings and no session. Sam has only a session.
+  s.db.run("DELETE FROM sessions WHERE did = ?", ROBIN);
+  // And these never joined, whatever is here.
+  const stranger = `did:plc:${"c4".repeat(12)}`;
+  s.db.run("INSERT INTO people (did) VALUES (?)", stranger);
+  s.db.run("INSERT INTO choices (did, item, kind, restore, count, value, noted, saved) VALUES (?, '', 'address', 1, 0, 'changed', 1, ?)", `did:plc:${"d5".repeat(12)}`, s.now);
+  await swap(second, first);
+  assert.equal(codes(s).length, 2);
+  assert.ok(codes(s).every((code) => !old.includes(code)));
+  // Someone who didn't come back in time still has their old one.
+  const late = (code) => s.db.run("INSERT INTO joined (person, made_with) VALUES (?, ?)", code, "the first key");
+  late("made-up code");
+  await s.start();
+  assert.equal(codes(s).length, 3);
+  await swap(second, undefined);
+  assert.equal(codes(s).length, 2);
+  s.env.OPEN_TO_EVERYONE = "no new people";
+  assert.equal((await tries(s, SAM)).status, 200);
+  assert.equal((await tries(s, stranger)).status, 403);
+  // The key changed, and the old one was forgotten. Nothing is lost, and adding it
+  // puts everything right.
+  const before = codes(s);
+  await swap(third, undefined);
+  assert.equal((await tries(s, SAM)).status, 403);
+  assert.equal((await tries(s, ROBIN)).status, 200);
+  await s.start();
+  assert.ok(before.every((code) => codes(s).includes(code)));
+  await swap(third, second);
+  assert.equal((await tries(s, SAM)).status, 200);
 });
 
 test("a deletion the daily job finishes removes them too, unless they've chosen something since", async (t) => {

@@ -299,7 +299,23 @@ test("a page whose account was deleted somewhere else is signed out, and doesn't
     assert.deepEqual(asked, [true]);
     assert.equal(session.connect().did, ends ? null : "robin");
     assert.deepEqual(b.notes, ends ? ["Your sign-in has ended. Sign in again."] : []);
+    assert.deepEqual(b.ended, ends ? ["refresh-robin"] : [], "the sign-in is ended at the host too");
   }
+});
+
+test("someone who can't sign in is told why, and their sign-in is ended at the host too", async (t) => {
+  const b = browser(t);
+  Object.assign(b, { arriving: "robin", scope: scopeFor("made-up") });
+  const { fetch } = globalThis;
+  const message = "Talk Soon isn't taking new people right now.";
+  globalThis.fetch = async (path, init) => {
+    const answer = await fetch(path, init);
+    return path === "/api/session" ? Response.json({ error: "NotOpen", message }, { status: 403 }) : answer;
+  };
+  const session = await b.open();
+  await shows(session, null);
+  assert.equal(session.note, message);
+  assert.deepEqual([b.asked, b.ended, b.remembered()], [["/api/sign-in", "/api/session"], ["refresh-robin"], undefined]);
 });
 
 const NO_SPACES = /not signed in. Nothing was saved or sent.*may not support private Spaces yet/;

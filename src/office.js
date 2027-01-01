@@ -101,7 +101,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     reminders, admins, dmAccount, limits, read, log,
     allows: onlyPlain,
     adminOpen: () => isAdminDay(env.ADMIN_OPEN_ON, now()),
-    signIn: createRealSignIn({ origin, service, identity, sessions, opening }),
+    signIn: createRealSignIn({ origin, service, identity, sessions, opening, signedIn: reminders.signedIn }),
     opening: opening.state,
     clock: { now },
   });

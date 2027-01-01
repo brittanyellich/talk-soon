@@ -256,7 +256,10 @@ export async function createSession({ el, render, changed, keepWriting }) {
               await openSession(person, true);
             } catch (refused) {
               // The account was deleted somewhere else, so this page can't go on.
-              if (refused.code === "SignInEnded") end(person);
+              if (refused.code === "SignInEnded") {
+                end(person);
+                await revoke(person.oauth);
+              }
               throw refused;
             }
             check();

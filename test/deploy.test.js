@@ -29,7 +29,7 @@ const good = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const bad = (stderr = "It broke") => ({ code: 1, stdout: "", stderr });
 
 // `says` changes what a command answers. `answers` are what the person types.
-function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) => text, again = false } = {}) {
+function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) => text, again = false, bindings } = {}) {
   const root = mkdtempSync(join(tmpdir(), "talk-soon-test-"));
   t.after(() => rmSync(root, { recursive: true }));
   const committed = readFileSync(join(ROOT, "wrangler.live.jsonc"), "utf8")
@@ -62,7 +62,7 @@ function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) =>
     s.looked.push([path, token]);
     const answer = cloudflare[path.split("/").filter((part) => part !== "talk-soon").at(-1)] ?? [200];
     if (answer instanceof Error) throw answer;
-    return { status: answer[0], codes: answer.slice(1) };
+    return { status: answer[0], codes: answer.slice(1), ...(bindings && path.endsWith("/settings") && { bindings }) };
   };
   s.check = () => check(shared);
   s.deploy = () => deploy({ ...shared, ask, get, again, newKeys: async () => (s.keys = await makeKeys()) });
@@ -268,7 +268,7 @@ test("--again uploads the code and leaves the keys and lists alone", async (t) =
   assert.equal(input, undefined);
   assert.equal(settings.CLOUDFLARE_API_TOKEN, TOKEN);
   const text = s.shown.join("\n");
-  for (const part of [COMMIT, fingerprint(s.root), "they stay as they are", "Admin closes, because a deploy removes ADMIN_OPEN_ON", "A deploy removes OPEN_TO_EVERYONE too"]) assert.ok(text.includes(part), part);
+  for (const part of [COMMIT, fingerprint(s.root), "they stay as they are", "Admin closes, because a deploy removes ADMIN_OPEN_ON"]) assert.ok(text.includes(part), part);
   assert.ok(!/Who can sign in|Email addresses|email addresses/.test(text));
   assert.ok(!text.includes(TOKEN));
   assert.match(s.shown.at(-1), new RegExp(`Version ID: ${VERSION}$`));
@@ -449,9 +449,43 @@ test("what's uploaded is what was checked, even if something changes during the 
   }
 });
 
-test("--again stops if who can sign in is hidden", async (t) => {
-  const { after } = await refuses(t, { again: true, says: { list: good(listOf([...KEYS, "OPEN_TO_EVERYONE"])) } }, /^OPEN_TO_EVERYONE is saved as a secret.*Delete it in Cloudflare/);
-  assert.deepEqual(after, ALL.slice(0, 5));
+test("--again leaves OPEN_TO_EVERYONE alone, and says if it's set", async (t) => {
+  const plain = { name: "ADMIN_OPEN_ON", type: "plain_text" };
+  const secret = { name: "OPEN_TO_EVERYONE", type: "secret_text" };
+  for (const [isSet, bindings, note] of [
+    [true, [plain, secret], /^OPEN_TO_EVERYONE is set\. It stays set\./m],
+    [true, undefined, /^OPEN_TO_EVERYONE is set\. It stays set\./m],
+    [false, [plain], /^OPEN_TO_EVERYONE isn't set, so only people on the invite list can sign in\.$/m],
+    [false, [], /^OPEN_TO_EVERYONE isn't set, so/m],
+    [false, undefined, /^OPEN_TO_EVERYONE isn't set as a secret\. We couldn't check if it's there as plain text\./m],
+  ]) {
+    const s = setup(t, { again: true, bindings, says: { list: good(listOf(isSet ? [...KEYS, "OPEN_TO_EVERYONE"] : KEYS)) } });
+    await s.deploy();
+    assert.match(s.shown.find((text) => text.includes("Ready to upload")), note);
+    assert.equal(s.shown.join("\n").match(/^.*OPEN_TO_EVERYONE/gm).length, 1);
+    assert.ok(!s.upload().args.some((arg) => /OPEN|keep/.test(arg)) && s.upload().input === undefined);
+  }
+});
+
+test("--again stops if OPEN_TO_EVERYONE would be removed", async (t) => {
+  for (const type of ["plain_text", "json"]) {
+    const { after, questions } = await refuses(t, { again: true, bindings: [{ name: "OPEN_TO_EVERYONE", type }] }, /^OPEN_TO_EVERYONE isn't saved as a Secret.*add it again as a Secret/);
+    assert.deepEqual([after, questions], [ALL.slice(0, 5), ["token hidden", "account"]]);
+  }
+});
+
+test("looking at the settings keeps only names and types, and only if they're clear", async (t) => {
+  let result;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ success: true, errors: [], result }));
+  const settings = () => look("/accounts/a/workers/scripts/talk-soon/settings", TOKEN);
+  const list = [{ name: "OPEN_TO_EVERYONE", type: "plain_text", text: "made-up value" }, { name: "LEDGER_KEY", type: "secret_text" }];
+  result = { bindings: list, other: "made-up value" };
+  assert.deepEqual(await settings(), { status: 200, codes: [], bindings: [{ name: "OPEN_TO_EVERYONE", type: "plain_text" }, { name: "LEDGER_KEY", type: "secret_text" }] });
+  assert.deepEqual(await look("/accounts/a/workers/scripts/talk-soon/bindings", TOKEN), { status: 200, codes: [] });
+  for (const odd of [undefined, null, {}, [], { bindings: null }, { bindings: { a: 1 } }, { bindings: [null] }, { bindings: [...list, { name: "A" }] }, { bindings: [{ type: "plain_text" }] }, { bindings: "made-up value" }]) {
+    result = odd;
+    assert.deepEqual(await settings(), { status: 200, codes: [] }, JSON.stringify(odd));
+  }
 });
 
 test("--again stops if a deploy wouldn't close Admin", async (t) => {

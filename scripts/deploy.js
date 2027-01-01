@@ -138,8 +138,6 @@ function expectKeys(names, required) {
   if (missing.length) throw stop(`talk-soon doesn't have ${missing.join(", ")}. This command is only for later deploys, when everything is there.`);
   // A deploy would keep it, and Admin would stay open on that day.
   if (names.includes("ADMIN_OPEN_ON")) throw stop("ADMIN_OPEN_ON is saved as a secret, so this deploy wouldn't close Admin. Delete it in Cloudflare, then run this again. It always has to be added as plain text.");
-  // It would also stay hidden in Cloudflare, so nobody could see who can sign in.
-  if (names.includes("OPEN_TO_EVERYONE")) throw stop("OPEN_TO_EVERYONE is saved as a secret, so nobody can see who can sign in. Delete it in Cloudflare, then run this again. It always has to be added as plain text.");
   return `All ${required.length} keys and lists are there: OK`;
 }
 // A deploy keeps secrets, and removes plain settings that were only made in the
@@ -147,6 +145,16 @@ function expectKeys(names, required) {
 const pauseNote = (names) => names.includes("FORCE_OFF")
   ? "FORCE_OFF is set. It stays set."
   : "FORCE_OFF isn't set as a secret. If it's there as plain text, this deploy removes it.";
+// `bindings` is every setting talk-soon has now, or undefined if we couldn't check.
+function openingNote(names, bindings) {
+  // Saved like that, this deploy would close the site to most people.
+  if (bindings?.some(({ name, type }) => name === "OPEN_TO_EVERYONE" && type !== "secret_text"))
+    throw stop("OPEN_TO_EVERYONE isn't saved as a Secret, so this deploy would remove it. Then only people on the invite list could sign in. Delete it in Cloudflare and add it again as a Secret, then run this again.");
+  if (names.includes("OPEN_TO_EVERYONE")) return "OPEN_TO_EVERYONE is set. It stays set. Only Admin shows what it says.";
+  return bindings
+    ? "OPEN_TO_EVERYONE isn't set, so only people on the invite list can sign in."
+    : "OPEN_TO_EVERYONE isn't set as a secret. We couldn't check if it's there as plain text. If it is, this deploy removes it, and then only people on the invite list can sign in.";
+}
 
 export async function deploy({ root, run, ask, log, settings, get = look, again = false, newKeys = makeKeys }) {
   const hidden = [];
@@ -184,6 +192,7 @@ export async function deploy({ root, run, ask, log, settings, get = look, again 
     if (listed.code !== 0 || !names?.every((name) => typeof name === "string"))
       throw stop(`Cloudflare didn't say which keys talk-soon has.\n\n${said(listed)}`);
     log(again ? expectKeys(names, required) : `${expectEmpty(names)}\n`);
+    const opening = again && openingNote(names, answers.find(({ name }) => name === "settings")?.bindings);
 
     let did, emails;
     if (!again) {
@@ -200,8 +209,8 @@ Ready to upload to talk-soon:
 ${again ? `  Keys and lists:      they stay as they are
 
 ${pauseNote(names)}
-Admin closes, because a deploy removes ADMIN_OPEN_ON.
-A deploy removes OPEN_TO_EVERYONE too. Until you add it again, only people on the invite list can sign in, and everyone else's reminders wait.` : `  Who can sign in:     ${did}
+${opening}
+Admin closes, because a deploy removes ADMIN_OPEN_ON.` : `  Who can sign in:     ${did}
   Email addresses:     ${emails.length}`}
 `);
     if ((await ask("Does this all match? Type yes to upload, or no to stop: ")).toLowerCase() !== "yes") throw stop("You chose to stop.");

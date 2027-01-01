@@ -65,7 +65,8 @@ export class ReminderError extends Error {
 // For `forceOff` and `startOn`, see switches.js.
 // `canReach(channel, to, did)` says whether this site may send to a DID or an address
 // at all. `did` is whose message it is. Online, it has to be given.
-// `deleted(did)` runs in the same step as deleting an account.
+// `deleted(did)` runs in the same step as a deletion someone asked for, unless
+// they've chosen something newer since.
 export function createReminders({
   db,
   now,
@@ -692,6 +693,11 @@ export function createReminders({
     if (!kept("delivery")) q("UPDATE people SET delivery = 1 WHERE did = ?").run(did);
     for (const kind of ["dm", "address"]) if (!kept(kind)) makes[kind]({ did, value: "off" })();
   };
+  // An address we refused can leave its choice behind, and an empty row in people.
+  // Neither counts.
+  const hasSomething = (did) =>
+    !!q(`SELECT 1 FROM people WHERE did = ? AND (email IS NOT NULL OR did IN (SELECT did FROM choices WHERE kind IN ('delivery', 'dm')))
+      UNION SELECT 1 FROM reminders WHERE did = ? UNION SELECT 1 FROM agents WHERE did = ?`).get(did, did, did);
   // How each kind of change is made here, whether a person asked for it or the
   // daily job is settling one. Each gives a function that takes the version.
   const makes = {
@@ -736,9 +742,14 @@ export function createReminders({
     agent: ({ did, item }) => () => q("DELETE FROM agents WHERE did = ? AND id = ?").run(did, item),
     account: ({ did }) => (version) => {
       stopped(did, "deleted");
+      // The daily job can find a deletion again that was already done. They may have
+      // signed in since, and that stays.
+      const isDone = versionsIn(deletions(did)).some((done) => compareVersions(done, version) >= 0);
       deleteOlder(did, version);
-      const cameBack = q("SELECT 1 FROM choices WHERE did = ? AND kind <> 'reread' UNION SELECT 1 FROM reminders WHERE did = ? UNION SELECT 1 FROM agents WHERE did = ?").get(did, did, did);
-      if (!cameBack) deleted(did);
+      if (isDone) return;
+      if (!hasSomething(did)) return deleted(did);
+      // What's here is newer. It may be an address we're about to refuse: see setEmail.
+      for (const request of waiting) if (request.did === did) request.mayLeave = true;
     },
   };
   const settleChange = (thing) => makes[thing.kind](thing);
@@ -841,6 +852,11 @@ export function createReminders({
         if (others) deleting.set(did, others);
         else deleting.delete(did);
       }
+    },
+
+    // They've signed in, so an older deletion doesn't end that.
+    signedIn(did) {
+      for (const request of waiting) if (request.did === did) request.mayLeave = false;
     },
 
     // Returns the token once. After that nobody can see it again.
@@ -1054,6 +1070,8 @@ export function createReminders({
               together(() => {
                 makes.address({ did })();
                 q("DELETE FROM people WHERE did = ? AND dm = 0 AND delivery = 1").run(did); // Nothing else was chosen.
+                // Only the address kept them here, unless they've signed in again.
+                if (request.mayLeave && !hasSomething(did)) deleted(did);
               });
             throw changedMeanwhile();
           }
@@ -1310,6 +1328,9 @@ export function createReminders({
         // they're asking for something right now, the next run does it.
         const same = q(`${left} AND did = ? AND restore = ? AND count = ?`).get(did, old.restore, old.count);
         if (!same || [...waiting].some((request) => request.did === did)) continue;
+        // Nobody asked for this one, so it can't undo a newer sign-in. Noted first,
+        // or the daily job couldn't tell if it has to finish this.
+        choices.mark(deletedAs(did), "", version);
         await change({ did, kind: "account", value: "deleted", version }, (version) => deleteOlder(did, version));
       }
       q("UPDATE reminders SET moving = NULL WHERE moving <= ?").run(count);

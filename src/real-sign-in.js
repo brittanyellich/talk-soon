@@ -5,8 +5,9 @@ const problem = (status, message, code = "Error") => Object.assign(new Error(mes
 
 // Signing in with a real account. The browser talks to the person's account
 // host; our server only learns who they are.
-// `opening` says who can sign in: see opening.js.
-export function createRealSignIn({ origin, service, sessions, identity, opening, plcUrl, connect = "https:" }) {
+// `opening` says who can sign in: see opening.js. `signedIn(did)` runs when someone
+// has, but not when their page only needs a new session.
+export function createRealSignIn({ origin, service, sessions, identity, opening, signedIn = () => {}, plcUrl, connect = "https:" }) {
   const url = new URL(origin);
   const local = url.protocol === "http:";
   if (url.origin !== origin || (local && url.hostname !== "127.0.0.1")) throw new Error("ORIGIN must be https, or http://127.0.0.1 for testing.");
@@ -64,14 +65,16 @@ export function createRealSignIn({ origin, service, sessions, identity, opening,
       const { did, handle } = await sessions.check(token, (from) => {
         arriving.did = from;
         mayTry(from);
+      }, (from) => {
+        if (again === true && !opening.hasJoined(from)) throw problem(401, "Sign in again.", "SignInEnded");
+        mayUse(from);
       });
-      // That took a while. Nothing waits from here on.
+      // Deleted while we were checking.
       if (arriving.gone) throw problem(401, "Sign in again.", "SignInAgain");
-      mayUse(did);
-      if (again === true && !opening.hasJoined(did)) throw problem(401, "Sign in again.", "SignInEnded");
       sessions.close(cookieOf(request));
       const cookie = sessions.open(did);
       opening.join(did);
+      if (again !== true) signedIn(did);
       return { value: { did, handle }, headers: setCookie(cookie, 12 * 60 * 60) };
     }),
     "DELETE /api/session": async (request) => {
