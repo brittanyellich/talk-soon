@@ -79,7 +79,8 @@ const steps = {
     check("the sign-in script is there", (await ask("GET", "/session.js")).bytes.length > 100_000);
     for (const path of ["/health/", "/%61dmin", "//admin", "/Admin", "/nothing"]) check(`${path} is nothing`, (await ask("GET", path)).status === 404);
     check("another address", (await ask("GET", "/", null, { headers: { host: "elsewhere.example.com" } })).status === 403);
-    for (const path of ["/oauth/client-metadata.json", "/oauth/dm-client-metadata.json"]) check(`${path} is public`, (await ask("GET", path)).body?.client_id === `https://talksoon.at${path}`);
+    for (const path of ["/oauth-client-metadata.json", "/oauth/dm-client-metadata.json"]) check(`${path} is public`, (await ask("GET", path)).body?.client_id === `https://talksoon.at${path}`);
+    check("the old address for it is nothing", (await ask("GET", "/oauth/client-metadata.json")).status === 404);
     check("nobody is signed in", (await ask("GET", "/api/settings")).status === 401);
     check("someone who isn't on the list", (await ask("POST", "/api/sign-in", { who: SAM })).status === 403);
 

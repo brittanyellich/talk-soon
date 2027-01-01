@@ -313,6 +313,8 @@ If any of it isn't granted, the sign-in is ended and the person is told why.
 2. The browser goes to their account host and comes back. The browser holds the sign-in, and our server never sees it. A page to return to is only followed if it's one of ours.
 3. The browser asks the host for a token made out to our server, and swaps it for a cookie that lasts 12 hours. When that runs out, the browser does this again by itself.
 
+**Our name at their host.** A host knows the app by the address of a file that describes it: `/oauth-client-metadata.json`. Only at exactly that path does the host show "talksoon.at" instead of the whole address. At any other address we'd be another app to the host, so if the file moves, everyone has to sign in and agree again. The browser remembers which address it signed in with. If that isn't the one we use now, it asks the person to sign in without asking the host first: hosts refuse in different ways, and some look like a bad moment. Letters aren't tied to the address. The account our DMs come from has its own file, at `/oauth/dm-client-metadata.json`.
+
 **Checking the token.** The signature must match the account's current key, looked up each time. It has to name our service and our one method exactly, last a minute at most, and work only once. The DID comes only from the token. Every refusal gets the same answer.
 
 **The cookie** is random, and we keep only its hash. Other sites can't send it, page code can't read it, and changes must come from our own page. Each request also says who the page thinks is signed in. If that isn't who the cookie belongs to, it's refused.

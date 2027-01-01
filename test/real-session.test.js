@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { build } from "esbuild";
+import { createFakeHost } from "../src/fake-host.js";
+import { createLetters } from "../src/shared/letters.js";
 import { SERVICE, scopeFor } from "../src/shared/permissions.js";
 
 // The page's side of real sign-in, run here with a made-up browser and a
@@ -31,10 +33,10 @@ function browser(t) {
   const channels = [];
   const slow = {}; // How long each person's sign-in takes to come back.
   const wrong = {}; // "over" if their host has ended it, "busy" if it isn't answering.
-  const b = { slow, wrong, arriving: null, scope: PARTLY, refused: null, asked: [], ended: [], writing: false, kept: 0, notes: [] };
+  const b = { slow, wrong, arriving: null, scope: PARTLY, refused: null, asked: [], ended: [], writing: false, client: "made-up", host: null, kept: 0, notes: [] };
   const oauth = (did) => ({
     did,
-    fetchHandler: async () => Response.json({ letters: did }),
+    fetchHandler: async (...request) => b.host ? b.host(did, ...request) : Response.json({ letters: did }),
     getTokenSet: async () => ({ refresh_token: `refresh-${did}` }),
     getTokenInfo: async () => ({ scope: b.scope }),
     server: { revoke: async (token) => { b.ended.push(token); } },
@@ -44,7 +46,7 @@ function browser(t) {
     localStorage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) },
     location: { hash: "#/letters" },
     history: { replaceState() {} },
-    fetch: async (path) => b.asked.push(path) && Response.json({ did: "robin", clientId: "made-up", service: "made-up", local: true }),
+    fetch: async (path) => b.asked.push(path) && Response.json({ did: "robin", clientId: b.client, service: "made-up", local: true }),
     library: (Ended) => ({
       readCallbackParams: () => b.arriving,
       initCallback: async () => {
@@ -78,9 +80,10 @@ function browser(t) {
   return Object.assign(b, {
     remembered: () => JSON.parse(kept.get("talksoon.person") ?? "null")?.id,
     open: () => createSession({ el: () => ({ value: "robin.example.com" }), render() {}, changed: (note) => b.notes.push(note), keepWriting: () => b.writing && ++b.kept }),
+    closeTabs: () => channels.splice(0).forEach((channel) => channel.close()),
     // In another tab.
     signIn(did) {
-      kept.set("talksoon.person", JSON.stringify({ did, name: did, id: `${did}-${++id}` }));
+      kept.set("talksoon.person", JSON.stringify({ did, name: did, id: `${did}-${++id}`, client: b.client }));
       tab.postMessage("in");
     },
     signOut() {
@@ -360,4 +363,92 @@ test("only a host that refuses our permissions is said to have no Spaces", async
     b.refused = refused;
     await assert.rejects(submit(), (error) => /couldn't start signing you in.*Try again/.test(error.message) && !/Spaces/.test(error.message));
   }
+});
+
+const OLD = "https://talksoon.at/oauth/client-metadata.json";
+const NEW = "https://talksoon.at/oauth-client-metadata.json";
+// What the library throws when a host won't renew a sign-in. It only knows that
+// "invalid_grant" is for good.
+const refusals = (Ended) => ({
+  invalid_grant: new Ended(),
+  ...Object.fromEntries(["invalid_client", "invalid_client_metadata", "unauthorized_client", "server_error"].map((error) => [error, Object.assign(new Error("No"), { error })])),
+});
+
+test("a sign-in from our old address is over, whatever the host would say about it", async (t) => {
+  const b = browser(t);
+  for (const client of [OLD, undefined]) { // Sign-ins from before we kept it have none.
+    for (const [what, error] of Object.entries(refusals(Error))) {
+      b.client = client;
+      b.signIn("robin");
+      b.client = NEW;
+      let asked = 0;
+      b.host = async () => { asked++; throw error; };
+      const session = await b.open();
+      await shows(session, null);
+      assert.equal(session.note, "Your sign-in has ended. Sign in again.", what);
+      assert.equal(b.remembered(), undefined);
+      assert.equal(asked, 0);
+    }
+  }
+  // Signing in again is all it takes, and it's still there after a reload.
+  Object.assign(b, { host: null, arriving: "robin", scope: scopeFor("made-up") });
+  await shows(await b.open(), "robin");
+  b.arriving = null;
+  await shows(await b.open(), "robin");
+  await wait(30); // Every tab above hears about it.
+});
+
+test("a sign-in from our address now only ends when the host says it's for good", async (t) => {
+  const b = browser(t);
+  let Ended;
+  const { library } = globalThis;
+  globalThis.library = (kind) => library(Ended = kind);
+  await b.open();
+  for (const [what, error] of Object.entries(refusals(Ended))) {
+    b.signIn("robin");
+    await wait(30);
+    b.host = async () => { throw error; };
+    const session = await b.open();
+    const over = what === "invalid_grant";
+    await assert.rejects(session.connect().host("GET", "list", {}), { code: over ? "PersonChanged" : "Unreachable" }, what);
+    b.host = null;
+    await shows(session, over ? null : "robin");
+    await shows(await b.open(), over ? null : "robin");
+  }
+});
+
+test("letters from before our address moved can still be read and deleted", async (t) => {
+  const b = browser(t);
+  const host = createFakeHost({ people: [{ did: "robin" }] });
+  const sent = [];
+  b.host = async (did, url, { method, body }) => {
+    sent.push(url + (body ?? ""));
+    const { pathname, searchParams } = new URL(url, "https://host.example.com");
+    try {
+      return Response.json(host.call(did, pathname.replace("/xrpc/", ""), method === "GET" ? Object.fromEntries(searchParams) : JSON.parse(body)));
+    } catch (error) {
+      return Response.json({ error: error.code, message: error.message }, { status: error.status });
+    }
+  };
+  const open = async () => {
+    await wait(30); // So news of signing in arrives first.
+    const session = await b.open();
+    const { did, host: call } = session.connect();
+    return { did, letters: createLetters({ did, call }) };
+  };
+  const now = Date.now();
+  b.client = OLD;
+  b.signIn("robin");
+  const { key } = await (await open()).letters.seal({ text: "Made-up words", opensOn: "2100-01-01", timeZone: "UTC", now });
+
+  b.closeTabs();
+  b.client = NEW;
+  assert.equal((await open()).did, null);
+  b.signIn("robin");
+  const { letters } = await open();
+  assert.deepEqual((await letters.list()).map((letter) => letter.key), [key]);
+  assert.equal((await letters.open(key, { now, early: true })).text, "Made-up words");
+  await letters.remove(key);
+  assert.deepEqual(await letters.list(), []);
+  assert.ok(!sent.some((request) => /client-metadata|talksoon\.at/.test(decodeURIComponent(request))), "nothing we save names our address");
 });
