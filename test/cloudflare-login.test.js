@@ -202,6 +202,19 @@ test("while Cloudflare's keys can't be fetched, we ask again only every few seco
   assert.equal(s.asked.length, 3);
 });
 
+test("once the keys have been fetched again, an old failure doesn't refuse anyone", async () => {
+  const s = setup();
+  s.answer = () => new Response("Busy", { status: 503 });
+  assert.equal(await s.ask("/admin", await s.token(ADMIN_LOGIN)), false);
+  s.answer = null;
+  s.now += 5000;
+  assert.equal(await s.ask("/admin", await s.token(ADMIN_LOGIN)), true);
+  // The keys are an hour old, so these arrive while they're being fetched again.
+  s.now += 3_600_000;
+  const good = await s.token(ADMIN_LOGIN);
+  assert.deepEqual(await Promise.all(Array.from({ length: 5 }, () => s.ask("/admin", good))), Array(5).fill(true));
+});
+
 test("a token naming a key we don't have can't close the page to everyone else", async () => {
   const s = setup();
   const good = await s.token(ADMIN_LOGIN);
