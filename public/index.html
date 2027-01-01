@@ -38,9 +38,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="bars" d="M2 5h20M2 12h20M2 19h20" /><path class="cross" d="M4 4l16 16M4 20L20 4" /></svg>
       </button>
       <nav id="nav" aria-label="Main">
-        <a href="#/letters">Letters</a>
+        <!-- app.js shows the hidden ones once it knows whether someone is signed in. -->
+        <a href="#/letters" hidden>Letters</a>
         <a href="#/about">About</a>
-        <a href="#/settings">Settings</a>
+        <a href="#/settings" hidden>Settings</a>
         <a href="#/admin" id="admin-link" hidden>Admin</a>
         <a href="#/sign-in" id="sign-in" hidden>Sign in</a>
         <button id="sign-out" type="button" hidden>Sign out</button>

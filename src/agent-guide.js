@@ -83,7 +83,7 @@ const page = (config, { brand, preview }) => `<!doctype html>
       <h2>Who can see your letters</h2>
       ${AGENT_PRIVACY.map((text) => `<p>${esc(text)}</p>`).join("\n      ")}
       <h2>Disconnect</h2>
-      <p>In Talk Soon, open <a href="/#/settings/agents">Settings</a> and choose Disconnect. Your agent loses access right away. Your letters stay where they are.</p>
+      <p>In Talk Soon, open Settings and choose Disconnect. Your agent loses access right away. Your letters stay where they are.</p>
       ${forAgentsBlock({ ...config, docsUrl: null })}
     </main>
   </body>
