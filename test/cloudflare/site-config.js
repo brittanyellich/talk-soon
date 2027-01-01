@@ -5,6 +5,7 @@
 //
 // The folder has dist/ in it, already built. The keys stay the same from one run
 // to the next, so the site can be started again with the same databases.
+import "./by-hand.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

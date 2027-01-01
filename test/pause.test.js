@@ -17,7 +17,7 @@ const [robin, sam] = PEOPLE.map((p) => p.did);
 const KEY = "3kabcdefghij2";
 const NINE = Date.parse("2027-06-30T16:00:00Z");
 const when = { opensOn: "2027-06-30", timeZone: "America/Los_Angeles" };
-const BUSY = { status: 503, message: /can't send emails right now/ };
+const BUSY = { status: 503, code: "Paused", message: "Reminders are paused right now." };
 
 async function setup(t, { startOn = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "talk-soon-"));
@@ -75,7 +75,7 @@ async function setup(t, { startOn = true } = {}) {
   t.after(() => assert.deepEqual(s.failed, []));
   t.after(() => { for (const db of s.open) db.close(); rmSync(dir, { recursive: true }); });
   s.restart();
-  await s.reminders.setDm(robin, true);
+  if (startOn) await s.reminders.setDm(robin, true); // It's refused while paused.
   await s.reminders.setEmail(sam, "sam@example.com").then(() => s.reminders.confirmEmail(s.fakes.outbox().at(-1).text.split("/#/confirm/")[1]), () => {});
   s.fakes.clear?.();
   s.before = { dm: s.sent("dm"), email: s.sent("email") };
@@ -128,7 +128,7 @@ test("a pause stops a confirmation email that's on its way, and new ones don't s
       await s.reminders.setSwitch("sending", false);
       if (resume) await s.reminders.setSwitch("sending", true);
     });
-    await assert.rejects(s.reminders.setEmail(robin, `robin-${resume}@example.com`), BUSY);
+    await assert.rejects(s.reminders.setEmail(robin, `robin-${resume}@example.com`), resume ? { status: 503, message: /can't send emails right now/ } : BUSY);
     assert.equal(s.went("email"), 0);
     await s.reminders.setSwitch("sending", true);
   }
@@ -315,6 +315,25 @@ test("an address change doesn't send anything if it's paused halfway", async (t)
   });
   await assert.rejects(s.reminders.setEmail(robin, "robin@example.com"), BUSY);
   assert.deepEqual([s.went("email"), s.ledgerSays()], [0, true]);
+});
+
+test("what's paused is said before anyone chooses", async (t) => {
+  const s = await setup(t);
+  const all = "Reminders are paused right now.";
+  assert.deepEqual(s.reminders.paused(), { dm: null, email: null });
+  await s.reminders.setSwitch("dms", false);
+  assert.deepEqual(s.reminders.paused(), { dm: "Bluesky DMs are paused right now.", email: null });
+  let asked = 0;
+  s.fakes.dm.canSend = async () => (asked++, true);
+  await assert.rejects(s.reminders.setDm(sam, true), { ...BUSY, message: "Bluesky DMs are paused right now." });
+  assert.equal(asked, 0);
+  assert.equal((await s.reminders.setDm(robin, false)).dm, false); // Off always works.
+  await s.reminders.setSwitch("sending", false);
+  assert.deepEqual(s.reminders.paused(), { dm: all, email: all });
+  await s.reminders.setSwitch("dms", true);
+  assert.deepEqual(s.reminders.paused(), { dm: all, email: all });
+  await s.reminders.setSwitch("sending", true);
+  assert.deepEqual(s.reminders.paused(), { dm: null, email: null });
 });
 
 test("paused DMs are left alone, and don't crowd out emails", async (t) => {

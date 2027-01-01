@@ -229,7 +229,16 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
         }
         await confirm();
       }
-      db.run("DELETE FROM choices WHERE value = 'deleted' AND noted = 1 AND saved <= ?", now() - FORGET_DELETED);
+      // A deleted letter's date goes with it, because nothing else would remove it
+      // later. 'reread' rows say 'deleted' too, but that letter may still be there.
+      const old = now() - FORGET_DELETED;
+      db.together(() => {
+        db.run(`DELETE FROM choices WHERE kind = 'date' AND noted = 1 AND saved <= ?
+          AND EXISTS (SELECT 1 FROM choices AS gone WHERE gone.did = choices.did AND gone.item = choices.item
+            AND gone.kind = 'reminder' AND gone.value = 'deleted' AND gone.noted = 1 AND gone.saved <= ?)
+          AND NOT EXISTS (SELECT 1 FROM reminders WHERE reminders.did = choices.did AND reminders.letter = choices.item)`, old, old);
+        db.run("DELETE FROM choices WHERE value = 'deleted' AND noted = 1 AND saved <= ?", old);
+      });
       await ask("tidy");
     },
   };
