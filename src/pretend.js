@@ -4,8 +4,8 @@
 
 // The token is just the person's DID.
 export const createPretendSignIn = (people) => ({
-  caller(req) {
-    const did = /^Pretend (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
+  caller(request) {
+    const did = /^Pretend (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
     if (!people.some((p) => p.did === did))
       throw Object.assign(new Error("Sign in first."), { status: 401 });
     return did;
