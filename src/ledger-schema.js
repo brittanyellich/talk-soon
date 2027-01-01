@@ -35,4 +35,6 @@ export const LEDGER_STEPS = [
      one INTEGER PRIMARY KEY CHECK (one = 1), restore INTEGER NOT NULL,
      restoring INTEGER NOT NULL, key TEXT) STRICT;
    INSERT INTO state (one, restore, restoring) VALUES (1, 1, 0);`,
+  `-- The one office this ledger belongs to. Once it's there, it stays.
+   ALTER TABLE state ADD COLUMN office TEXT;`,
 ];

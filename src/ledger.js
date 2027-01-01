@@ -16,6 +16,8 @@ export const KEEP_FOR = 31 * DAY;
 const KEY_AFTER_LAST = 30 * DAY;
 const KEY_AT_LEAST = 61 * DAY;
 export const SWITCHES = ["sending", "dms", "agents"];
+// What an office can ask for, with `ask`.
+const QUESTIONS = ["state", "record", "look", "lookAll", "confirm", "claim", "finish", "result", "confirmResult", "switches", "setSwitch", "tidy", "report"];
 
 // What each kind of entry can say.
 const isOnOff = (value) => value === "on" || value === "off";
@@ -156,6 +158,28 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
 
   // Every method works on its own, without waiting for anything.
   const ledger = {
+    // A ledger belongs to the first office it meets, for good. If that one is
+    // lost, a new empty one mustn't take its place: it wouldn't know who had
+    // turned what off. Safe to repeat. A ledger that already holds something,
+    // but doesn't know whose it is, accepts nobody.
+    meet(office) {
+      if (!isText(office)) throw new Error("Not an office");
+      return db.together(() => {
+        const used = ["entries", "sends", "closed"].some((table) => db.get(`SELECT 1 FROM ${table} LIMIT 1`));
+        if (!used) db.run("UPDATE state SET office = ? WHERE office IS NULL", office);
+        return db.get("SELECT office FROM state").office === office;
+      });
+    },
+
+    // The only way an office asks for anything else. Whose ledger this is gets
+    // checked in the same step as the work, every time, so an office that was
+    // replaced can't carry on. Gives `{ answer }`, or `{ closed: true }`.
+    ask(office, name, input) {
+      if (!QUESTIONS.includes(name)) throw new Error("Not a question");
+      if (!isText(office) || db.get("SELECT office FROM state").office !== office) return { closed: true };
+      return { answer: this[name](...input) };
+    },
+
     // The restore number for new versions, and if a restore is unfinished.
     state: () => ({ restore: state().restore, restoring: !!state().restoring }),
 

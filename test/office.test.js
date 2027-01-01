@@ -30,7 +30,7 @@ function setup(t) {
   // question arrives, and `{ after }` before the answer comes back.
   const lose = {};
   const unreliable = new Proxy(ledger, {
-    get: (_, name) => async (...input) => {
+    get: (_, name, all) => name === "ask" ? async (...input) => ledger.ask.call(all, ...input) : async (...input) => {
       const wrong = lose[name] ?? lose.all;
       if (typeof wrong === "function") await wrong(...input);
       if (wrong === "question") throw new Error("Lost");

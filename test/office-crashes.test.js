@@ -38,7 +38,7 @@ async function setup(t) {
     s.db = openDatabase(join(dir, "ledger.db"));
     s.ledger = createLedger({ db: s.db, now, key: "fictional-test-key-".repeat(2) });
     const ledger = new Proxy(s.ledger, {
-      get: (target, name) => async (...args) => {
+      get: (target, name, all) => name === "ask" ? async (...args) => target.ask.call(all, ...args) : async (...args) => {
         const fault = s.faults[name];
         if (fault === "before") throw new Error("Question lost");
         const answer = target[name](...args);
