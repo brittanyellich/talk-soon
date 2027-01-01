@@ -229,7 +229,7 @@ We keep the time, and keyed hashes of the account and the address, for a day. De
 
 "A day" here is always the last 24 hours, so there's no rush at midnight.
 
-- **Each person:** 20 a day, DMs and emails together. The rest of theirs waits until there's room, without using up a try or a place in the run, so nobody else waits for them. Confirmation emails and the note to an old address have their own limits, above.
+- **Each person:** 20 a day, DMs and emails together. The rest of theirs waits until there's room, without using up a try or a place in the run, so nobody else waits for them. Waiting for this limit doesn't count as late on `/health`, but waiting for one of the site's limits below does. Confirmation emails and the note to an old address have their own limits, above.
 - **The whole site:** 300 DMs a day, or whatever `dmsPerDay` says. If that's missing or makes no sense, it's 300. At the limit, every DM waits, the same as when Bluesky says it can't send.
 - **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits.
 - **Waiting letters:** 500 for each account. The next one is saved in the person's own account as usual, but gets no reminder. The app gives reminders to the soonest letters first, and adds the rest on a later visit, once there's room.

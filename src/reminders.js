@@ -458,9 +458,10 @@ export function createReminders({
       // None of these use up a try, or a place in this run.
       const personFree = limits.personFree(waiting.did);
       if (personFree > now()) {
-        // All of theirs at once, rather than finding out again for each.
-        q("UPDATE deliveries SET next_try = ? WHERE did = ? AND status = 'pending' AND next_try < ?")
-          .run(personFree, waiting.did, personFree);
+        // All of theirs at once, rather than finding out again for each. They
+        // aren't late until there's room again, so they're due from then.
+        q("UPDATE deliveries SET next_try = max(next_try, ?), due = max(due, ?) WHERE did = ? AND status = 'pending'")
+          .run(personFree, personFree, waiting.did);
         continue;
       }
       const channelFree = limits.channelFree(waiting.channel);
@@ -1083,7 +1084,8 @@ export function createReminders({
            UNION ALL SELECT min(tell_at) FROM switches
            UNION ALL SELECT min(token_ends) FROM people WHERE confirmed = 0)`).get(paused()).at,
     // When the oldest reminder that hasn't gone out was due, whatever it's
-    // waiting for, or null. What was turned off doesn't count.
+    // waiting for, or null. What was turned off doesn't count. One that waited
+    // for its person's daily limit counts from when there was room again.
     oldestWaiting: () =>
       q(`SELECT min(at) AS at FROM (
            SELECT min(send_at) AS at FROM reminders WHERE done = 0

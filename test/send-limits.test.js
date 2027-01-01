@@ -406,3 +406,88 @@ test("being over the limit doesn't bring a later try forward", async () => {
     s.db.all("SELECT next_try FROM deliveries WHERE status = 'pending' ORDER BY next_try").map((r) => r.next_try),
     [NINE + DAY, NINE + 2 * DAY]);
 });
+
+// How /health sees it: late once the oldest has waited more than 30 minutes.
+const isLate = (s) => {
+  const oldest = s.reminders.oldestWaiting();
+  return oldest !== null && s.now - oldest > 30 * MINUTE;
+};
+
+test("someone over their own limit isn't late until 30 minutes after there's room", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 21);
+  await s.at(NINE);
+  assert.equal(s.sent(), 20);
+  await s.at(NINE + 31 * MINUTE);
+  assert.equal(isLate(s), false);
+  s.start();
+  await s.at(NINE + 23 * HOUR);
+  assert.equal(isLate(s), false);
+
+  // There's room, but it can't go out.
+  s.problem = refused({ early: true, wait: HOUR });
+  await s.at(NINE + DAY);
+  assert.equal(s.reminders.oldestWaiting(), NINE + DAY);
+  s.now = NINE + DAY + 30 * MINUTE;
+  assert.equal(isLate(s), false);
+  s.now += 1;
+  assert.equal(isLate(s), true);
+
+  s.problem = null;
+  await s.at(NINE + DAY + HOUR);
+  assert.equal(s.sent(), 21);
+  assert.equal(s.reminders.oldestWaiting(), null);
+});
+
+test("someone over their limit doesn't hide anyone else's late reminder", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.email(sam, "sam@example.com");
+  await s.add(robin, 0, 21);
+  await s.add(sam, 21, 22);
+  s.unlisted.add("sam@example.com");
+  await s.at(NINE);
+  assert.equal(s.sent(robin), 20);
+  assert.equal(s.sent(sam), 0);
+  s.now = NINE + 31 * MINUTE;
+  assert.equal(s.reminders.oldestWaiting(), NINE);
+  assert.equal(isLate(s), true);
+});
+
+test("over the limit, one of theirs that's stuck on its way is still late", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.add(robin, 0, 22);
+  await s.at(NINE);
+  const [stuck] = s.db.all("SELECT letter FROM deliveries WHERE status = 'pending' ORDER BY letter");
+  for (const [status, outcome] of [["sending", null], ["reporting", "pending"]]) {
+    s.db.run("UPDATE deliveries SET status = ?, outcome = ?, due = ?, next_try = ? WHERE letter = ?", status, outcome, NINE, NINE + DAY, stuck.letter);
+    s.db.run("UPDATE deliveries SET next_try = ? WHERE status = 'pending'", NINE + MINUTE);
+    await s.at(NINE + MINUTE);
+    assert.equal(s.reminders.oldestWaiting(), NINE, status);
+    s.now = NINE;
+  }
+});
+
+test("a reminder held back by the site's own limit is late, even for someone who just had room again", async () => {
+  const s = setup({ dmsPerDay: 20 });
+  await s.reminders.setDm(robin, true);
+  await s.reminders.setDm(sam, true);
+  await s.add(sam, 0, 1);
+  await s.add(robin, 1, 22);
+  await s.at(NINE);
+  s.now = NINE + 31 * MINUTE;
+  assert.equal(isLate(s), true, "the site's limit");
+
+  const t = setup({ dmsPerDay: 20 });
+  await t.reminders.setDm(robin, true);
+  await t.add(robin, 0, 21);
+  await t.at(NINE);
+  t.db.run("INSERT INTO sent_reminders (attempt, person, channel, sent) VALUES ('other', 'other', 'dm', ?)", NINE + HOUR);
+  t.db.run("UPDATE sent_reminders SET sent = ? WHERE rowid IN (SELECT rowid FROM sent_reminders WHERE person != 'other' LIMIT 19)", NINE + HOUR);
+  await t.at(NINE + DAY);
+  assert.equal(t.sent(), 20, "the site has no room, though robin does");
+  t.now = NINE + DAY + 31 * MINUTE;
+  assert.equal(isLate(t), true);
+});
