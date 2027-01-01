@@ -35,7 +35,8 @@ async function start(t) {
     return answer;
   } });
   s.db = openDatabase();
-  const create = () => createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
+  s.senders = createFakeSenders({ people: PEOPLE, now });
+  const create = () => createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: s.senders, appUrl: "http://localhost:1" });
   s.reminders = create();
   s.restart = () => (s.restarted = create());
   const server = await startApp({ reminders: s.reminders, signIn: createPretendSignIn(PEOPLE), admins: new Set(), clock: { now }, port: 0, hostUrl: "http://localhost:1",
@@ -344,6 +345,93 @@ test("a deletion we never heard back about ends what's waiting when the daily jo
   // One that starts after that isn't held up by the deletion that failed.
   s.counter = undefined;
   assert.equal((await s.api("PUT", "/api/dm", { on: true })).dm, true);
+});
+
+test("a deletion the daily job finishes counts after every later wait too", async (t) => {
+  const emailing = async (s, text) => {
+    const { send } = s.senders.email;
+    let go;
+    const sending = new Promise((started) => {
+      s.senders.email.send = (message) => send({ ...message, askLedger: async () => {
+        await message.askLedger();
+        if (message.text.includes(text)) await new Promise((done) => (started(), (go = done)));
+      } });
+    });
+    const asking = s.api("PUT", "/api/email", { email: "robin@example.com" });
+    asking.catch(() => {});
+    await sending;
+    return { asking, go };
+  };
+  // Each gives what was asked for, once it's waiting, and how to let it go on.
+  const waits = {
+    "checking their chat settings": async (s) => {
+      let go;
+      const asked = new Promise((started) => { s.senders.dm.canSend = () => (started(), new Promise((done) => (go = () => done(true)))); });
+      const asking = s.api("PUT", "/api/dm", { on: true });
+      asking.catch(() => {});
+      await asked;
+      return { asking, go };
+    },
+    "saving their new address": async (s) => {
+      const held = hold(s, ({ kind }) => kind === "address");
+      const asking = s.api("PUT", "/api/email", { email: "robin@example.com" });
+      asking.catch(() => {});
+      await held.started;
+      return { asking, go: held.go };
+    },
+    "telling their old address": (s) => emailing(s, "We won't send letter reminders to this address"),
+    "sending the link to their new address": (s) => emailing(s, "Confirm this address"),
+    "saving an agent's letter": async (s) => {
+      let go, started;
+      const saving = new Promise((done) => (started = done));
+      const waiting = new Promise((done) => (go = done));
+      const asking = runTool({
+        name: "create_letter", did: robin, reminders: s.reminders, now: s.now, appUrl: "http://localhost:1",
+        input: { id: "6f1c1a52-8f0e-4c57-9d3e-0d8a51b7c001", text: "Made-up words", opens_on: june, time_zone: zone },
+        call: async (_, name, input) => {
+          const answer = await s.call(name, input);
+          if (/applyWrites|createRecord|putRecord/.test(name)) started(), await waiting;
+          return answer;
+        },
+      });
+      asking.catch(() => {});
+      await saving;
+      return { asking, go };
+    },
+  };
+  for (const [what, begin] of Object.entries(waits)) {
+    const s = await start(t);
+    await s.write();
+    await s.api("PUT", "/api/email", { email: "old@example.com" });
+    s.db.run("UPDATE people SET confirmed = 1, token = NULL, token_ends = NULL");
+    s.loses = "record";
+    await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
+    s.loses = undefined;
+    const before = s.senders.outbox().length;
+    const { asking, go } = await begin(s);
+    const told = s.senders.outbox().length - before;
+    assert.equal(told, what.startsWith("sending the link") ? 1 : 0, what); // The old address, before the deletion was done.
+    await s.reminders.settleChanges();
+    assert.deepEqual(s.db.all("SELECT * FROM reminders"), [], what);
+    // The agent's letter is in their own account by now, so it isn't refused. They
+    // come back before it's done, and it still gets no reminder.
+    const byAgent = what.includes("agent");
+    if (byAgent) await s.api("PUT", "/api/dm", { on: true });
+    go();
+    if (byAgent) {
+      await asking;
+      assert.equal((await s.letters.list()).length, 2);
+      assert.deepEqual(s.db.all("SELECT * FROM reminders"), []);
+      await s.api("DELETE", "/api/me");
+    }
+    else await assert.rejects(asking, { status: 409 }, what);
+    for (const table of ["people", "reminders", "deliveries"]) assert.deepEqual(s.db.all(`SELECT * FROM ${table}`), [], `${what}: ${table}`);
+    assert.equal(s.senders.outbox().length, before + told, what);
+    // What they ask for after that works.
+    s.hold = undefined;
+    s.senders.dm.canSend = async () => true;
+    assert.equal((await s.api("PUT", "/api/dm", { on: true })).dm, true, what);
+  }
 });
 
 test("two deletions at once: nothing gets in until both are done", async (t) => {

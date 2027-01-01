@@ -192,7 +192,12 @@ export function createReminders({
   // older, because nobody has seen the answer yet.
   const deleting = new Map();
   const during = async (did, work) => {
-    const request = { did, stopped: new Set(deleting.has(did) ? ["account"] : []) };
+    const stopped = new Set(deleting.has(did) ? ["account"] : []);
+    // To ask after every wait. An account being deleted ends everything: "account"
+    // is when they ask for that, and "deleted" is when it's done. The daily job can
+    // do that too, much later.
+    const undone = (...what) => ["account", "deleted", ...what].some((w) => stopped.has(w));
+    const request = { did, stopped, undone };
     waiting.add(request);
     try {
       return await work(request);
@@ -942,7 +947,7 @@ export function createReminders({
             "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",
           );
         // Checking takes a moment. A newer "off" or a deletion wins.
-        if (on && ["account", "delivery", "dm"].some((what) => request.stopped.has(what)))
+        if (on && request.undone("delivery", "dm"))
           throw changedMeanwhile();
         await change({ did, kind: "dm", value: on ? "on" : "off", version });
         return settings(did);
@@ -976,7 +981,7 @@ export function createReminders({
         let before = null; // The confirmed address this replaces.
         // Everything here waits for something. Turning delivery off or deleting the
         // account meanwhile ends it, even if they've turned it on or come back since.
-        const stoppedBy = (...what) => ["account", "delivery", ...what].some((w) => request.stopped.has(w));
+        const stoppedBy = (...what) => request.undone("delivery", ...what);
         const ended = (...what) => person(did)?.delivery !== 1 || stoppedBy(...what);
         const version = await choices.version();
         if (stoppedBy("email")) throw changedMeanwhile();
@@ -1013,8 +1018,7 @@ export function createReminders({
               key: `changed/${hash(token)}`,
               to: before,
               counted: counted.note,
-              // `deleted` is for a deletion from before this, saved here since.
-              allowed: () => !ended("deleted"),
+              allowed: () => !ended(),
               email: designs.changed,
               text: "Your Talk Soon email address was changed. We won't send letter reminders to this address anymore.",
             });
@@ -1033,7 +1037,16 @@ export function createReminders({
         } catch (error) {
           if (error?.status) throw error;
           note(`email: couldn't send a confirmation (${error?.code ?? (error?.stopped ? "stopped" : "no clear answer")})`);
-          if (error?.stopped) throw changedMeanwhile();
+          if (error?.stopped) {
+            // A deletion that was settled just now keeps what's newer than it. We're
+            // about to refuse this address, so it can't stay.
+            if (request.undone() && person(did)?.token === hash(token))
+              together(() => {
+                makes.address({ did })();
+                q("DELETE FROM people WHERE did = ? AND dm = 0 AND delivery = 1").run(did); // Nothing else was chosen.
+              });
+            throw changedMeanwhile();
+          }
           if (error?.final) throw new ReminderError(409, "We couldn't send an email to that address. Check it for typos, or try a different one.");
           if (error?.refused) throw cantEmail();
           throw new ReminderError(503, "We're not sure your confirmation email was sent. Check your inbox, and try again if it isn't there in a few minutes.");
