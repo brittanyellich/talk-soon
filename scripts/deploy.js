@@ -124,7 +124,7 @@ async function checkAgain({ root, run, settings, files }, { commit, build }) {
   };
   const same = await git("rev-parse", "HEAD") === commit && await git("status", "--porcelain") === ""
     && isDeepStrictEqual(readFiles(root), files) && fingerprint(root) === build;
-  if (!same) throw stop("Something in this folder changed after it was checked. Start again with a new download.");
+  if (!same) throw stop("Something in this folder changed after it was checked. Don't try again yet. Delete the token, keep this folder, and find out what changed first.");
 }
 
 // What the two kinds of deploy do differently. Each gets the names of the

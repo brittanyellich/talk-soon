@@ -432,7 +432,7 @@ test("what's uploaded is what was checked, even if something changes during the 
   const settings = (s) => writeFileSync(join(s.root, "wrangler.live.jsonc"), readFileSync(join(s.root, "wrangler.live.jsonc"), "utf8").replace('"workers_dev": false', '"workers_dev": true'));
   // The second time it's asked, unlike the first.
   const later = (first, second) => (s) => (s.ran.filter(({ name }) => name === s.ran.at(-1).name).length > 1 ? second : first);
-  const isChanged = /^Something in this folder changed after it was checked\./;
+  const isChanged = /^Something in this folder changed after it was checked\. Don't try again yet\. Delete the token, keep this folder, and find out what changed first\.\n\nNothing was uploaded\.$/;
   for (const again of [false, true]) {
     const makesKeys = [];
     for (const change of [write("dist/worker.js", "rebuilt"), write("dist/extra.js", "x"), (s) => rmSync(join(s.root, "dist/worker.js")), settings, write("wrangler.jsonc", "{}"), write("release-kind", "restore\n")]) {
