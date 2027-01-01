@@ -41,6 +41,7 @@ Agents are hidden and refused until they can connect online. To try the agent to
 - `src/emails.js`: the words and design of each email. `npm run emails` makes a page showing them all
 - `public/pretend.js` and `src/pretend.js`: the made-up sign-in and the test controls, kept apart from the app
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in. `npm run real` uses it in place of the made-up one. So far it has only been tested with made-up accounts
+- `src/limits.js`: limits on requests, sign-ins and confirmation emails. Nothing uses them yet
 - `src/shared/permissions.js`: what the app asks an account host for
 - `src/fake-host.js` and `src/senders.js`: stand-ins for the account host, Bluesky DMs and email
 
