@@ -50,6 +50,7 @@ const senders = createFakeSenders({
 const cannotSend = process.argv.includes("--cannot-send");
 const { ledger, clear: clearLedger } = openLocalLedger({ file: `${DATA}/ledger.db`, now: clock.now });
 const reminders = createReminders({
+  startOn: true,
   ledger,
   db: openDatabase(`${DATA}/reminders.db`),
   now: clock.now,

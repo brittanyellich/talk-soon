@@ -76,6 +76,8 @@ test("looking someone up never follows a redirect, for every kind of request we 
 // it as a setting, and handing it to refuseRedirects.
 const ownRequests = (source) => {
   const code = source.replace(/^\s*\/\/.*$/gm, "").replaceAll("refuseRedirects(fetch)", "")
+    // The library that connects our own account. `calmly` uses refuseRedirects.
+    .replace("    fetch: calmly,\n    safeFetch: calmly,\n", "")
     .replace(/\bfunction \w+\(\{[^()]*\}\)/g, (settings) => settings.replace(/(?<=[{,]\s*)fetch(?=\s*[,}])/g, ""));
   return [
     ...(code.match(/.*\bfetch\b.*/g) ?? []),

@@ -4,6 +4,8 @@ import { use } from "./database.js";
 import { TestLedger, useLedgers } from "./local-ledger.js";
 import { tests } from "./node-test.js";
 import "../database.test.js";
+import "../dm-account.test.js";
+import "../dm-sender.test.js";
 import "../ledger.test.js";
 import "../reminders.test.js";
 

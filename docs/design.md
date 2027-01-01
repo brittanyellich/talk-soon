@@ -63,12 +63,40 @@ It stores:
 | people | DID, delivery on or off, DM on or off, email address if given, whether it's confirmed. When the address was given. An address nobody confirms is deleted after 24 hours. |
 | reminders | DID, letter key, whether it's finished. The date, time zone and when to send are kept only while it's waiting. |
 | deliveries | DID, letter key, channel, status, tries |
+| dm_account | Talk Soon's own Bluesky sign-in, encrypted |
+| waits | a channel whose service can't send for now, until when, and why |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
 A reminder is finished once its letter is due, or when the person turns that letter's reminder off. The date is then deleted. The letter key stays so the reminder can't be set again by accident. Test letters also keep their send time, to show in the admin's list.
 
 If someone has delivery off, or has no DM or confirmed email turned on, the server keeps no letter dates for them. When they confirm an address, the app adds their future letters. If they confirm in a browser where they aren't signed in, that happens the next time they open the app, so the confirmation page has to say so.
+
+### Pausing for everyone
+
+Two switches stop sending for everyone: one for everything, one only for DMs. A new site starts with both off.
+
+- **Pausing** is saved in the office first. From then on nothing more is handed to Bluesky or the email provider, even something the ledger had already allowed. It works even if the ledger can't be asked, and the ledger is told once it can be. A message already handed over can't be called back.
+- **Turning on** goes the other way: the office only does it once the ledger has answered. If anything goes wrong, it stays paused.
+- Every change has a number that goes up, and the ledger ignores any that aren't newer. So turning on can't arrive late and undo a newer pause.
+- A message notes the numbers when it starts. If they're different at the last check, it isn't sent, even if everything is on again. It goes out on a later try.
+- If the office and the ledger ever disagree, it's paused until an admin turns it on again.
+- `FORCE_OFF` is a setting that pauses everything from outside the app. It stays paused after that's removed.
+
+While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
+
+### If a database is lost
+
+There are two: the main one (the office), and a small one (the ledger) that remembers what was turned off, deleted or sent. Nothing goes out unless both agree.
+
+They belong together. The office makes a random ID for itself, and the ledger keeps the first one it meets, for good. The ledger checks that ID every time it's asked anything.
+
+- **A new, empty office** can't take over an existing ledger. It wouldn't know who had turned what off.
+- **A new ledger** can't take in an office that had another one before, for the same reason.
+
+In both cases the site stays closed: nobody can sign in or change anything, and nothing is sent. Letters are safe, because they're in people's own accounts. Nothing in the app can open it again. If both are new, it opens normally, with sending off.
+
+This doesn't cover putting back an older copy of the same office.
 
 ### Turning delivery off
 
@@ -99,14 +127,29 @@ An outside service can accept a message and then fail to tell us, so no design c
 3. If there's no clear answer, or the app stops partway, we look for the message: right away, 10 minutes later, and an hour after that. For a DM, we look in the app account's own conversation. Cloudflare has no way to look up an email, so those go straight to "not sure" once the looks are used up.
 4. If we find it, it's marked sent. If we don't, it's marked "not sure" and never sent again, because not finding a message doesn't prove it wasn't sent. So a crash at the wrong moment can lose a nudge, but not repeat one. The letter still shows as arrived in the app.
 5. Only a clear refusal is tried again. Each attempt has its own ID, so a late answer can't change a newer one.
-6. After downtime, everything due goes out once, late.
+6. If a service can't send anything for now, such as at its daily limit, everything on that channel waits for as long as the sender says: at least a minute, at most a day. It doesn't use up a try, the reason is saved, and the other channel carries on.
+7. After downtime, everything due goes out once, late.
 
 ### Bluesky DM
 
-- It needs an app account signed in with chat access. That's a credential on the server, so it needs a separate decision.
-- `getConvoAvailability` says whether the app account can message the person. The app checks when they turn DMs on, and says so if not. The person's chat setting can be everyone, people they follow, or no one.
-- `getConvoForMembers` then `sendMessage`. `MessagesDisabled`, `NotFollowedBySender` and `BlockedActor` are final: don't retry, show it in the app.
-- Not known yet: sending limits for a new app account, and how often its DMs land in "requests". Needs a live test with approval.
+DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. So far both have only been tested with a made-up account host and chat service, and nothing uses them yet.
+
+- **Connecting it:** an admin signs in to the account at its own host and says yes. We ask for four chat methods and nothing else, so this can't post, follow anyone or change the profile. It can read the account's conversations, because that's how we check if a message went out.
+- **Keeping it:** the sign-in is saved encrypted, with a key that isn't in the database. It's renewed when it's about to end. If a renewal's answer gets lost, that sign-in is used up, and an admin has to connect the account again.
+- **Can we message them?** `getConvoAvailability` says so, without starting a conversation. The app checks when someone turns DMs on, and tells them if not.
+- **Sending:** find the conversation, renew and sign everything, ask the ledger, check that it's still wanted, then send, with no waiting in between.
+- **Did it go out?** We look in our conversation with them for our own message with that letter's link.
+- **If DMs are switched off,** nothing is asked of Bluesky, not even to renew.
+
+| Answer | What happens |
+|---|---|
+| Accepted, with a message ID | Sent |
+| This person blocked us, doesn't allow it or can't be found | Failed, and not tried again |
+| Slow down, our sign-in isn't accepted, or Bluesky can't be reached before the message is handed over | Not sent. All DMs wait |
+| Any other clear no, such as a 403, which may be about this person | Not sent, and tried again later |
+| A server error or no answer after the message is handed over | "Not sure": we look for it, and never send it again |
+
+Not known yet: sending limits for a new account, and how often its DMs land in "requests". Needs a live test with approval.
 
 ### Email
 

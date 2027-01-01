@@ -36,7 +36,7 @@ async function start(t, { space = true, canSend = true } = {}) {
   const senders = canSend ? createFakeSenders({ people: PEOPLE, now }) : {};
   const logged = [];
   const log = (...parts) => logged.push(parts.join(" "));
-  const reminders = createReminders({ ledger: openLocalLedger({ now }).ledger, db: openDatabase(join(dir, "r.db")), now, senders, appUrl: "http://localhost:1", log });
+  const reminders = createReminders({ startOn: true, ledger: openLocalLedger({ now }).ledger, db: openDatabase(join(dir, "r.db")), now, senders, appUrl: "http://localhost:1", log });
   // Tests swap this to make the account host misbehave.
   const s = { time, host, senders, reminders, logged, dir, callHost: host.call };
   const server = await startApp({

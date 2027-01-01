@@ -20,7 +20,7 @@ async function sign(key, body, head = {}) {
   return `${text}.${Buffer.from(await key.sign(new TextEncoder().encode(text))).toString("base64url")}`;
 }
 
-async function setup(t) {
+async function setup(t, { ledger } = {}) {
   let now = Date.parse("2026-12-31T20:00:00Z");
   const keys = { [ROBIN]: await Secp256k1Keypair.create(), [SAM]: await P256Keypair.create() };
   const identity = {
@@ -32,7 +32,7 @@ async function setup(t) {
   };
   const db = openDatabase();
   const clock = { now: () => now };
-  const reminders = createReminders({ ledger: openLocalLedger({ now: clock.now }).ledger, db, now: clock.now, senders: createFakeSenders({ people: [], now: clock.now }), appUrl: "http://127.0.0.1:1" });
+  const reminders = createReminders({ startOn: true, ledger: ledger ?? openLocalLedger({ now: clock.now }).ledger, db, now: clock.now, senders: createFakeSenders({ people: [], now: clock.now }), appUrl: "http://127.0.0.1:1" });
   const sessions = createSessions({ db, now: clock.now, service: SERVICE, identity });
   let id = 0;
   const token = (did = ROBIN, change = {}, { key = keys[did], head } = {}) => {
@@ -158,8 +158,8 @@ test("changes that need a new proof", () => {
 
 // The address has to be known first, so each test has its own port.
 let port = 4390;
-async function app(t, { invited = new Set([ROBIN, SAM]) } = {}) {
-  const parts = await setup();
+async function app(t, { invited = new Set([ROBIN, SAM]), ledger } = {}) {
+  const parts = await setup(t, { ledger });
   const origin = `http://127.0.0.1:${++port}`;
   const server = await startApp({
     reminders: parts.reminders, admins: new Set([SAM]), clock: parts.clock, port,
@@ -322,4 +322,16 @@ test("looking someone up only goes to public addresses, stays small, and won't b
   await assert.rejects(identity.person(ROBIN), /Wrong DID/);
   pages[`https://plc.directory/${ROBIN}`] = " ".repeat(70_000);
   await assert.rejects(identity.person(ROBIN), /too large/);
+});
+
+test("with another office's ledger, nobody can sign in, and the page still loads", async (t) => {
+  const { ledger } = openLocalLedger({ now: () => Date.parse("2026-12-31T20:00:00Z") });
+  ledger.meet("another office");
+  const { call, token } = await app(t, { ledger });
+  for (const [method, path, input] of [["POST", "/api/sign-in", { who: "robin.test" }], ["POST", "/api/session", { token: await token() }], ["GET", "/api/settings"]]) {
+    const { status, body, cookie } = await call(method, path, { input, as: ROBIN });
+    assert.deepEqual([status, cookie], [503, null], path);
+    assert.match(body.message, /closed while we fix something/);
+  }
+  assert.equal((await call("GET", "/")).status, 200);
 });
