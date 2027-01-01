@@ -615,6 +615,8 @@ function reminderChoices({ api }, settings) {
   update();
   return {
     node: el("fieldset", {}, el("legend", {}, "How should we tell you?"),
+      // We can't tell who it was about, so everyone sees it.
+      settings.reopened && el("p", {}, `We lost our reminder settings on ${showDate(localDate(settings.reopened, zone))}, so please choose yours again. Check your letters too: a reminder you turned off before then may be back on.`),
       can.dm && el("label", { class: "check" }, dm, "Bluesky DM"),
       can.email && el("label", { class: "check" }, email, "Email"),
       box,
@@ -1029,7 +1031,7 @@ function switchList({ api, switches }) {
     if (on && !isOn) error.textContent = "It didn't turn on, so it's still off. Try again in a moment.";
     else say(`${SWITCH[name][0]}: ${isOn ? "on" : "off"}.`);
   });
-  const row = ([name, { on, number, saved, forced }]) => el("li", {},
+  const row = ([name, { on, number, saved, forced, until }]) => el("li", {},
     el("strong", {}, `${SWITCH[name][0]}: ${on ? "on" : "off"}`),
     el("p", {}, SWITCH[name][on ? 2 : 1]),
     !on && !saved && el("p", {}, "It's off here, but not fully saved yet. We'll keep trying."),
@@ -1037,7 +1039,8 @@ function switchList({ api, switches }) {
     forced && el("p", {}, `FORCE_OFF is set in Cloudflare, so it can't be turned on here. ${saved
       ? "The pause is saved. Sending stays off after you remove FORCE_OFF."
       : "Don't remove FORCE_OFF until this page says the pause is saved."}`),
-    forced
+    until && el("p", {}, `The main database was lost and replaced, and it had today's limits on sending. So this stays off until ${moment(until)}.`),
+    forced || until
       ? null
       : el("button", { id: `switch-${name}`, class: "quiet", type: "button", "aria-label": `Turn ${on ? "off" : "on"}: ${SWITCH[name][0]}`, onclick: flip(name, !on, number) }, on ? "Turn off" : "Turn on"));
   const show = (items) => list.replaceChildren(...Object.entries(items).map(row));

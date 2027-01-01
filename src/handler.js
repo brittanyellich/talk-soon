@@ -303,6 +303,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
         // Before checking a proof, because that asks another server.
         await limits?.account(did, request.method, path, input);
         await signIn.prove?.(request, did, path, input);
+        await reminders.remember(did);
+        // After everything that waits.
         if (undoneBy(route, input).some((what) => stopped.has(what)))
           throw changedMeanwhile();
         return routes[route](did, input);

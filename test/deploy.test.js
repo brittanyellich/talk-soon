@@ -457,6 +457,11 @@ test("--again stops if a deploy wouldn't close Admin", async (t) => {
   }
 });
 
+test("--again stops if a deploy wouldn't remove the setting that replaces a lost office", async (t) => {
+  const { after } = await refuses(t, { again: true, says: { list: good(listOf([...KEYS, "REOPEN_WITH_OFFICE"])) } }, /^REOPEN_WITH_OFFICE is saved as a secret.*Delete it in Cloudflare/);
+  assert.deepEqual(after, ALL.slice(0, 5));
+});
+
 test("looking only reads, and doesn't follow a redirect", async (t) => {
   const asked = [];
   let answer = Response.json({ errors: [{ code: 10000, message: "Authentication error" }, null, { code: "x" }] }, { status: 401 });

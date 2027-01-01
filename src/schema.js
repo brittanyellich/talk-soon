@@ -119,6 +119,18 @@ export const STEPS = [
    CREATE INDEX deliveries_turn ON deliveries (turn);`,
 ];
 
+// Whether this is a new office that has never been used. Every table has to be
+// empty, including any added later, except for these:
+//   schema_steps  which steps have run
+//   times         a closed site has an alarm too
+//   office        one row, which has to be as it started
+export function isUnused(db) {
+  const tables = db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map(({ name }) => name)
+    .filter((name) => !/^(sqlite_|_cf_)/.test(name) && !["schema_steps", "times", "office"].includes(name));
+  const { restore, count, accepted } = db.get("SELECT restore, count, accepted FROM office");
+  return restore === 0 && count === 0 && accepted === 0 && tables.every((name) => !db.get(`SELECT 1 FROM "${name}" LIMIT 1`));
+}
+
 // A newer number than ours is fine: it means we've gone back a version.
 export function prepareSchema(db, steps = STEPS) {
   db.exec("CREATE TABLE IF NOT EXISTS schema_steps (step INTEGER PRIMARY KEY) STRICT;");

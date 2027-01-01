@@ -39,4 +39,6 @@ export const LEDGER_STEPS = [
    ALTER TABLE state ADD COLUMN office TEXT;`,
   `-- Goes up with every change, so an older one that arrives late is ignored.
    ALTER TABLE switches ADD COLUMN number INTEGER NOT NULL DEFAULT 0;`,
+  `-- When this ledger last got a new, empty office in place of a lost one.
+   ALTER TABLE state ADD COLUMN reopened INTEGER;`,
 ];

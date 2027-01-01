@@ -85,7 +85,7 @@ test("settings that aren't on the list fail", () => {
 });
 
 test("a deploy can't set what's only for the dashboard", () => {
-  for (const key of ["FORCE_OFF", "ADMIN_OPEN_ON"])
+  for (const key of ["FORCE_OFF", "ADMIN_OPEN_ON", "REOPEN_WITH_OFFICE"])
     for (const value of ["", "2027-02-01"]) refuses((c) => { c.vars[key] = value; }, new RegExp(`${key} is only set in the dashboard`));
 });
 

@@ -155,6 +155,8 @@ export function createSwitches({ db, now, ask, forceOff = () => undefined, start
           saved: !!other && agrees(name, other) && get(name).tell_at === null,
           changed: other?.changed ?? null,
           forced: other?.forced || isForced(name),
+          // For a day after a lost office was replaced, it can't be turned on.
+          until: other?.until ?? null,
         }];
       }));
     },

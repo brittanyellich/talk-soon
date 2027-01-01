@@ -5,6 +5,10 @@
 //   paused   still paused, and nothing goes out
 //   forced   with FORCE_OFF=sending
 //   after    without it again. Off until it's turned on, then the rest goes out
+//   lost     with an empty main database: closed, and nothing changes
+//   back     with the real one again: everything still works
+//   named    the empty one takes over, with what people turned off
+//   old      the real one comes back after that: closed
 //
 // "first" takes more than five minutes, because that's how long a test letter
 // takes to arrive.
@@ -67,6 +71,8 @@ async function nothingGoesOut(name, before) {
 }
 // One DM was partway, and one confirmation email was asked for.
 const BEFORE = "dm,email";
+
+const LATER = { letter: "3kabcdefghij4", opensOn: "2099-06-30", timeZone: "UTC" };
 
 const steps = {
   async first() {
@@ -136,6 +142,42 @@ const steps = {
     for (let i = 0; i < 12; i++) tries.push((await ask("POST", "/api/sign-in", { who: "nobody.example.com" })).status);
     check("too many sign-ins", tries[0] === 403 && tries.at(-1) === 429, tries.join());
     check("but not from another address", (await ask("POST", "/api/sign-in", { who: "nobody.example.com" }, { headers: { "cf-connecting-ip": "192.0.2.2" } })).status === 403);
+  },
+  async lost() {
+    const before = await sent();
+    check("the page is still there", (await ask("GET", "/")).status === 200);
+    for (const path of ["/api/settings", "/api/reminders", "/api/admin"]) check(`${path} is closed`, (await ask("GET", path)).status === 503);
+    check("nobody can sign in", (await ask("POST", "/api/session", { token: await made("proof") })).status === 503);
+    await nothingGoesOut("while it's closed", before);
+  },
+  async back() {
+    await signIn();
+    const settings = await fine("settings", ask("GET", "/api/settings"));
+    check("they're as they were", settings?.dm === true && settings.email === "robin@example.com", JSON.stringify(settings));
+    check("sending is still on", (await switches())?.sending.on === true);
+    await fine("a reminder", ask("PUT", "/api/reminder", LATER));
+    await fine("turning it off", ask("PUT", "/api/reminder/on", { ...LATER, on: false }));
+    await fine("turning delivery off", ask("PUT", "/api/delivery", { on: false }));
+  },
+  async named() {
+    const before = await sent();
+    await signIn();
+    const now = await switches();
+    check("everything is off", isPaused(now) && now.sending.forced && now.dms.on === false, JSON.stringify(now));
+    check("for a day", now?.sending.until > Date.now() + 23 * 60 * 60_000, JSON.stringify(now));
+    const settings = await fine("settings", ask("GET", "/api/settings"));
+    check("delivery is still off, and nothing else is there", settings?.delivery === false && !settings.dm && settings.email === null, JSON.stringify(settings));
+    await fine("delivery on", ask("PUT", "/api/delivery", { on: true }, { proof: true }));
+    // Our own account's sign-in was lost too.
+    await fine("asking to connect", ask("POST", "/api/admin/dm-account/connect", {}, { proof: true }));
+    await fine("connecting", ask("POST", "/api/admin/dm-account/finish", JSON.parse(await made("yes")), { proof: true }));
+    check("DMs can be chosen once sending is on", (await ask("PUT", "/api/dm", { on: true }, { proof: true })).status === 503);
+    await nothingGoesOut("after it took over", before);
+  },
+  async old() {
+    const before = await sent();
+    check("nobody can sign in", (await ask("POST", "/api/session", { token: await made("proof") })).status === 503);
+    await nothingGoesOut("from the old one", before);
   },
 };
 await steps[step]();

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { compareVersions } from "./ledger.js";
+import { isUnused } from "./schema.js";
 
 // The main database's side of the ledger. It gives every change a version,
 // saves it in both places in the right order, and settles what was interrupted.
@@ -18,7 +19,7 @@ const tryLater = (message) => Object.assign(new Error(message), { status: 503, c
 const versionOf = (row) => [row.restore, row.count];
 
 // `opened` runs once the ledger has let us in, before anything else can happen.
-export function createChoices({ db, now, ledger, opened = async () => {} }) {
+export function createChoices({ db, now, ledger, opened = async () => {}, log = () => {} }) {
   // Waits a few seconds for the ledger. Throws if it doesn't answer, which
   // doesn't mean it did nothing.
   async function within(question) {
@@ -49,6 +50,7 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
   // before a restore. If not, it answers nobody and sends nothing. Only we can
   // change that: nothing here does.
   let checked;
+  let reopenedAt = null;
   const ready = () => (checked ??= check().catch((error) => {
     checked = undefined;
     throw error;
@@ -58,16 +60,28 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     db.run("UPDATE office SET id = ? WHERE id IS NULL", randomBytes(16).toString("hex"));
     // Once accepted, never again: a ledger that doesn't know us has been lost,
     // along with what people turned off.
-    if (!office().accepted) {
-      if ((await within(() => ledger.meet(office().id))) !== true) throw closed();
-      db.run("UPDATE office SET accepted = 1");
+    const isNew = !office().accepted;
+    const empty = isUnused(db);
+    if (isNew && (await within(() => ledger.meet(office().id, { empty }))) !== true) {
+      nameIt(empty);
+      throw closed();
     }
-    const { restore, restoring } = await ask("state");
-    // A new database starts with a new ledger.
-    if (restore === 1 && !restoring) db.run("UPDATE office SET restore = 1 WHERE restore = 0");
-    if (restoring || restore !== office().restore) throw closed();
+    const { restore, restoring, reopened } = await ask("state");
+    if (restoring) throw closed();
+    // A new database starts with a new ledger, or takes over a lost one's. Both
+    // are saved together, so it can't be let in with the wrong number.
+    db.run("UPDATE office SET accepted = 1, restore = iif(restore = 0 AND ?, ?, restore)", restore === 1 || (isNew && empty) ? 1 : 0, restore);
+    if (restore !== office().restore) throw closed();
+    reopenedAt = reopened;
     await opened();
   }
+  // Says which office this is, so that we can name it if the other one is lost.
+  // At most once a day: a closed site asks the ledger again for every visitor.
+  const nameIt = (empty) => {
+    if (!empty || db.get("SELECT 1 FROM times WHERE name = 'named' AND at > ?", now() - DAY)) return;
+    db.run("INSERT INTO times (name, at) VALUES ('named', ?) ON CONFLICT (name) DO UPDATE SET at = excluded.at", now());
+    log(`This ledger belongs to another office. This one is new and empty: ${office().id}`);
+  };
   const closed = () => Object.assign(tryLater("Talk Soon is closed while we fix something. Your letters are safe in your account."), { closed: true });
 
   const next = () => versionOf(db.get("UPDATE office SET count = count + 1 RETURNING restore, count"));
@@ -92,7 +106,7 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
           ON CONFLICT (did, item, kind) DO UPDATE SET restore = excluded.restore, count = excluded.count,
             value = excluded.value, noted = excluded.noted, saved = excluded.saved`,
           did, item ?? "", kind, ...version, typeof value === "string" ? value : "", noted ? 1 : 0, now());
-      if (noted) later("confirm", { ...about({ did, item, kind }), version, restore: version[0] });
+      if (noted) later("confirm", { ...about({ did, item, kind }), version, restore: office().restore });
       return true;
     });
 
@@ -165,6 +179,13 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
       const { restore, restoring } = await ask("state");
       return restoring || restore !== office().restore;
     },
+    // When this office took over from a lost one, or null.
+    reopened: () => reopenedAt,
+    // For an office that took over from a lost one: what the ledger still has
+    // about these, in the same order. Any other office has it all already.
+    lookBack: async (list) => (office().restore > 1 ? ask("lookAll", list.map(about)) : list.map(() => null)),
+    // Saves one of those here, as it was. Not if it's been changed since.
+    takeBack: (thing, { value, version }, apply) => save({ ...thing, value, version, apply }, true),
     // For a new change. Taken before waiting for anything else, so the order
     // people asked in is the order that counts.
     async version() {

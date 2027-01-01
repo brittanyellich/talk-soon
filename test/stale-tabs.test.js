@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runTool } from "../src/agent-tools.js";
+import { createChoices } from "../src/choices.js";
 import { createFakeHost } from "../src/fake-host.js";
 import { openLocalLedger } from "../src/local-ledger.js";
 import { openDatabase } from "../src/node-database.js";
 import { PEOPLE } from "../src/people.js";
 import { createPretendSignIn } from "../src/pretend.js";
 import { createReminders } from "../src/reminders.js";
+import { prepareSchema } from "../src/schema.js";
 import { createFakeSenders } from "../src/senders.js";
 import { startApp } from "../src/server.js";
 import { askForReminder, createLetters } from "../src/shared/letters.js";
@@ -34,6 +36,7 @@ async function start(t) {
     if (s.loses === name) throw new Error("No answer"); // It did it, but we don't hear.
     return answer;
   } });
+  s.ledger = ledger;
   s.db = openDatabase();
   const create = () => createReminders({ startOn: true, db: s.db, now, ledger: slow, senders: createFakeSenders({ people: PEOPLE, now }), appUrl: "http://localhost:1" });
   s.reminders = create();
@@ -290,6 +293,34 @@ test("a tab from before someone deleted their account can't bring anything back"
   // A new letter still gets its reminder.
   await s.write();
   assert.deepEqual((await s.have()).sort(), [june, june, july]);
+});
+
+test("the ledger is never asked about the scrambled note, as if it were a person", async (t) => {
+  const s = await start(t);
+  await s.write();
+  await s.api("DELETE", "/api/me");
+  await s.api("PUT", "/api/dm", { on: true });
+  assert.equal(s.db.all("SELECT * FROM choices WHERE kind = 'reread'").length, 1);
+  // Only when something isn't confirmed does the daily job ask about everyone.
+  s.ledger.confirm = () => { throw new Error("No answer"); };
+  await s.api("PUT", "/api/dm", { on: false });
+  const asked = [];
+  const { lookAll } = s.ledger;
+  s.ledger.lookAll = (list) => (asked.push(...list), lookAll.call(s.ledger, list));
+  await s.reminders.settleChanges();
+  assert.deepEqual([...new Set(asked.map(({ did }) => did))], [robin]);
+});
+
+test("an older note never replaces a newer one", () => {
+  const db = openDatabase();
+  prepareSchema(db);
+  const choices = createChoices({ db, now: () => 1, ledger: {} });
+  const note = () => { const { restore, count } = choices.get(robin, "letter", "reread"); return [restore, count]; };
+  for (const [version, kept] of [[[1, 5], [1, 5]], [[1, 4], [1, 5]], [[2, 1], [2, 1]], [[1, 9], [2, 1]], [[2, 2], [2, 2]]]) {
+    choices.mark(robin, "letter", version);
+    assert.deepEqual(note(), kept);
+  }
+  db.close();
 });
 
 test("an account deletion that's still being saved counts too", async (t) => {
