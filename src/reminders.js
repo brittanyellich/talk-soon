@@ -143,6 +143,12 @@ export function createReminders({
   const wanted = (did) => CHANNELS.some((channel) => addressOf({ did, channel }));
   // Whether one of those works here.
   const reachable = (did) => CHANNELS.some((channel) => senders[channel] && addressOf({ did, channel }));
+  // A DM that failed can still come back for a day (see canComeBack). Once it's
+  // turned off, or the letter is read or deleted, it can't, even if that changes
+  // again. Its refusals still count: they may be about our own account.
+  const neverAgain = (where, ...values) =>
+    q(`UPDATE deliveries SET over = 1, next_try = CASE status WHEN 'failed' THEN 0 ELSE next_try END
+       WHERE ${where} AND (status IN ('sending', 'stopping', 'failed') OR (status = 'reporting' AND outcome = 'failed'))`).run(...values);
   // Run after any change to someone's choices. Stops what they turned off, for
   // good: turning it back on later doesn't revive a nudge from before. If
   // nothing is left on, it also forgets the letters still waiting. The app adds
@@ -150,6 +156,7 @@ export function createReminders({
   const tidy = (did) => {
     for (const channel of CHANNELS) {
       if (addressOf({ did, channel })) continue;
+      neverAgain("did = ? AND channel = ?", did, channel);
       q("UPDATE deliveries SET status = 'off' WHERE did = ? AND channel = ? AND status = 'pending'")
         .run(did, channel);
       // Already on its way out. It may arrive, but it won't be tried again.
@@ -209,6 +216,7 @@ export function createReminders({
   // Ends whatever is on its way out for one letter. It may still arrive, but it
   // won't be tried again.
   const stopLetter = (did, letter) => {
+    neverAgain("did = ? AND letter = ?", did, letter);
     q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
     q("UPDATE deliveries SET outcome = 'off' WHERE did = ? AND letter = ? AND status = 'reporting' AND outcome = 'pending'").run(did, letter);
   };
@@ -233,7 +241,7 @@ export function createReminders({
       }
       // When it failed, for a day. See canComeBack.
       if (status === "failed") next = now();
-      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = ?, outcome = NULL, retry_at = NULL,
+      const saved = q(`UPDATE deliveries SET status = ?, reason = ?, next_try = CASE WHEN over = 1 THEN 0 ELSE ? END, outcome = NULL, retry_at = NULL,
            due = CASE ? WHEN 'pending' THEN due END
          WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
            AND status IN ('sending', 'stopping', 'reporting') RETURNING 1`).get(
@@ -406,7 +414,7 @@ export function createReminders({
   // look like they were about our account. Not if the letter was read, deleted,
   // turned off or moved since, or if the email went out or may have.
   const canComeBack = (row) =>
-    row.next_try > now() - COME_BACK && !!addressOf(row) &&
+    !row.over && row.next_try > now() - COME_BACK && !!addressOf(row) &&
     !!q("SELECT 1 FROM reminders WHERE did = ? AND letter = ? AND done = 1").get(row.did, row.letter) &&
     !["off", "deleted"].includes(choices.get(row.did, row.letter, "reminder")?.value) &&
     !q(`SELECT 1 FROM deliveries WHERE did = ? AND letter = ? AND channel <> 'dm'
@@ -422,8 +430,8 @@ export function createReminders({
   const refusedDm = (row) =>
     together(() => {
       refusedAs.set(keyOf(row), ++refusedBefore);
-      q(`UPDATE deliveries SET refused = refused + 1
-         WHERE did = ? AND letter = ? AND channel = 'dm' AND attempt IS ? AND excused < 2`).run(row.did, row.letter, row.attempt);
+      q(`UPDATE deliveries SET refused = refused + 1, refused_at = ?
+         WHERE did = ? AND letter = ? AND channel = 'dm' AND attempt IS ? AND excused < 2`).run(now(), row.did, row.letter, row.attempt);
       const all = q("SELECT * FROM deliveries WHERE channel = 'dm' AND refused > 0").all();
       if (new Set(all.map(({ did }) => did)).size < SEVERAL) return null;
       hold("dm", { refused: true, wait: SEVERAL_WAIT, code: "SeveralRefused" });
@@ -448,11 +456,11 @@ export function createReminders({
       return until;
     });
   // This person can be reached, so their other refusals weren't about them.
-  const dmWentOut = ({ did }) => {
-    refusedAs.clear();
+  // `at` is when it went out, if we only found that out later. Anyone refused
+  // since then still counts, because our account may have been blocked after it.
+  const dmWentOut = ({ did }, at = now()) =>
     q(`UPDATE deliveries SET refused = 0, excused = CASE WHEN did = ? THEN 0 WHEN excused = 1 THEN 2 ELSE excused END
-       WHERE channel = 'dm' AND (refused > 0 OR excused > 0)`).run(did);
-  };
+       WHERE channel = 'dm' AND (refused > 0 OR excused > 0) AND refused_at <= ?`).run(did, at);
   const isWaiting = (channel) => !!q("SELECT 1 FROM waits WHERE channel = ? AND until > ?").get(channel, now());
   const paused = () => JSON.stringify([...CHANNELS, "pretend"].filter((channel) => !switches.mark(channel)));
   const keyOf = (row) => `${row.did}/${row.letter}/${row.channel}`;
@@ -469,8 +477,11 @@ export function createReminders({
         found = await senders[row.channel]?.find(keyOf(row));
       } catch {}
       const wait = CHECK_AGAIN[row.checks];
-      if (found === true) await report(row, "sent");
-      else if (wait === undefined) await report(row, "unsure", "NoAnswer");
+      if (found === true) {
+        // `next_try` was when it was tried, and each check moved it on.
+        if (row.channel === "dm") dmWentOut(row, row.next_try - CHECK_AGAIN.slice(0, row.checks).reduce((a, b) => a + b, 0));
+        await report(row, "sent");
+      } else if (wait === undefined) await report(row, "unsure", "NoAnswer");
       else
         q(`UPDATE deliveries SET checks = checks + 1, next_try = ?
            WHERE did = ? AND letter = ? AND channel = ? AND attempt IS ?
@@ -499,6 +510,7 @@ export function createReminders({
       limits.tidy();
       q("UPDATE deliveries SET due = NULL WHERE status = 'off' AND due IS NOT NULL").run();
       q("UPDATE deliveries SET next_try = 0 WHERE status = 'failed' AND next_try BETWEEN 1 AND ?").run(now() - COME_BACK);
+      q("UPDATE deliveries SET refused_at = 0 WHERE refused_at BETWEEN 1 AND ?").run(now() - COME_BACK);
       for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
@@ -721,8 +733,10 @@ export function createReminders({
   // Straight away, before the ledger knows: whatever is on its way out isn't
   // tried again, even if the same thing is turned back on a moment later.
   const stopSending = (did, channels) => {
-    for (const channel of channels)
+    for (const channel of channels) {
+      neverAgain("did = ? AND channel = ?", did, channel);
       q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND channel = ? AND status = 'sending'").run(did, channel);
+    }
   };
   const cantEmail = () => new ReminderError(503, "We can't send emails right now. Try again later.");
   // For an email that isn't a reminder, so the ledger has nothing to claim. But
@@ -1104,7 +1118,10 @@ export function createReminders({
       const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
       if (on && !fits(did, letter, when)) throw full();
-      if (!on) q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
+      if (!on) {
+        neverAgain("did = ? AND letter = ?", did, letter);
+        q("UPDATE deliveries SET status = 'stopping' WHERE did = ? AND letter = ? AND status = 'sending'").run(did, letter);
+      }
       const done = await change({ did, item: letter, kind: "reminder", value: on ? "on" : "off", version }, () => {
         // A letter with no reminder yet gets a finished one, so it isn't added later.
         if (on ? endOldDay(did, letter) : !old) save(did, letter, when, version);

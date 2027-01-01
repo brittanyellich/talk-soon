@@ -39,9 +39,12 @@ function setup({ dmsPerDay } = {}) {
       const problem = s.refuse[name] ?? s.refuse.everyone;
       if (!problem) return fakes.dm.send(message);
       if (!problem.early) await message.askLedger();
+      if (s.asked.filter((n) => n === name).length === 5) await s.during?.[name]?.();
       throw problem;
     },
   };
+  // What's found when we look for a message with no clear answer.
+  dm.find = async (key) => s.find?.includes(key.split("/")[0].split(":").at(-1)) || fakes.dm.find(key);
   const email = {
     ...fakes.email,
     async send(message) {
@@ -340,6 +343,55 @@ test("one that failed doesn't come back if it's no longer wanted", async () => {
   }
 });
 
+test("one that was turned off doesn't come back, even if it's turned on again", async () => {
+  const a = person("a");
+  const changes = {
+    DMs: [(s) => s.reminders.setDm(a, false), (s) => s.reminders.setDm(a, true)],
+    delivery: [(s) => s.reminders.setDelivery(a, false), (s) => s.reminders.setDelivery(a, true)],
+  };
+  for (const [name, [off, on]] of Object.entries(changes)) {
+    const s = await twoFailed();
+    await off(s);
+    await on(s);
+    // It still counts as one of the three, because that's about our account.
+    await s.through(NINE + 24 * HOUR);
+    assert.equal(s.reminders.waits().length, 1, name);
+    assert.deepEqual([s.row("a").status, s.row("b").status], ["failed", "pending"], name);
+    assert.equal(s.db.get("SELECT next_try FROM deliveries WHERE did = ?", a).next_try, 0, "when it failed is gone");
+    s.refuse = {};
+    await s.through(NINE + 72 * HOUR);
+    assert.deepEqual(s.sent().sort(), [..."bcd"], name);
+  }
+});
+
+test("the same if it was turned off and on before the ledger heard that it failed, or during its last try", async () => {
+  const a = person("a");
+  for (const during of [false, true])
+    for (const choice of ["setDm", "setDelivery"]) {
+      const s = setup();
+      await s.add("a");
+      for (const name of "bcd") await s.add(name, { day: laterDay(1) });
+      s.refuse.everyone = refusal();
+      await s.through(NINE + 7 * HOUR);
+      const offAndOn = async () => { for (const on of [false, true]) await s.reminders[choice](a, on); };
+      s.ledgerDown = true;
+      if (during) s.during = { a: offAndOn };
+      await s.through(NINE + 23 * HOUR);
+      assert.deepEqual(s.row("a"), { status: "reporting", reason: "Http403", tries: 5 });
+      if (!during) await offAndOn();
+      // The third refusal comes either before the ledger hears about it, or after.
+      await s.through(NINE + 24 * HOUR);
+      s.ledgerDown = false;
+      await s.through(NINE + 24.5 * HOUR);
+      assert.equal(s.reminders.waits().length, 1);
+      assert.equal(s.row("a").status, "failed", `${choice} ${during}`);
+      assert.equal(s.db.get("SELECT next_try FROM deliveries WHERE did = ?", a).next_try, 0);
+      s.refuse = {};
+      await s.through(NINE + 72 * HOUR);
+      assert.deepEqual(s.sent().sort(), [..."bcd"]);
+    }
+});
+
 test("one that was read while the ledger wasn't answering doesn't come back", async () => {
   const s = setup();
   await s.add("a");
@@ -507,6 +559,53 @@ test("if our account is blocked and only those reminders are left, they fail as 
   await s.through(NINE + 60 * HOUR);
   assert.equal(s.reminders.waits().length, 1);
   for (const name of "abc") assert.deepEqual(s.row(name, 1), { status: "pending", reason: "Http403", tries: 0 });
+});
+
+// Casey's goes out, but the answer is lost.
+const lost = refusal({ refused: false, maybeUs: undefined });
+const refusedCount = (s, name) => s.db.get("SELECT refused FROM deliveries WHERE did = ?", person(name)).refused;
+
+test("a DM that we only find later ends the count too", async () => {
+  const s = await twoFailed();
+  await s.add("e", { day: laterDay(2) });
+  s.refuse.c = lost;
+  s.refuse.d = refusal({ final: true }); // So Casey's is the only one in between.
+  await s.at(NINE + 24 * HOUR);
+  assert.deepEqual([s.row("c").status, refusedCount(s, "a"), refusedCount(s, "b")], ["sending", 5, 5]);
+  s.find = ["c"];
+  await s.at(NINE + 24 * HOUR + 10 * MINUTE);
+  assert.deepEqual([s.row("c").status, refusedCount(s, "a"), refusedCount(s, "b")], ["sent", 0, 0]);
+  await s.at(NINE + 48 * HOUR);
+  assert.deepEqual([s.row("e").status, s.reminders.waits()], ["pending", []]);
+});
+
+test("but not for anyone refused since it went out", async () => {
+  for (const found of [10, 70]) {
+    const s = setup();
+    await s.add("a");
+    await s.add("c", { day: laterDay(1) });
+    await s.add("d", { day: laterDay(1) });
+    for (const name of "ef") await s.add(name, { day: laterDay(2) });
+    // Dana's comes due a minute after Casey's.
+    const sent = NINE + 24 * HOUR;
+    s.db.run("UPDATE reminders SET send_at = ? WHERE did = ?", sent + MINUTE, person("d"));
+    s.refuse = { everyone: refusal(), c: lost };
+    await s.through(sent + (found - 1) * MINUTE);
+    assert.deepEqual([s.row("c").status, refusedCount(s, "a")], ["sending", 5]);
+    const before = refusedCount(s, "d");
+    assert.ok(before > 0);
+    s.find = ["c"];
+    await s.at(sent + found * MINUTE);
+    assert.deepEqual([s.row("c").status, refusedCount(s, "a"), refusedCount(s, "d")], ["sent", 0, before]);
+    await s.through(NINE + 48 * HOUR);
+    assert.equal(s.reminders.waits().length, 1, "Dana and the next two make three");
+    assert.ok(s.db.get("SELECT refused_at FROM deliveries WHERE did = ?", person("d")).refused_at > sent);
+    // Only kept for a day.
+    s.refuse = {};
+    await s.through(NINE + 96 * HOUR);
+    await s.reminders.tick();
+    assert.equal(s.db.get("SELECT max(refused_at) AS at FROM deliveries").at, 0);
+  }
 });
 
 test("a pause during the wait wins, and the end of the wait turns nothing on", async () => {

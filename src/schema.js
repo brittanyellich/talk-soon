@@ -108,8 +108,12 @@ export const STEPS = [
   `-- refused: how many times this DM was refused in a way that may be about our own
    -- account, since a DM last went out. excused: 1 if it got those tries back, and
    -- 2 if a DM has gone out since, so the refusals were about this person.
+   -- refused_at: when the last of those was, for a day. over: 1 if it was turned off
+   -- after its last try, so it can't come back.
    ALTER TABLE deliveries ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;
-   ALTER TABLE deliveries ADD COLUMN excused INTEGER NOT NULL DEFAULT 0;`,
+   ALTER TABLE deliveries ADD COLUMN excused INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE deliveries ADD COLUMN refused_at INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE deliveries ADD COLUMN over INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.
