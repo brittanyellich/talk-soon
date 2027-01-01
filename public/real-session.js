@@ -7,7 +7,7 @@ import { refuseRedirects } from "../src/shared/requests.js";
 
 const ENDED = "Your sign-in has ended, so that didn't go through. Sign in again to carry on.";
 const BRIEF = "We couldn't reach your account host. Try again in a moment.";
-const NO_SPACES = "It looks like your account host doesn't support private Spaces yet, so it can't keep your letters. You're not signed in, and nothing was saved or sent. You can ask whoever runs your host if they plan to support them, or use an account on another host.";
+const NO_SPACES = "Talk Soon didn't get the permissions it needs, so you're not signed in. Nothing was saved or sent. Your account host may not support private Spaces yet. You can ask whoever runs it, or use an account on another host.";
 // Who was signed in, for the next visit: { did, name, id }. The id is new for
 // each sign-in, so an old one can never be taken for a newer one. The sign-in
 // itself is kept by the library, where even this page can't read its key.

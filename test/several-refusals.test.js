@@ -50,10 +50,11 @@ function setup({ dmsPerDay } = {}) {
     async send(message) {
       if (!s.emailUnclear || message.key.startsWith("confirm/")) return fakes.email.send(message);
       await message.askLedger();
+      if (s.emailUnclear === "failed") throw Object.assign(new Error("Refused"), { final: true, code: "E_MADE_UP" });
       throw new Error("No clear answer");
     },
   };
-  s.start = () => (s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: flaky, senders: { dm, email }, appUrl: "http://localhost:1", keyed: hash, dmsPerDay }));
+  s.start = () => (s.reminders = createReminders({ startOn: true, db: s.db, now, ledger: flaky, senders: { dm, email }, appUrl: "http://localhost:1", keyed: hash, dmsPerDay, sendingDomain: "talksoon.at" }));
   s.start();
   return Object.assign(s, {
     async add(name, { n = 0, day = when } = {}) {
@@ -430,6 +431,50 @@ test("one that already went by email, or may have, doesn't come back", async () 
     s.refuse = {};
     await s.through(NINE + 72 * HOUR);
     assert.deepEqual(s.sent().sort(), [..."bcd"]);
+  }
+});
+
+test("after an address bounces and a restart, only a DM that's still wanted and wasn't emailed comes back", async () => {
+  const a = person("a");
+  const bounce = (s) => s.reminders.emailEvent({
+    type: "cf.email.sending.message.bounced",
+    source: { type: "email.sending", zoneId: "made-up", domain: "talksoon.at" },
+    payload: { recipient: "a@example.com", terminal: true, bounce: { type: "hard" }, delivery: { smtpEnhancedStatusCode: "5.1.1" } },
+    metadata: { eventTimestamp: new Date(s.now).toISOString() },
+  });
+  for (const [name, { before, turned, unclear, back }] of Object.entries({
+    "nothing else happened": { before: true, back: true },
+    "DMs turned off and on": { before: true, turned: true },
+    "already emailed": {},
+    "may have been emailed": { unclear: true },
+    "the email failed": { unclear: "failed", back: true },
+  })) {
+    const s = setup();
+    await s.add("a");
+    await s.add("b");
+    for (const other of "cd") await s.add(other, { day: laterDay(1) });
+    await s.reminders.setEmail(a, "a@example.com");
+    s.reminders.confirmEmail(s.outbox().at(-1).text.split("/#/confirm/")[1]);
+    s.refuse.everyone = refusal();
+    s.emailUnclear = unclear;
+    if (before) await s.at(NINE - HOUR);
+    else await s.through(NINE + 23 * HOUR);
+    await bounce(s);
+    assert.equal(s.reminders.settings(a).email, null, name);
+    await s.through(NINE + 23 * HOUR);
+    assert.equal(s.row("a").status, "failed", name);
+    if (turned) for (const on of [false, true]) await s.reminders.setDm(a, on);
+
+    s.start();
+    await s.reminders.ready?.();
+    await s.through(NINE + 24 * HOUR);
+    assert.equal(s.reminders.waits().length, 1, name);
+    assert.equal(s.row("a").status, back ? "pending" : "failed", name);
+    s.refuse = {};
+    await s.through(NINE + 72 * HOUR);
+    assert.deepEqual(s.sent().sort(), [...(back ? "abcd" : "bcd")], name);
+    const emailed = s.outbox().filter((m) => m.channel === "email" && !m.key?.startsWith("confirm/") && !/confirm/.test(m.text)).length;
+    assert.equal(emailed, name === "already emailed" ? 1 : 0, name);
   }
 });
 
