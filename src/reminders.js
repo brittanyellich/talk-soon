@@ -338,13 +338,17 @@ export function createReminders({
     }
   }
 
+  // A letter that moved to a new day can still have an attempt from the old one.
+  // It waits until we know how that went: finish() then frees it or ends it.
+  const UNRESOLVED = `EXISTS (SELECT 1 FROM deliveries d WHERE d.did = reminders.did
+    AND d.letter = reminders.letter AND d.status IN ('sending', 'stopping', 'reporting'))`;
   async function sendDue() {
     await choices.ready();
     // Everything due becomes one row per letter and channel. The primary key
     // means a second row can't exist, however often this runs.
     together(() => {
       dropUnconfirmed();
-      for (const r of q("SELECT * FROM reminders WHERE done = 0 AND send_at <= ?").all(now() + RECHECK)) {
+      for (const r of q(`SELECT * FROM reminders WHERE done = 0 AND send_at <= ? AND NOT ${UNRESOLVED}`).all(now() + RECHECK)) {
         // send_at only narrows the search. Time zone rules may have changed
         // since it was saved, so work the moment out again.
         // Test letters have an exact time instead of a date.
@@ -760,7 +764,7 @@ export function createReminders({
     // works out the next 48 hours again, in case time zone rules changed.
     nextDue: () =>
       q(`SELECT min(at) AS at FROM (
-           SELECT min(send_at) AS at FROM reminders WHERE done = 0
+           SELECT min(send_at) AS at FROM reminders WHERE done = 0 AND NOT ${UNRESOLVED}
            UNION ALL SELECT min(next_try) FROM deliveries WHERE status IN ('pending', 'sending', 'stopping', 'reporting')
            UNION ALL SELECT min(token_ends) FROM people WHERE confirmed = 0)`).get().at,
     start: async () => {

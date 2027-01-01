@@ -723,6 +723,66 @@ test("turned on for a new day after the old one came: only the new day counts", 
   assert.deepEqual([s.sent(), s.status()], [1, ["sent"]]);
 });
 
+test("the new day comes before the old attempt is settled: it waits, then goes once or not at all", async (t) => {
+  const JULY = NINE + 2 * DAY;
+  // Whether the old attempt went out, and whether the ledger is still quiet on the new day.
+  for (const went of [false, true])
+    for (const quiet of [false, true]) {
+      const s = setup(t);
+      await s.ready();
+      s.now = NINE;
+      s.lose.finish = "question";
+      if (!went) s.lose.claim = "answer";
+      await s.reminders.tick();
+      assert.deepEqual([s.sent(), s.status()], [went ? 1 : 0, ["reporting"]]);
+      s.fine();
+      if (quiet) s.lose.finish = "question";
+      await s.reminders.turn(robin, KEY, { on: true, ...later });
+      // Nothing runs until the new day: the computer slept, or the alarm was late.
+      s.now = JULY;
+      await s.reminders.tick();
+      if (quiet) {
+        assert.deepEqual([s.sent(), s.status()], [went ? 1 : 0, ["reporting"]]);
+        // It looks again later, not over and over.
+        assert.equal(s.reminders.nextDue(), JULY + 10 * MINUTE);
+        s.fine();
+        s.now = s.reminders.nextDue();
+        await s.reminders.tick();
+      }
+      // Due straight away if there's still one to send.
+      assert.equal(s.reminders.nextDue(), went ? null : JULY);
+      await s.reminders.tick();
+      assert.deepEqual([s.sent(), s.status(), s.reminders.nextDue()], [1, ["sent"], null]);
+      await s.day();
+      assert.equal(s.sent(), 1);
+      assert.equal(s.ledger.report().unconfirmed, 0);
+    }
+});
+
+test("the new day comes while an old attempt has no clear answer: it waits, and nothing goes twice", async (t) => {
+  const s = setup(t);
+  await s.ready();
+  const { send } = s.senders.dm;
+  // The message may have gone out, and looking for it finds nothing.
+  s.senders.dm.send = async (message) => { await message.askLedger(); throw new Error("No answer"); };
+  s.senders.dm.find = async () => null;
+  s.now = NINE - MINUTE;
+  await during(s, "record", () => s.reminders.set(robin, KEY, later), async () => {
+    const { claim } = s.ledger;
+    s.ledger.claim = () => ({ ok: true });
+    s.now = NINE;
+    await s.reminders.tick();
+    s.ledger.claim = claim;
+  });
+  s.senders.dm.send = send;
+  assert.deepEqual(s.status(), ["stopping"]);
+  s.now = NINE + 2 * DAY;
+  await s.reminders.tick();
+  assert.deepEqual([s.status(), s.reminders.list(robin)[0].done], [["stopping"], false]);
+  for (let i = 0; i < 4; i++) { s.now += DAY; await s.reminders.tick(); }
+  assert.deepEqual([s.sent(), s.status(), s.reminders.list(robin)[0].done], [0, ["unsure"], true]);
+});
+
 test("a choice made while the daily job turns off what has no version is kept", async (t) => {
   const s = setup(t);
   s.reminders.close();
