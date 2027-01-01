@@ -338,7 +338,7 @@ This doesn't close the last moment: a letter that's deleted just after it was re
 | pds.crate.social | Yes | Answers Space calls |
 | Other self-hosted | Depends | Reference server 0.6.0 or later; vlpds with `--spaces` |
 
-Nobody has signed in or created a Space to test this. After sign-in, `MethodNotImplemented` from `getSpace` means unsupported. Any other error means the app couldn't check, and it says so.
+Nobody has signed in or created a Space to test this. A host can show it has no Spaces in three ways: it gives a sign-in with no `space:` permission at all (the reference server before Spaces leaves out permissions it doesn't know), it refuses the sign-in with `invalid_scope`, or it answers `getSpace` or `createSpace` with `MethodNotImplemented`. Then the app says so, that no letter was saved, and what the person can do. Anything else means the app couldn't check or couldn't connect, and it says that instead.
 
 ## Privacy wording
 

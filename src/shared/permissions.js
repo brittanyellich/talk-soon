@@ -38,6 +38,10 @@ export function grantedAll(granted, { did, service }) {
     all.some((s) => s.kind === "rpc" && s.name === SIGN_IN_METHOD && s.params.get("aud") === service);
 }
 
+// A host that doesn't know a permission leaves it out and carries on. So if it
+// gave nothing at all for Spaces, it most likely doesn't have them.
+export const grantedNoSpaces = (granted) => !granted.split(" ").some((scope) => /^space[:?]/.test(scope));
+
 // Changes that need a new proof of sign-in, not just an open session. Turning
 // reminders off never does.
 export const needsProof = (method, path, input) =>

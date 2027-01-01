@@ -1,12 +1,13 @@
 // Signing in with a real account. `npm run build` puts this and the sign-in
 // library in one file, served as /session.js in place of the made-up one.
 import { BrowserOAuthClient, TokenInvalidError, TokenRefreshError, TokenRevokedError } from "@atproto/oauth-client-browser";
-import { SIGN_IN_METHOD, grantedAll, needsProof } from "../src/shared/permissions.js";
+import { SIGN_IN_METHOD, grantedAll, grantedNoSpaces, needsProof } from "../src/shared/permissions.js";
 import { tieTo } from "../src/shared/person.js";
 import { refuseRedirects } from "../src/shared/requests.js";
 
 const ENDED = "Your sign-in has ended, so that didn't go through. Sign in again to carry on.";
 const BRIEF = "We couldn't reach your account host. Try again in a moment.";
+const NO_SPACES = "It looks like your account host doesn't support private Spaces yet, so it can't keep your letters. You're not signed in, and nothing was saved or sent. You can ask whoever runs your host if they plan to support them, or use an account on another host.";
 // Who was signed in, for the next visit: { did, name, id }. The id is new for
 // each sign-in, so an old one can never be taken for a newer one. The sign-in
 // itself is kept by the library, where even this page can't read its key.
@@ -122,6 +123,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
       back = state;
       try {
         const { scope } = await oauth.getTokenInfo(false);
+        if (grantedNoSpaces(scope)) throw problem(NO_SPACES);
         if (!grantedAll(scope, { did: oauth.did, service: config.service }))
           throw problem("Talk Soon needs all of those permissions to keep your letters, so you're not signed in.");
         const { did, handle } = await openSession({ oauth });
@@ -140,6 +142,7 @@ export async function createSession({ el, render, changed, keepWriting }) {
     } catch (error) {
       back ??= error.state;
       if (error.params?.get("error") === "access_denied") return "You didn't give Talk Soon permission, so you're not signed in.";
+      if (error.params?.get("error") === "invalid_scope") return NO_SPACES;
       return error.params ? "Signing in didn't finish. Try again." : error.message;
     } finally {
       // Only ever one of our own pages.
@@ -289,7 +292,10 @@ export async function createSession({ el, render, changed, keepWriting }) {
             await client.signIn(did, { state: location.hash });
           } catch (error) {
             if (error.message === "User navigated back") throw new Error("Signing in didn't finish. Try again.");
-            throw new Error("Your account host couldn't start signing you in. It may not support private Spaces yet.");
+            // Only this answer is about what we asked for. Anything else may
+            // just be a bad moment.
+            if (error.error === "invalid_scope") throw new Error(NO_SPACES);
+            throw new Error("We couldn't start signing you in with your account host. Nothing was saved or sent. Try again in a moment.");
           }
         },
       };
