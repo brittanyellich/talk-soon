@@ -457,9 +457,9 @@ test("a deleted letter's key is forgotten once the ledger has forgotten it", asy
 test("a deleted letter's changed date is forgotten with it, and no other letter's is", async (t) => {
   const s = setup(t);
   await s.ready();
-  const [kept, unreadable, newer, back] = ["3kabcdefghij3", "3kabcdefghij4", "3kabcdefghij5", "3kabcdefghij6"];
+  const [kept, unreadable, newer, back, recent] = ["3kabcdefghij3", "3kabcdefghij4", "3kabcdefghij5", "3kabcdefghij6", "3kabcdefghij7"];
   const moved = { ...when, opensOn: "2027-06-29" };
-  for (const letter of [KEY, kept, unreadable, newer, back]) {
+  for (const letter of [KEY, kept, unreadable, newer, back, recent]) {
     await s.reminders.set(robin, letter, when);
     await s.reminders.set(robin, letter, moved);
   }
@@ -476,10 +476,12 @@ test("a deleted letter's changed date is forgotten with it, and no other letter'
 
   // Two that shouldn't happen: a date newer than the deletion, and a reminder that's back.
   s.office("UPDATE choices SET saved = ? WHERE item = ? AND kind = 'date' RETURNING 1", s.now, newer);
-  s.office("INSERT INTO reminders (did, letter, opens_on, time_zone, nudge_at) SELECT did, ?, opens_on, time_zone, nudge_at FROM reminders WHERE letter = ? RETURNING 1", back, kept);
+  s.office("INSERT INTO reminders (did, letter, opens_on, time_zone, send_at) SELECT did, ?, opens_on, time_zone, send_at FROM reminders WHERE letter = ? RETURNING 1", back, kept);
+  await s.reminders.remove(robin, recent);
   s.now += 2 * DAY;
   await s.reminders.settleChanges();
   assert.deepEqual([KEY, kept, unreadable, newer, back].map(here), [[], ["date"], ["date"], ["date"], ["date"]]);
+  assert.deepEqual(here(recent), ["date", "reminder"]);
 });
 
 test("a confirmation email needs sending to be on", async (t) => {
