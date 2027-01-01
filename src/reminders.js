@@ -188,8 +188,16 @@ export function createReminders({
   // Requests that are still arriving or waiting for something. Each one notes
   // what was turned off or deleted meanwhile, so an older request can't undo it.
   const waiting = new Set();
+  // Accounts being deleted right now. What starts before that's done counts as
+  // older, because nobody has seen the answer yet.
+  const deleting = new Map();
   const during = async (did, work) => {
-    const request = { did, stopped: new Set() };
+    const stopped = new Set(deleting.has(did) ? ["account"] : []);
+    // To ask after every wait. An account being deleted ends everything: "account"
+    // is when they ask for that, and "deleted" is when it's done. The daily job can
+    // do that too, much later.
+    const undone = (...what) => ["account", "deleted", ...what].some((w) => stopped.has(w));
+    const request = { did, stopped, undone };
     waiting.add(request);
     try {
       return await work(request);
@@ -667,6 +675,20 @@ export function createReminders({
     await settle();
   }
 
+  // Everything older than a deletion. If they've already come back, what they chose
+  // since then stays.
+  const deleteOlder = (did, version) => {
+    q("DELETE FROM choices WHERE did = ? AND (restore, count) < (?, ?)").run(did, ...version);
+    choices.mark(deletedAs(did), "", version);
+    q("DELETE FROM reminders WHERE did = ? AND (made_restore, made_count) < (?, ?)").run(did, ...version);
+    q(`DELETE FROM deliveries WHERE did = ? AND NOT EXISTS
+       (SELECT 1 FROM reminders r WHERE r.did = deliveries.did AND r.letter = deliveries.letter)`).run(did);
+    q("DELETE FROM agents WHERE did = ? AND (made_restore, made_count) < (?, ?)").run(did, ...version);
+    const kept = (kind) => !!choices.get(did, undefined, kind);
+    if (!["delivery", "dm", "address"].some(kept)) return q("DELETE FROM people WHERE did = ?").run(did);
+    if (!kept("delivery")) q("UPDATE people SET delivery = 1 WHERE did = ?").run(did);
+    for (const kind of ["dm", "address"]) if (!kept(kind)) makes[kind]({ did, value: "off" })();
+  };
   // How each kind of change is made here, whether a person asked for it or the
   // daily job is settling one. Each gives a function that takes the version.
   const makes = {
@@ -709,20 +731,9 @@ export function createReminders({
       save(did, item, value, version);
     },
     agent: ({ did, item }) => () => q("DELETE FROM agents WHERE did = ? AND id = ?").run(did, item),
-    // Everything older than the deletion. If they've already come back, what
-    // they chose since then stays.
     account: ({ did }) => (version) => {
       stopped(did, "deleted");
-      q("DELETE FROM choices WHERE did = ? AND (restore, count) < (?, ?)").run(did, ...version);
-      choices.mark(deletedAs(did), "", version);
-      q("DELETE FROM reminders WHERE did = ? AND (made_restore, made_count) < (?, ?)").run(did, ...version);
-      q(`DELETE FROM deliveries WHERE did = ? AND NOT EXISTS
-         (SELECT 1 FROM reminders r WHERE r.did = deliveries.did AND r.letter = deliveries.letter)`).run(did);
-      q("DELETE FROM agents WHERE did = ? AND (made_restore, made_count) < (?, ?)").run(did, ...version);
-      const kept = (kind) => !!choices.get(did, undefined, kind);
-      if (!["delivery", "dm", "address"].some(kept)) return q("DELETE FROM people WHERE did = ?").run(did);
-      if (!kept("delivery")) q("UPDATE people SET delivery = 1 WHERE did = ?").run(did);
-      for (const kind of ["dm", "address"]) if (!kept(kind)) makes[kind]({ did, value: "off" })();
+      deleteOlder(did, version);
     },
   };
   const settleChange = (thing) => makes[thing.kind](thing);
@@ -817,7 +828,14 @@ export function createReminders({
     // Everything held about one person. Totals stay: they don't say who.
     async forget(did) {
       stopped(did, "account");
-      await change({ did, kind: "account", value: "deleted", version: await choices.version() });
+      deleting.set(did, (deleting.get(did) ?? 0) + 1);
+      try {
+        await change({ did, kind: "account", value: "deleted", version: await choices.version() });
+      } finally {
+        const others = deleting.get(did) - 1;
+        if (others) deleting.set(did, others);
+        else deleting.delete(did);
+      }
     },
 
     // Returns the token once. After that nobody can see it again.
@@ -932,7 +950,7 @@ export function createReminders({
             "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",
           );
         // Checking takes a moment. A newer "off" or a deletion wins.
-        if (on && ["account", "delivery", "dm"].some((what) => request.stopped.has(what)))
+        if (on && request.undone("delivery", "dm"))
           throw changedMeanwhile();
         await change({ did, kind: "dm", value: on ? "on" : "off", version });
         return settings(did);
@@ -966,7 +984,7 @@ export function createReminders({
         let before = null; // The confirmed address this replaces.
         // Everything here waits for something. Turning delivery off or deleting the
         // account meanwhile ends it, even if they've turned it on or come back since.
-        const stoppedBy = (...what) => ["account", "delivery", ...what].some((w) => request.stopped.has(w));
+        const stoppedBy = (...what) => request.undone("delivery", ...what);
         const ended = (...what) => person(did)?.delivery !== 1 || stoppedBy(...what);
         const version = await choices.version();
         if (stoppedBy("email")) throw changedMeanwhile();
@@ -1003,8 +1021,7 @@ export function createReminders({
               key: `changed/${hash(token)}`,
               to: before,
               counted: counted.note,
-              // `deleted` is for a deletion from before this, saved here since.
-              allowed: () => !ended("deleted"),
+              allowed: () => !ended(),
               email: designs.changed,
               text: "Your Talk Soon email address was changed. We won't send letter reminders to this address anymore.",
             });
@@ -1023,7 +1040,16 @@ export function createReminders({
         } catch (error) {
           if (error?.status) throw error;
           note(`email: couldn't send a confirmation (${error?.code ?? (error?.stopped ? "stopped" : "no clear answer")})`);
-          if (error?.stopped) throw changedMeanwhile();
+          if (error?.stopped) {
+            // A deletion that was settled just now keeps what's newer than it. We're
+            // about to refuse this address, so it can't stay.
+            if (request.undone() && person(did)?.token === hash(token))
+              together(() => {
+                makes.address({ did })();
+                q("DELETE FROM people WHERE did = ? AND dm = 0 AND delivery = 1").run(did); // Nothing else was chosen.
+              });
+            throw changedMeanwhile();
+          }
           if (error?.final) throw new ReminderError(409, "We couldn't send an email to that address. Check it for typos, or try a different one.");
           if (error?.refused) throw cantEmail();
           throw new ReminderError(503, "We're not sure your confirmation email was sent. Check your inbox, and try again if it isn't there in a few minutes.");
@@ -1262,6 +1288,20 @@ export function createReminders({
     settleChanges: async () => {
       const { count } = q("SELECT count FROM office").get();
       await choices.repair({ things, missing, settle: settleChange });
+      // An address we refused because the account was deleted. Only its version is
+      // left, and nothing else about them, so the deletion is made to cover it.
+      const left = `SELECT did, restore, count FROM choices WHERE kind = 'address' AND value = 'changed' AND did NOT IN
+        (SELECT did FROM people UNION SELECT did FROM reminders UNION SELECT did FROM agents)`;
+      for (const old of q(left).all()) {
+        const { did } = old;
+        const version = await choices.version();
+        // They may have chosen something while we waited, here or for the one before.
+        // Anything they ask for after this is newer than the version we have. If
+        // they're asking for something right now, the next run does it.
+        const same = q(`${left} AND did = ? AND restore = ? AND count = ?`).get(did, old.restore, old.count);
+        if (!same || [...waiting].some((request) => request.did === did)) continue;
+        await change({ did, kind: "account", value: "deleted", version }, (version) => deleteOlder(did, version));
+      }
       q("UPDATE reminders SET moving = NULL WHERE moving <= ?").run(count);
     },
     clear: () => db.exec("DELETE FROM people; DELETE FROM reminders; DELETE FROM deliveries; DELETE FROM agents; DELETE FROM totals; DELETE FROM choices; DELETE FROM to_confirm; DELETE FROM confirmation_emails; DELETE FROM sent_reminders; DELETE FROM waits;"),

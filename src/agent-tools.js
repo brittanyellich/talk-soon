@@ -103,7 +103,7 @@ export async function runTool({ name, input, did, call, reminders, now, appUrl }
       const { letter, isNew } = await reminders.during(did, async (request) => {
         const sealed = await letters.sealOnce({ id: id.toLowerCase(), text, opensOn, timeZone, now });
         // Saving takes a moment. A newer "off" or a deletion wins.
-        const undone = ["account", sealed.letter.key].some((what) => request.stopped.has(what));
+        const undone = request.undone(sealed.letter.key);
         // Also on a retry, in case the first try stopped before this.
         if (!undone && !isOpened(sealed.letter))
           await askForReminder(sealed.letter, {
