@@ -8,6 +8,7 @@
   "workers_dev": false,
   "preview_urls": false,
   // No "routes": the address is connected in the dashboard, so a deploy can't change it.
+  // No "queues" either, for the same reason, and so a deploy needs no access to them.
   "durable_objects": {
     "bindings": [
       { "name": "OFFICE", "class_name": "Office" },

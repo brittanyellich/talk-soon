@@ -2,6 +2,7 @@
 // and the Worker in front of them. The rest is in office.js and ledger.js.
 import { DurableObject } from "cloudflare:workers";
 import files from "site:files";
+import { readEvents } from "./bounces.js";
 import { cloudflareDatabase } from "./cloudflare-database.js";
 import { createFront } from "./front.js";
 import { createIdentity } from "./identity.js";
@@ -43,6 +44,9 @@ export class Office extends DurableObject {
   }
   daily() {
     return this.#office.daily();
+  }
+  emailEvent(event) {
+    return this.#office.emailEvent(event);
   }
   health() {
     return this.#office.health();
@@ -93,5 +97,9 @@ export default {
     } catch (error) {
       console.error(`daily job failed: ${error?.name}`);
     }
+  },
+  // Says how our emails went. Connected in the dashboard.
+  async queue({ messages }, env) {
+    await readEvents(messages, (event) => officeOf(env).emailEvent(event));
   },
 };

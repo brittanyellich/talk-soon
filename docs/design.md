@@ -213,11 +213,18 @@ Cloudflare tells us later if an email couldn't be delivered. We delete the addre
 - **the mailbox doesn't exist,** or
 - **the person marked one of our emails as spam.**
 
-Only events about our own sending domain count, which is the `sendingDomain` setting. Other apps in the same Cloudflare account can send email too.
+Only events about our own sending domain count, the one in the address we send from. Other apps in the same Cloudflare account can send email too.
 
 If several accounts use the address, it's removed from all of them. Any other refusal changes nothing, because it may be about us or a full mailbox. An event from before the address was added again, or from the very same moment, changes nothing either.
 
-If the ledger doesn't answer, or the person is changing their settings at that moment, the event has to be given to us again later. We never log the address.
+If the ledger doesn't answer, or the person is changing their settings at that moment, the event is given to us again later. We never log the address.
+
+The events come through a Cloudflare queue, which is set up in the dashboard:
+
+- **It only gets two kinds of event:** bounces and spam complaints for our sending domain. Each one holds the address and the email's subject.
+- **We try again 3 times,** after a minute, an hour and 12 hours. Three is Cloudflare's default.
+- **After that the event is deleted,** and so is any that's a day old. There's no second queue for the ones that failed, because it would keep addresses for longer. The address stays until the next email to it bounces or is reported.
+- **A deploy never changes the queue,** so the deploy token needs no access to queues.
 
 ### Limits on confirmation emails
 
