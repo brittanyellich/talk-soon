@@ -1,6 +1,6 @@
 # Talk Soon: record and reminder design
 
-This describes the local prototype and what a real version needs. Nothing here is published or deployed.
+This describes how Talk Soon works and why. Parts of it were written while it only ran on one computer, and "the prototype" means that local version. It still runs with `npm start`.
 
 ## Shape
 
@@ -149,7 +149,7 @@ An outside service can accept a message and then fail to tell us, so no design c
 
 ### Bluesky DM
 
-DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. Connecting has been tried with a real account host running on one computer. Everything else has only been tested with made-up ones, and the app doesn't send real DMs yet.
+DMs come from Talk Soon's own account. `src/dm-account.js` keeps it connected, and `src/dm-sender.js` sends. The tests use made-up accounts and a stand-in for Bluesky.
 
 - **Connecting it:** an admin signs in to the account at its own host and says yes. We ask for four chat methods and nothing else, so this can't post, follow anyone or change the profile. It can read the account's conversations, because that's how we check if a message went out. This is done from Admin, which shows whether the account is connected and why DMs are waiting, if they are. Connecting needs a new proof of the admin's own sign-in. Only the one account in `DM_ACCOUNT_DID` can be connected. If a try is cancelled, abandoned or goes wrong, the connection that was already there stays. To stop DMs, pause them in Admin. To take the access away for good, remove it at the account's own host.
 - **Keeping it:** the sign-in is saved encrypted, with a key that isn't in the database. It's renewed when it's about to end. If a renewal's answer gets lost, that sign-in is used up, and an admin has to connect the account again.
@@ -272,7 +272,7 @@ Until agents can connect online, the server refuses them: `/mcp` and `/api/agent
 
 **What's pretend:** connecting gives the person a token to paste. The real version needs its own sign-in and consent page for agents, and a separate permission from the person's account host, stored so that our database alone can't use it. The app's wording describes that real version. None of it is built.
 
-## Real sign-in (tested only with made-up accounts on one computer)
+## Real sign-in
 
 `npm run real` runs the app with real sign-in in place of the pretend one, and without the test controls. Only people listed in `INVITED` can sign in. Reminders still go to a pretend outbox.
 
