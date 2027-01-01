@@ -137,7 +137,7 @@ What happens to what people had:
 | Agents, connected or not | None are connected |
 | Signed in | Everyone signs in again |
 
-**This only goes back 31 days.** The ledger deletes each entry 31 days after the office confirms it. So if something was turned off, moved, or deleted before that, the new office can't know. Delivery starts as on, a letter's reminder is added again if the app still has the letter, and an old tab isn't stopped. But nobody gets a message until they've chosen DMs or an email address again.
+**This only goes back 31 days.** The ledger deletes each entry 31 days after the office confirms it. So if something was turned off, moved, or deleted before that, the new office can't know. Delivery starts as on, a letter's reminder is added again if the app still has the letter, and an old tab isn't stopped. But nobody gets a message until they've chosen DMs or an email address again, and from then on that form says what was lost, when, and to check their letters. The date is the day the new office took over.
 
 One more thing is lost: a note that a letter's date couldn't be read. An old tab could add that letter's reminder again, with the old date.
 

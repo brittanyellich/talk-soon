@@ -208,7 +208,8 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined,
     },
 
     // The restore number for new versions, and if a restore is unfinished.
-    state: () => ({ restore: state().restore, restoring: !!state().restoring }),
+    // `reopened` is when a new office last took over from a lost one, or null.
+    state: () => ({ restore: state().restore, restoring: !!state().restoring, reopened: db.get("SELECT reopened FROM state").reopened }),
 
     // Saves the latest choice about something. Safe to repeat. Refuses it if
     // something newer is already here, and gives that instead.

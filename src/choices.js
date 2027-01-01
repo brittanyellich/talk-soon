@@ -50,6 +50,7 @@ export function createChoices({ db, now, ledger, opened = async () => {}, log = 
   // before a restore. If not, it answers nobody and sends nothing. Only we can
   // change that: nothing here does.
   let checked;
+  let reopenedAt = null;
   const ready = () => (checked ??= check().catch((error) => {
     checked = undefined;
     throw error;
@@ -65,12 +66,13 @@ export function createChoices({ db, now, ledger, opened = async () => {}, log = 
       nameIt(empty);
       throw closed();
     }
-    const { restore, restoring } = await ask("state");
+    const { restore, restoring, reopened } = await ask("state");
     if (restoring) throw closed();
     // A new database starts with a new ledger, or takes over a lost one's. Both
     // are saved together, so it can't be let in with the wrong number.
     db.run("UPDATE office SET accepted = 1, restore = iif(restore = 0 AND ?, ?, restore)", restore === 1 || (isNew && empty) ? 1 : 0, restore);
     if (restore !== office().restore) throw closed();
+    reopenedAt = reopened;
     await opened();
   }
   // Says which office this is, so that we can name it if the other one is lost.
@@ -177,6 +179,8 @@ export function createChoices({ db, now, ledger, opened = async () => {}, log = 
       const { restore, restoring } = await ask("state");
       return restoring || restore !== office().restore;
     },
+    // When this office took over from a lost one, or null.
+    reopened: () => reopenedAt,
     // For an office that took over from a lost one: what the ledger still has
     // about these, in the same order. Any other office has it all already.
     lookBack: async (list) => (office().restore > 1 ? ask("lookAll", list.map(about)) : list.map(() => null)),

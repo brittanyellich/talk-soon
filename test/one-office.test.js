@@ -210,7 +210,7 @@ test("the ledger only answers its own office, and only what an office can ask", 
   assert.equal(ledger.meet("one"), true);
   assert.equal(ledger.meet("one"), true);
   assert.equal(ledger.meet("two"), false);
-  assert.deepEqual(ledger.ask("one", "state", []), { answer: { restore: 1, restoring: false } });
+  assert.deepEqual(ledger.ask("one", "state", []), { answer: { restore: 1, restoring: false, reopened: null } });
   assert.deepEqual(ledger.ask("two", "setSwitch", ["sending", true]), { closed: true });
   assert.equal(ledger.switches().sending.on, false);
   for (const name of ["meet", "ask", "constructor", "nothing"]) assert.throws(() => ledger.ask("one", name, []), /Not a question/);

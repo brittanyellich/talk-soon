@@ -615,6 +615,8 @@ function reminderChoices({ api }, settings) {
   update();
   return {
     node: el("fieldset", {}, el("legend", {}, "How should we tell you?"),
+      // We can't tell who it was about, so everyone sees it.
+      settings.reopened && el("p", {}, `We lost our reminder settings on ${showDate(localDate(settings.reopened, zone))}, so please choose yours again. Check your letters too: a reminder you turned off before then may be back on.`),
       can.dm && el("label", { class: "check" }, dm, "Bluesky DM"),
       can.email && el("label", { class: "check" }, email, "Email"),
       box,

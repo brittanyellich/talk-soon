@@ -131,6 +131,8 @@ export function createReminders({
       dm: !!p?.dm,
       email: p?.email ?? null,
       emailConfirmed: !!p?.confirmed,
+      // Only after the main database was lost, so the page can say so.
+      ...(choices.reopened() && { reopened: choices.reopened() }),
     };
   };
   // Where to send, or null if the person has turned this off.

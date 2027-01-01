@@ -348,9 +348,10 @@ test("nobody gets DMs or emails until they choose them again", async (t) => {
   const { s, first } = await inUse(t);
   await first.reminders.set(robin, LETTER, june);
   const second = await s.replace();
+  const reopened = s.now;
   await s.carryOn(second);
   await second.reminders.remember(robin);
-  assert.deepEqual(second.reminders.settings(robin), { chosen: false, delivery: true, dm: false, email: null, emailConfirmed: false });
+  assert.deepEqual(second.reminders.settings(robin), { chosen: false, delivery: true, dm: false, email: null, emailConfirmed: false, reopened });
   await s.add(second, june);
   assert.deepEqual(s.list(second), []);
   await s.goTo(second, june);
@@ -453,6 +454,40 @@ test("a tab from before an account was deleted can't bring anything back, even a
   // A letter that's still there is read again, and then it's fine.
   await s.add(again, july, { letter: OTHER });
   assert.deepEqual(s.list(again), [[OTHER, july.opensOn]]);
+});
+
+test("if the ledger doesn't say whether an account was deleted, nothing is added, even after a restart", async (t) => {
+  const { s, first } = await inUse(t);
+  await s.add(first, june);
+  await first.reminders.forget(robin);
+  let office = await s.replace();
+  await office.reminders.setDm(robin, true);
+  const old = () => office.reminders.set(robin, LETTER, june, null);
+  for (const when of ["at first", "after a restart"]) {
+    for (const part of ["question", "answer"]) {
+      s.lose = (name, lost) => name === "lookAll" && lost === part;
+      for (const ask of [() => office.reminders.remember(robin), old, () => office.reminders.turn(robin, LETTER, { on: true, ...june }, null)])
+        await assert.rejects(ask(), { status: 503 }, `${when}, without the ${part}`);
+      assert.deepEqual(s.list(office), []);
+    }
+    s.lose = undefined;
+    await assert.rejects(old(), CHANGED, when);
+    office = s.office(office.db);
+  }
+});
+
+test("everyone hears that the settings were lost, for as long as it's the new office", async (t) => {
+  const { s, first } = await inUse(t);
+  assert.ok(!("reopened" in first.reminders.settings(robin)));
+  const second = await s.replace();
+  const when = s.now;
+  s.now += 400 * DAY;
+  const again = s.office(second.db);
+  for (const { reminders } of [second, again]) {
+    await reminders.ready();
+    for (const person of [robin, "did:example:someone-new"]) assert.equal(reminders.settings(person).reopened, when);
+    assert.equal((await reminders.setDelivery(robin, true)).reopened, when);
+  }
 });
 
 test("what was turned off more than 31 days before the loss isn't known, but nobody gets a message without choosing again", async (t) => {
