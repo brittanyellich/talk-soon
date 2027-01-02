@@ -1,6 +1,7 @@
 import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
 import { saveChoices, sealWithout } from "/shared/choices.js";
 import { PRESETS, addDays, addMonths, localDate, nudgeAt } from "/shared/dates.js";
+import { PAST, createDrafts, isAboutDraft, newDraft } from "/shared/draft.js";
 import { askForReminder, byOpeningDay, canShow, createLetters, isImported, isOpened, pastLetters, isReady as isReadyAt } from "/shared/letters.js";
 import { createSession } from "/session.js";
 
@@ -51,20 +52,23 @@ addEventListener("resize", () => fitLetter());
 let turn = 0; // Goes up with each page asked for, so an older one can tell it's late.
 let session; // Who's signed in, and how to reach our server and their account.
 const now = () => session.now();
-const newDraft = () => ({ text: "", choice: "1y", custom: "" });
+const drafts = createDrafts({ storage: () => localStorage, now: Date.now });
+const pastDrafts = createDrafts({ storage: () => localStorage, now: Date.now, kind: PAST });
+drafts.tidy(); // On every page, signed in or not.
+pastDrafts.tidy();
 
 // Everything the page holds about whoever is signed in, or about nobody (no
 // `did`). Each page and button keeps the one it started with. Once that person
 // is gone, all of these refuse, so a job they started stops where it is.
 let current;
 function newPerson() {
-  const { did, name, api, host, check } = session.connect();
+  const { did, name, api, host, check, mayKeep } = session.connect();
   const only = (work) => (...args) => {
     check();
     return work(...args);
   };
   return {
-    did, name, api, check,
+    did, name, api, check, mayKeep,
     letters: did && createLetters({ did, call: host }),
     go: only(go),
     show: only(show),
@@ -77,7 +81,9 @@ function newPerson() {
     isAdmin: false,
     agentPage: false,
     draft: newDraft(),
-    pastDraft: "",
+    sealing: null, // Done once the letter being sealed is saved, or couldn't be.
+    adding: null, // The same, for a past letter.
+    pastDraft: newDraft(PAST),
     // Addresses whose confirmation link may not have been sent. See saveChoices.
     unsent: new Set(),
     // The letter to show right away, because they just chose to open it. A link
@@ -110,6 +116,10 @@ function changePerson(note = "") {
   current.nextNote = note;
   if (last?.did && last.did === current.did)
     Object.assign(current, { draft: last.draft, pastDraft: last.pastDraft, unsent: last.unsent });
+  else if (current.did) {
+    current.draft = drafts.find(current.did) ?? newDraft();
+    current.pastDraft = pastDrafts.find(current.did) ?? newDraft(PAST);
+  }
   if ($("dialog").open) $("dialog").close("");
   main.replaceChildren();
   say("");
@@ -118,9 +128,9 @@ function changePerson(note = "") {
 }
 
 async function signOut(person) {
-  if ((person.draft.text.trim() || person.pastDraft.trim()) && !(await ask({
+  if ((person.draft.text.trim() || person.pastDraft.text.trim() || drafts.has(person.did) || pastDrafts.has(person.did)) && !(await ask({
     title: "Sign out and lose your letter?",
-    text: "You've started a letter that isn't sealed yet. Signing out deletes it.",
+    text: "You've started a letter that isn't finished yet. Signing out deletes it.",
     yes: "Sign out",
     no: "Stay signed in",
   }))) return;
@@ -130,7 +140,12 @@ async function signOut(person) {
 // They're signed out here before anything is sent, so a slow or missing answer
 // only changes what this says. Nobody is signed in now, so it's the plain `go`.
 async function leave(note) {
+  // Before anything is sent, then again in case another tab was still saving.
+  drafts.remove();
+  pastDrafts.remove();
   const ending = session.signOut();
+  drafts.remove();
+  pastDrafts.remove();
   const nobody = current;
   go("#/", note);
   $("home").focus();
@@ -139,15 +154,20 @@ async function leave(note) {
   if (problem && current === nobody) say(`${note} ${problem}`);
 }
 
+const draftIsSaved = (person) => drafts.isSaved(person.did, person.draft);
+const pastIsSaved = (person) => pastDrafts.isSaved(person.did, person.pastDraft);
 const writing = () => ["write", "add"].includes(location.hash.split("/")[1]) && !!$("text")?.value.trim();
 // Their account host ended the sign-in. Only a letter they're still writing
-// stays, because it isn't saved anywhere else. False if there wasn't one.
+// stays. False if there wasn't one. From here this tab saves nothing more,
+// because they may have signed out in another.
 function keepWriting() {
   if (!writing()) return false;
   turn++;
   current.ended = true;
   if ($("dialog").open) $("dialog").close("");
-  say("Your sign-in has ended, so this letter can't be saved yet. To keep it, sign in again in another tab and come back here, or copy it somewhere safe. Leaving this page clears it.");
+  say((location.hash.startsWith("#/write") ? draftIsSaved : pastIsSaved)(current)
+    ? "Your sign-in has ended. What you've written so far is saved in this browser for up to a week, but anything you add now isn't. To carry on, sign in again."
+    : "Your sign-in has ended, so this letter can't be saved yet. To keep it, sign in again in another tab and come back here, or copy it somewhere safe. Leaving this page clears it.");
   showMenu(false);
   return true;
 }
@@ -363,34 +383,73 @@ const privacyPage = () => [...$("privacy").content.cloneNode(true).children];
 
 async function addPage(person) {
   const { api, letters, go, say } = person;
+  // They left while one was being added. Find out how that went first.
+  await person.adding;
+  // It may have been saved in another tab since this one opened.
+  if (!person.pastDraft.text.trim() && person.mayKeep()) person.pastDraft = pastDrafts.find(person.did) ?? person.pastDraft;
   await letters.list();
+  await person.adding; // Again, in case they added it from the last page since.
+  let draft = person.pastDraft;
   const today = localDate(now(), zone);
-  const text = letterBox(person.pastDraft, (value) => (person.pastDraft = value));
-  const delivered = el("input", { type: "date", id: "delivered", max: today });
-  const wrote = el("input", { type: "date", id: "wrote", max: today });
+  const saved = el("p", { class: "soft", id: "saved", role: "status" });
+  const keep = () => {
+    if (person.pastDraft !== draft) {
+      // It's added, and this page is about to go.
+    } else if (!draft.text.trim()) {
+      pastDrafts.removeLetter(draft.id);
+      draft.id = newDraft(PAST).id; // What they write next is another letter.
+    } else if (person.mayKeep()) pastDrafts.save(person.did, draft);
+    showSaved();
+  };
+  const text = letterBox(draft.text, (value) => { draft.text = value; keep(); }, { "aria-describedby": "saved" });
+  const dateBox = (name) => {
+    const box = el("input", { type: "date", id: name, max: today, oninput: () => { draft[name] = box.value; keep(); } });
+    box.value = draft[name];
+    return box;
+  };
+  const delivered = dateBox("delivered");
+  const wrote = dateBox("wrote");
+  showSaved(saved, "add");
   const error = errorLine();
+  // As on Write, nothing can change until it's added or couldn't be.
+  const lock = (on) => (text.readOnly = delivered.disabled = wrote.disabled = on);
+  const add = async () => {
+    const words = {
+      text: text.value,
+      deliveredOn: delivered.value,
+      // A half-typed date reads as blank, so catch it instead of dropping it.
+      writtenOn: wrote.validity.badInput ? "incomplete" : wrote.value,
+      timeZone: zone,
+      now: now(),
+    };
+    lock(true);
+    try {
+      await letters.addPast(words);
+      pastDrafts.removeLetter(draft.id);
+      draft = person.pastDraft = newDraft(PAST);
+      showSaved();
+    } catch (error) {
+      lock(false);
+      throw error;
+    }
+  };
   return [
     el("h1", {}, "Add a past letter"),
     el("p", {}, "Paste a letter your past self already sent you. It goes straight from your browser to your account. We never receive the words."),
     el("form", { noValidate: true, onsubmit: act(error, async (event) => {
       const another = event.submitter?.value === "another";
-      await letters.addPast({
-        text: text.value,
-        deliveredOn: delivered.value,
-        // A half-typed date reads as blank, so catch it instead of dropping it.
-        writtenOn: wrote.validity.badInput ? "incomplete" : wrote.value,
-        timeZone: zone,
-        now: now(),
-      });
-      person.pastDraft = "";
+      const adding = add();
+      person.adding = adding.catch(() => {}); // `act` says what went wrong.
+      await adding;
       api("POST", "/api/imported").catch(() => {});
       if (!another) return go("#/letters", "Added to your past letters.");
       text.value = delivered.value = wrote.value = "";
+      lock(false);
       fitLetter(text);
       say("Added. Ready for the next one.");
       text.focus();
     }) },
-      el("label", { for: "text" }, "Letter"), text,
+      el("label", { for: "text" }, "Letter"), text, saved,
       el("div", { class: "pair" },
         el("div", {}, el("label", { for: "delivered" }, "Date delivered"), delivered),
         el("div", {}, el("label", { for: "wrote" }, "Date written (if you know it)"), wrote)),
@@ -676,35 +735,83 @@ function signInPage() {
   ];
 }
 
+// Only says it's saved if it's there right now.
+function showSaved(line = $("saved"), page = location.hash.split("/")[1]) {
+  if (!line) return;
+  const [draft, isSaved, yes, no] = page === "add"
+    ? [current.pastDraft, pastIsSaved, "Kept in this browser until you save it, for up to a week.", "Not saved yet."]
+    : [current.draft, draftIsSaved, "Saved in this browser until you seal it, for up to a week.", "Not saved until you seal it."];
+  const words = !draft.text.trim() ? "" : isSaved(current) ? yes : no;
+  if (line.textContent !== words) line.textContent = words;
+}
+addEventListener("storage", (event) => isAboutDraft(event) && current && showSaved());
+
 async function writePage(person, choice) {
   const { api, letters, go } = person;
+  // They left while it was being sealed. Find out how that went first, so they
+  // can't change a letter that's on its way.
+  await person.sealing;
+  // It may have been saved in another tab since this one opened.
+  if (!person.draft.text.trim() && person.mayKeep()) person.draft = drafts.find(person.did) ?? person.draft;
   // A stamp picked on the home page. It's in the address so it lasts through
   // signing in, then taken out so it can't undo a later choice.
   if (choice === "custom" || PRESETS.some((p) => p.id === choice)) {
+    // Not if another tab has saved newer words.
+    const same = draftIsSaved(person);
     person.draft.choice = choice;
+    if (same && person.mayKeep()) drafts.save(person.did, person.draft);
     history.replaceState(null, "", "#/write");
   }
   // Finds out now, not after writing, if Spaces won't work.
   const already = await letters.list();
   const settings = await api("GET", "/api/settings");
-  const text = letterBox(person.draft.text, (value) => (person.draft.text = value), { placeholder: "Dear future me…", "aria-describedby": "not-saved" });
-  const date = datePicker({ ...person.draft, onchange: (picked) => Object.assign(person.draft, picked) });
+  await person.sealing; // Again, in case they sealed it from the last page since.
+  const draft = person.draft;
+  const saved = el("p", { class: "soft", id: "saved", role: "status" });
+  const keep = () => {
+    if (person.draft !== draft) {
+      // It's sealed, and this page is about to go.
+    } else if (!draft.text.trim()) {
+      drafts.removeLetter(draft.id);
+      draft.id = newDraft().id; // What they write next is another letter.
+    } else if (person.mayKeep()) drafts.save(person.did, draft);
+    showSaved();
+  };
+  const text = letterBox(draft.text, (value) => { draft.text = value; keep(); }, { placeholder: "Dear future me…", "aria-describedby": "saved" });
+  let ready = false; // The picker calls this once by itself, before they've picked.
+  const date = datePicker({ ...draft, onchange: (picked) => { Object.assign(draft, picked); if (ready) keep(); } });
+  ready = true;
+  showSaved(saved);
   // Suggest a DM for a first letter. Someone coming back after deleting their
   // account has letters but no choices, so theirs stay off until they choose.
   const how = reminderChoices(person, { ...settings, suggestDm: !already.length });
   const error = errorLine();
+  // Nothing can change from the click until it's sealed, so what's sealed is what
+  // they saw, and nothing they add can be deleted with it. If it fails, they can
+  // carry on writing.
+  const lock = (on) => (text.readOnly = date.node.disabled = on);
+  const seal = async () => {
+    const [words, opensOn] = [text.value, date.value()];
+    lock(true);
+    try {
+      const reminders = await how.save({ instead: sealWithout });
+      const letter = await letters.seal({ text: words, opensOn, timeZone: zone, now: now() });
+      drafts.removeLetter(draft.id);
+      person.draft = newDraft();
+      showSaved();
+      return { letter, reminders };
+    } catch (error) {
+      lock(false);
+      throw error;
+    }
+  };
   return [
     el("h1", {}, "Dear future me"),
     el("form", { noValidate: true, onsubmit: act(error, async () => {
       if (!text.value.trim()) throw new Error("Write something first.");
-      const saved = await how.save({ instead: sealWithout });
-      const letter = await letters.seal({
-        text: text.value,
-        opensOn: date.value(),
-        timeZone: zone,
-        now: now(),
-      });
-      person.draft = newDraft();
+      const sealing = seal();
+      person.sealing = sealing.catch(() => {}); // `act` says what went wrong.
+      const { letter, reminders } = await sealing;
       // Adds one to a total. Never says which letter.
       api("POST", "/api/sealed").catch(() => {});
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
@@ -718,7 +825,7 @@ async function writePage(person, choice) {
         if (error.code === "TooManyReminders") note += ` ${error.message} We'll add one for this letter on a later visit, once there's room.`;
         else if (canRemind) note += " We couldn't set the reminder yet. We'll try again next time you visit.";
       }
-      if (can.email && saved.email && !saved.emailConfirmed) note += " Check your email to confirm your address.";
+      if (can.email && reminders.email && !reminders.emailConfirmed) note += " Check your email to confirm your address.";
       await session.refresh();
       go("#/letters", note);
     }) },
@@ -726,8 +833,7 @@ async function writePage(person, choice) {
         el("label", { for: "text" }, "Your letter"),
         // What they've written so far is still here when they come back.
         el("a", { href: "#/about/privacy" }, "Who can read my letters?")),
-      text,
-      el("p", { class: "soft", id: "not-saved" }, "Not saved until you seal it."),
+      text, saved,
       date.node, how.node,
       canRemind && settings.delivery && el("p", { class: "soft" }, "This applies to all your letters. Reminders never include what you wrote."),
       error,
@@ -1037,6 +1143,9 @@ function deletePage(person) {
         throw problem;
       });
       person.draft = newDraft();
+      person.pastDraft = newDraft(PAST);
+      drafts.remove();
+      pastDrafts.remove();
       if (!too.checked)
         return leave("Your Talk Soon account is deleted. Your letters are still in your own account.");
       await deleteLetters();
@@ -1362,15 +1471,17 @@ async function render() {
       confirm: () => confirmPage(person, value),
     }[page] ?? lettersPage)(person);
   } catch (error) {
-    // Only in this tab, so it has to stay where they can copy it.
-    const unsaved = { write: person.draft.text, add: person.pastDraft }[page] ?? "";
+    // It has to stay where they can copy it.
+    const unsaved = { write: person.draft.text, add: person.pastDraft.text }[page] ?? "";
     nodes = [
       ...(error.code === "NoSpaces" ? noSpaces() : [
         el("h1", {}, "That didn't work"),
         el("p", { class: "error", role: "alert" }, error.message),
       ]),
       ...(unsaved.trim() ? [
-        el("label", { for: "text" }, "Your letter isn't saved. Copy it somewhere safe before you close this page."),
+        el("label", { for: "text" }, (page === "write" ? draftIsSaved : pastIsSaved)(person)
+          ? `Your letter isn't ${page === "write" ? "sealed" : "added"} yet. It's saved in this browser for up to a week.`
+          : "Your letter isn't saved. Copy it somewhere safe before you close this page."),
         letterBox(unsaved, () => {}, { readOnly: true }),
       ] : []),
       // Loading Admin again also shows if it has closed.
@@ -1385,7 +1496,7 @@ async function render() {
 }
 
 addEventListener("beforeunload", (event) => {
-  if (current?.draft.text.trim() || current?.pastDraft.trim()) event.preventDefault();
+  if ((current?.draft.text.trim() && !draftIsSaved(current)) || (current?.pastDraft.text.trim() && !pastIsSaved(current))) event.preventDefault();
 });
 // Links such as #/settings/data and #/about/privacy go to one part of a page.
 function focusSection() {

@@ -264,6 +264,37 @@ for (const [what, note] of [["over", /has ended/], ["busy", /couldn't reach your
   });
 }
 
+test("an unsealed letter is only saved while they're signed in, whichever tab that ends in", async (t) => {
+  const b = browser(t);
+  b.writing = true;
+  b.signIn("robin");
+  const session = await b.open();
+  const robin = session.connect();
+  assert.equal(robin.mayKeep(), true);
+  // Signed out in another tab. This one hasn't heard yet.
+  b.signOut();
+  assert.equal(robin.mayKeep(), false);
+  await wait(50);
+  assert.equal(session.connect().mayKeep(), false, "nobody is signed in");
+  b.signIn("robin");
+  await wait(50);
+  const again = session.connect();
+  assert.equal(again.mayKeep(), true);
+  assert.equal(robin.mayKeep(), false, "the old page stays stopped");
+  // Their host ends it while they're writing.
+  b.wrong.robin = "over";
+  b.signIn("robin");
+  assert.equal(again.mayKeep(), false);
+  await wait(50);
+  assert.equal(b.kept, 1);
+  assert.equal(session.connect().mayKeep(), false);
+  b.wrong.robin = null;
+  b.signIn("sam");
+  await wait(50);
+  assert.equal(session.connect().mayKeep(), true);
+  assert.equal(again.mayKeep(), false);
+});
+
 test("a host that isn't answering doesn't sign anyone out", async (t) => {
   const b = browser(t);
   b.wrong.robin = "busy";
