@@ -19,7 +19,6 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
 const TOKEN = "made-up-token-1234";
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
-const EMAILS = "First@example.com, second@example.com";
 const COMMIT = "c".repeat(40);
 const VERSION = "01234567-89ab-cdef-0123-456789abcdef";
 const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"];
@@ -41,7 +40,7 @@ function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) =>
     commit: good(`${COMMIT}\n`), status: good(), build: good(), dry: good(), list: good(again ? HAS_KEYS : "[]"),
     upload: good(`Uploaded talk-soon\nCurrent Version ID: ${VERSION}\n`), ...says,
   };
-  const typed = { token: TOKEN, account: ACCOUNT, did: DID, emails: EMAILS, yes: "yes", ...answers };
+  const typed = { token: TOKEN, account: ACCOUNT, yes: "yes", ...answers };
   s.run = async (command, args, { input, settings }) => {
     const name = command === "git" ? { "rev-parse": "commit", status: "status" }[args[0]]
       : args[0] === "scripts/build-site.js" ? "build" : args.includes("list") ? "list" : args.includes("--dry-run") ? "dry" : "upload";
@@ -53,7 +52,7 @@ function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) =>
     return typeof replies[name] === "function" ? replies[name](s) : replies[name];
   };
   const ask = async (question, { hide = false } = {}) => {
-    const name = /token/.test(question) ? "token" : /account ID/.test(question) ? "account" : /DID/.test(question) ? "did" : /Email/.test(question) ? "emails" : "yes";
+    const name = /token/.test(question) ? "token" : /account ID/.test(question) ? "account" : "yes";
     s.questions.push(`${name}${hide ? " hidden" : ""}`);
     return typeof typed[name] === "function" ? typed[name](s) : typed[name];
   };
@@ -71,7 +70,7 @@ function setup(t, { says = {}, answers = {}, cloudflare = {}, config = (text) =>
   return s;
 }
 const ALL = ["commit", "status", "build", "dry", "list", "commit", "status", "upload"];
-const secretsIn = (keys) => [TOKEN, keys.LEDGER_KEY, keys.DM_SESSION_KEY, keys.DM_CLIENT_KEY, JSON.parse(keys.DM_CLIENT_KEY).d, "first@example.com", "second@example.com"];
+const secretsIn = (keys) => [TOKEN, keys.LEDGER_KEY, keys.DM_SESSION_KEY, keys.DM_CLIENT_KEY, JSON.parse(keys.DM_CLIENT_KEY).d];
 // Stops before the upload, and says so.
 async function refuses(t, options, pattern) {
   const s = setup(t, options);
@@ -147,18 +146,18 @@ test("the fingerprint changes with any file's name or contents, and nothing else
   for (const other of [[["worker.js", "x"], ["public/b.js", "b"]], [["worker.js", "a"], ["public/c.js", "b"]], [["worker.js", "a"]]]) assert.notEqual(make(other), first);
 });
 
-test("it uploads the code and all five secrets at once", async (t) => {
+test("it uploads the code and all three keys at once", async (t) => {
   const s = setup(t);
   await s.deploy();
   assert.deepEqual(s.names(), ALL);
-  assert.deepEqual(s.questions, ["token hidden", "account", "did", "emails hidden", "yes"]);
+  assert.deepEqual(s.questions, ["token hidden", "account", "yes"]);
   const { args, input, settings } = s.upload();
   assert.deepEqual(args.slice(1), ["deploy", "--config", "wrangler.live.jsonc", "--no-autoconfig", "--secrets-file", "/dev/stdin"]);
-  assert.deepEqual(JSON.parse(input), { ...s.keys, INVITED_DIDS: DID, ALLOWED_EMAILS: "first@example.com,second@example.com" });
+  assert.deepEqual(JSON.parse(input), s.keys);
   assert.deepEqual([settings.CLOUDFLARE_API_TOKEN, settings.CLOUDFLARE_ACCOUNT_ID], [TOKEN, ACCOUNT]);
   assert.match(s.shown.at(-1), new RegExp(`Version ID: ${VERSION}$`));
   const summary = s.shown.find((text) => text.includes("Ready to upload"));
-  for (const part of [COMMIT, fingerprint(s.root), DID, /Email addresses: +2$/m]) assert.match(summary, new RegExp(part));
+  for (const part of [COMMIT, fingerprint(s.root), "new ones are made", "Anyone can sign in. Admin is open, only to the account in ADMIN_DIDS."]) assert.ok(summary.includes(part), part);
 });
 
 test("secrets only go to Wrangler, through the pipe", async (t) => {
@@ -213,22 +212,6 @@ test("it refuses a Worker that isn't empty, or might not be", async (t) => {
 test("the token and the account ID have to look right", async (t) => {
   for (const token of ["", "two words", "made-up…"]) assert.ok(!(await refuses(t, { answers: { token } }, /token is empty, or/)).after.includes("list"));
   for (const account of ["", "short", ACCOUNT.toUpperCase(), `${ACCOUNT}0`]) assert.ok(!(await refuses(t, { answers: { account } }, /32 characters/)).after.includes("list"));
-});
-
-test("exactly one DID can sign in", async (t) => {
-  for (const did of ["", `${DID},did:plc:dddddddddddddddddddddddd`, `${DID},${DID}`, `${DID},`, `${DID} ${DID}`, "morgan.example.com", "did:plc:short", "*"])
-    await refuses(t, { answers: { did } }, /exactly one DID/);
-  await refuses(t, { answers: { did: "did:plc:dddddddddddddddddddddddd" } }, /isn't the admin's DID/);
-});
-
-test("one mistake in the addresses stops it, without showing any of them", async (t) => {
-  for (const emails of ["", " ", ",", "good@example.com,", "good@example.com,bad@example..com", "bad@example.com.,good@example.com", "good@example.com other@example.com", "good@example.com;other@example.com", "good@example.com,*"]) {
-    const { text, keys } = await refuses(t, { answers: { emails } }, /addresses isn't right/);
-    assert.ok(!/good|bad|other@/.test(text), text);
-    assert.equal(keys, undefined, "no keys yet");
-  }
-  const { text } = await refuses(t, { answers: { emails: "twice@example.com, TWICE@example.com" } }, /there twice/);
-  assert.ok(!/twice@/i.test(text));
 });
 
 test("anything but yes uploads nothing", async (t) => {
