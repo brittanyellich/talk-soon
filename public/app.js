@@ -1426,6 +1426,7 @@ const noSpaces = () => [
 ];
 
 async function render() {
+  if (!current) return; // Still starting. The first page is drawn right after.
   if (current.ended) session.drop();
   const mine = ++turn;
   const person = current;

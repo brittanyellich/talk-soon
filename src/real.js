@@ -9,6 +9,7 @@ import { createOpening } from "./opening.js";
 import { createRealSignIn } from "./real-sign-in.js";
 import { openLocalLedger } from "./local-ledger.js";
 import { createReminders } from "./reminders.js";
+import { prepareSchema } from "./schema.js";
 import { createFakeSenders } from "./senders.js";
 import { startApp } from "./server.js";
 import { createSessions } from "./sessions.js";
@@ -22,6 +23,7 @@ mkdirSync(DATA, { recursive: true, mode: 0o700 });
 
 const now = Date.now;
 const db = openDatabase(`${DATA}/reminders.db`);
+prepareSchema(db); // The opening reads it before reminders do.
 const senders = createFakeSenders({
   file: `${DATA}/outbox.json`, people: [...invited].map((did) => ({ did, dms: "all" })), now });
 const identity = createIdentity({ plcUrl, localHandles });
