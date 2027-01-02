@@ -969,6 +969,86 @@ test("once it's done, a late answer about the same deletion can't touch a new st
   }
 });
 
+// Keeps back the ledger's answers, one at a time and each only once.
+function holds(s) {
+  const list = [];
+  s.after = async (name, [input]) => {
+    const i = list.findIndex((one) => one.name === name && one.kind === input?.kind);
+    if (i < 0) return;
+    const [one] = list.splice(i, 1);
+    one.arrived();
+    await one.opened;
+  };
+  return (name, kind) => {
+    const one = { name, kind };
+    one.there = new Promise((done) => (one.arrived = done));
+    one.opened = new Promise((done) => (one.go = done));
+    list.push(one);
+    return one;
+  };
+}
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(setImmediate); };
+
+test("what the daily job was looking up when they asked to be deleted isn't turned off afterwards", async (t) => {
+  const s = await pending(t, null, { ask: false });
+  // The ledger never gets this, so the daily job would turn it off.
+  s.before = (name, [input]) => {
+    if (name !== "record" || input.kind !== "dm") return;
+    s.before = undefined;
+    throw new Error("Lost");
+  };
+  assert.equal((await s.sam("PUT", "/api/dm", { on: true })).status, 503);
+  s.now += 11 * MINUTE;
+  const hold = holds(s);
+  const look = hold("look", "dm"), deletion = hold("record", "account"), off = hold("record", "dm");
+  const daily = s.office.daily();
+  await look.there;
+  const leaving = s.sam("DELETE", "/api/me");
+  await deletion.there;
+  look.go();
+  await settle();
+  deletion.go();
+  await ok(leaving);
+  off.go();
+  await daily;
+  await s.isGone();
+});
+
+test("a deletion's late answer doesn't sign out someone who has come back since", async (t) => {
+  const s = await pending(t, null, { ask: false });
+  const hold = holds(s);
+  // Done here, and only telling the ledger so takes long.
+  const telling = hold("confirm", "account");
+  const first = s.sam("DELETE", "/api/me");
+  await telling.there;
+  const again = await s.signIn(SAM);
+  const answer = hold("record", "account");
+  const second = again("DELETE", "/api/me");
+  await answer.there;
+  telling.go();
+  await ok(first);
+  const back = await s.signIn(SAM);
+  answer.go();
+  await second;
+  assert.equal((await back("GET", "/api/settings")).status, 200);
+  assert.equal(s.joined(), 1);
+});
+
+test("of two sign-ins waiting for a deletion, one can't undo what the other asked for", async (t) => {
+  const s = await pending(t, "lost");
+  s.fail = null;
+  const telling = holds(s)("confirm", "account");
+  const waiting = tries(s, SAM);
+  await telling.there;
+  const other = await s.signIn(SAM);
+  const leaving = other("DELETE", "/api/me");
+  await settle();
+  telling.go();
+  await ok(leaving);
+  assert.equal((await waiting).status, 401);
+  await s.isGone();
+});
+
 test("signing in while they're asking to be deleted waits for that, and is a new start", async (t) => {
   const s = await pending(t, null, { ask: false });
   let go;
