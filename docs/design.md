@@ -380,12 +380,6 @@ Nobody has signed in or created a Space to test this. A host can show it has no 
 
 "Private, but not end-to-end encrypted. The company or person who runs your account host could technically read your letters."
 
-## Before anything goes online
+## If we ever shut down
 
-- [x] Buy talksoon.at (2026-12-31)
-- [x] Set up its DNS
-- [x] Publish the record types (2027-01-02)
-
-Still needed: reviewing sign-in and the service token, the DM account, an email provider, and deciding how long backups keep deleted data, then saying so in the app.
-
-A shutdown plan, because letters can wait years: tell everyone with a waiting letter first, through the reminders they chose and in the app, with time to download their letters. The letters stay in their own accounts either way. People who chose no reminders would only see it in the app, so the app says this when both are off.
+Letters can wait years, so the plan is to tell everyone with a waiting letter first, through the reminders they chose and in the app, with time to download their letters. The letters stay in their own accounts either way. People who chose no reminders would only see it in the app, so the app says this when both are off.
