@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { JoseKey } from "@atproto/jwk-jose";
+import { readAdmins } from "../src/admins.js";
 import { createFront } from "../src/front.js";
 import { createIdentity } from "../src/identity.js";
 import { createLedger } from "../src/ledger.js";
@@ -25,11 +26,21 @@ const ENV = {
   ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US,
   LEDGER_KEY: "made-up key ".repeat(4), DM_SESSION_KEY: randomBytes(32).toString("base64url"),
   DM_CLIENT_KEY: await newKey(),
-  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, EMAILS_PER_DAY: "200", ADMIN_OPEN_ON: "2027-01-04",
+  EMAILS_PER_DAY: "200",
+};
+// The site is open to everyone. The code that can close it is still there, and a
+// test that names one of these tries it. worker.js never does.
+const CLOSING = ["INVITED_DIDS", "ALLOWED_EMAILS", "OPEN_TO_EVERYONE"];
+const LISTS = { INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS };
+const whoFor = (env) => {
+  if (!CLOSING.some((name) => name in env)) return undefined;
+  const { INVITED_DIDS, ALLOWED_EMAILS } = { ...LISTS, ...env };
+  return { people: readAdmins(INVITED_DIDS), emails: ALLOWED_EMAILS, setting: () => env.OPEN_TO_EVERYONE };
 };
 
-async function setup(t, { env = {}, counters } = {}) {
-  const s = { now: Date.parse("2027-01-04T20:00:00Z"), alarm: null, sets: 0, broken: {}, logs: [], emails: [], db: openDatabase(), env: { ...ENV, ...env } };
+// With `asLive` the office only gets its settings, as worker.js does it.
+async function setup(t, { env = {}, counters, asLive = false } = {}) {
+  const s = { asLive, now: Date.parse("2027-01-04T20:00:00Z"), alarm: null, sets: 0, broken: {}, logs: [], emails: [], db: openDatabase(), env: { ...ENV, ...env } };
   const now = () => s.now;
   const log = (line) => s.logs.push(line);
   const ledgerDb = (s.ledgerDb = openDatabase());
@@ -48,6 +59,7 @@ async function setup(t, { env = {}, counters } = {}) {
       return answer;
     };
     const office = (s.office = await createOffice({
+      ...(!s.asLive && { who: whoFor(s.env) }),
       env: s.env, db: s.db, now, ledger: { meet: asked("meet"), ask: asked("ask") }, mail, log, limits: limits(), fetch: s.internet.fetch,
       identity: (s.identity = createIdentity({ fetch: s.internet.fetch })),
       alarms: { get: async () => s.alarm, set: async (at) => { s.sets++; s.alarm = at; } },
@@ -261,13 +273,10 @@ test("FORCE_OFF works whatever else is set, and sending stays off without it", a
     const s = await setup(t);
     const call = await ready(s);
     await addTest(call);
-    s.env = { ...s.env, FORCE_OFF, ADMIN_OPEN_ON: undefined };
+    s.env = { ...s.env, FORCE_OFF };
     await s.start();
     await s.ask("/");
     await s.until(s.now + 60 * MINUTE);
-    assert.equal((await call("GET", "/api/admin")).status, 404);
-    s.env = { ...s.env, ADMIN_OPEN_ON: "2027-01-04" };
-    await s.start();
     const held = (await ok(call("GET", "/api/admin"))).switches.sending;
     assert.deepEqual([held.on, held.saved, held.forced], [false, true, true], FORCE_OFF);
     assert.equal((await turn(call, "sending", true)).on, false);
@@ -1488,7 +1497,7 @@ test("a deletion the daily job finishes removes them too, unless they've chosen 
 });
 
 test("Admin says who can use it and how many sends are unfinished, and never who has joined", async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { env: LISTS });
   const call = await ready(s);
   await s.signIn(SAM).catch(() => {});
   const look = async () => ok(call("GET", "/api/admin"));
@@ -1520,7 +1529,6 @@ test("a pause is fine on /health for a day, and then late reminders count", asyn
   await s.until(paused + 12 * 60 * MINUTE);
   // Neither a restart nor pausing again starts the day again.
   await s.start();
-  s.env.ADMIN_OPEN_ON = "2027-01-05";
   await turn(await s.signIn(), "sending", false);
   await s.until(paused + DAY);
   assert.deepEqual(await s.health(), [200, "OK, but sending is paused"]);
@@ -1540,28 +1548,85 @@ test("a pause is fine on /health for a day, and then late reminders count", asyn
   assert.deepEqual(await s.health(), [200, "OK, but sending is paused"]);
 });
 
-test("Admin is only open on its day, and the rest doesn't depend on it", async (t) => {
-  for (const ADMIN_OPEN_ON of [undefined, "", "2027-01-05", "yes", "2027-1-4"]) {
-    const s = await setup(t, { env: { ADMIN_OPEN_ON } });
-    const call = await s.signIn();
-    for (const [method, path, input] of [["GET", "/api/admin"], ["PUT", "/api/admin/switch", { name: "sending", on: true }], ["POST", "/api/admin/dm-account/connect", {}], ["POST", "/api/admin/dm-account/finish", {}]])
-      assert.equal((await call(method, path, input)).status, 404, `${ADMIN_OPEN_ON} ${path}`);
-    assert.equal((await s.ask("/admin")).status, 404);
-    await s.until(s.now + MINUTE);
-    assert.deepEqual(await s.health(), [200, "OK, but sending is paused"]);
-    assert.equal((await call("GET", "/api/settings")).status, 200);
+// What may still be saved in Cloudflare from before. Nothing reads it.
+const LEFT_OVER = { INVITED_DIDS: "*", ALLOWED_EMAILS: "nobody@example.com", OPEN_TO_EVERYONE: "no new people", ADMIN_OPEN_ON: "2026-01-01" };
+const ADMIN_ROUTES = [["GET", "/api/admin"], ["PUT", "/api/admin/switch", { name: "sending", on: true, number: 99 }], ["POST", "/api/admin/test", { letter: LETTER, timeZone: "UTC" }],
+  ["DELETE", "/api/admin/test", { letter: LETTER }], ["POST", "/api/admin/dm-account/connect", {}], ["POST", "/api/admin/dm-account/finish", {}]];
+
+test("the live site is open to everyone, whatever is left over in Cloudflare", async (t) => {
+  for (const env of [{}, LEFT_OVER]) {
+    const s = await setup(t, { env, asLive: true });
+    // Sending is still off until an admin turns it on.
+    const sam = await s.signIn(SAM);
+    assert.equal((await sam("PUT", "/api/dm", { on: true })).status, 503);
+    const robin = await ready(s);
+    assert.equal((await ok(robin("GET", "/api/admin"))).opening, "yes");
+    await ok(sam("PUT", "/api/dm", { on: true }));
+    await ok(sam("PUT", "/api/email", { email: "sam@example.com" }));
+    s.emails.length = 0;
+    await ok(sam("PUT", "/api/reminder", { letter: LETTER, opensOn: "2027-01-05", timeZone: "UTC" }));
+    await s.until(s.now + DAY);
+    // Only to their own account, and not to an address they haven't confirmed.
+    assert.deepEqual([s.internet.dms.map((m) => m.to), s.emails], [[SAM], []]);
+    const later = await s.signIn(SAM);
+    await ok(later("PUT", "/api/email", { email: "sam@example.com" }));
+    await ok(later("POST", "/api/confirm", { token: /#\/confirm\/([\w-]+)/.exec(s.emails.at(-1).text)[1] }));
+    s.emails.length = 0;
+    await ok(later("PUT", "/api/reminder", { letter: "3kabcdefghij3", opensOn: "2027-01-06", timeZone: "UTC" }));
+    await s.until(s.now + DAY);
+    assert.deepEqual([s.internet.dms.map((m) => m.to), s.emails.map((m) => m.to)], [[SAM, SAM], ["sam@example.com"]]);
   }
-  // It closes by itself at midnight, Pacific time.
-  const s = await setup(t);
-  const call = await s.signIn();
-  s.now = Date.parse("2027-01-05T07:59:59Z");
-  assert.equal((await call("GET", "/api/admin")).status, 200);
-  s.now += SECOND;
-  assert.equal((await call("GET", "/api/admin")).status, 404);
+});
+
+test("Admin is always open, and only to an admin", async (t) => {
+  for (const env of [{}, LEFT_OVER]) {
+    const s = await setup(t, { env, asLive: true });
+    const robin = await s.signIn();
+    const sam = await s.signIn(SAM);
+    const nowhere = (await sam("GET", "/api/nothing")).body;
+    const before = (await ok(robin("GET", "/api/admin"))).switches;
+    for (const [method, path, input] of ADMIN_ROUTES) {
+      const answer = await sam(method, path, input);
+      assert.deepEqual([answer.status, answer.body], [404, nowhere], path);
+      const signedOut = await s.ask(path, { method, headers: { origin: ENV.ORIGIN }, ...(input && { body: JSON.stringify(input) }) });
+      assert.deepEqual([signedOut.status, await signedOut.json()], [404, nowhere], path);
+    }
+    assert.equal((await ok(sam("GET", "/api/settings"))).admin, undefined);
+    assert.deepEqual((await ok(robin("GET", "/api/admin"))).switches, before);
+    // The page itself is the same one everyone gets, with nothing from Admin in it.
+    const [page, home] = [await s.ask("/admin"), await s.ask("/")];
+    assert.deepEqual([page.status, await page.text()], [200, await home.text()]);
+    s.now += 40 * DAY;
+    assert.equal((await (await s.signIn())("GET", "/api/admin")).status, 200);
+  }
+});
+
+test("when a site that used the lists opens to everyone, nothing is lost and nothing goes out while sending is off", async (t) => {
+  const s = await setup(t, { env: { ...LISTS, OPEN_TO_EVERYONE: "yes" } });
+  const call = await ready(s);
+  const sam = await s.signIn(SAM);
+  await ok(sam("PUT", "/api/dm", { on: true }));
+  await ok(sam("PUT", "/api/reminder", { letter: LETTER, opensOn: "2027-01-05", timeZone: "UTC" }));
+  await addTest(call);
+  // Sam's has been held back, because they aren't on the list. Then sending is turned off.
+  delete s.env.OPEN_TO_EVERYONE;
+  await turn(call, "sending", false);
+  await s.until(s.now + 2 * DAY);
+  const saved = () => ["people", "joined", "reminders", "choices"].map((table) => s.db.all(`SELECT * FROM ${table}`));
+  const before = saved();
+  assert.equal(before[1].length, 2);
+  s.asLive = true;
+  await s.start();
+  await s.ask("/");
+  await s.until(s.now + 2 * DAY);
+  assert.deepEqual([s.internet.dms, s.emails, saved()], [[], [], before]);
+  await turn(await s.signIn(), "sending", true);
+  await s.until(s.now + 20 * MINUTE);
+  assert.deepEqual([s.internet.dms.map((m) => m.to).sort(), s.emails.map((m) => m.to)], [[ROBIN, SAM].sort(), [ADDRESS]]);
 });
 
 test("the page our account's host reads is public, and has no private keys", async (t) => {
-  const s = await setup(t, { env: { ADMIN_OPEN_ON: undefined } });
+  const s = await setup(t, {});
   const res = await s.ask("/oauth/dm-client-metadata.json");
   const text = await res.text();
   const { client_id, redirect_uris, jwks } = JSON.parse(text);
@@ -1578,12 +1643,12 @@ test("the page our account's host reads is public, and has no private keys", asy
 });
 
 test("with a setting or key missing, or wrong, the site doesn't open", async (t) => {
-  for (const name of ["ORIGIN", "SERVICE_DID", "INVITED_DIDS", "ADMIN_DIDS", "DM_ACCOUNT_DID", "LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "EMAILS_PER_DAY"])
+  for (const name of ["ORIGIN", "SERVICE_DID", "ADMIN_DIDS", "DM_ACCOUNT_DID", "LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "EMAILS_PER_DAY"])
     for (const value of [undefined, "", " "]) await assert.rejects(setup(t, { env: { [name]: value } }), /missing|short|read/, `${name} ${value}`);
-  await assert.rejects(setup(t, { env: { INVITED_DIDS: `${ROBIN},robin.example.com` } }), /isn't a DID/);
+  await assert.rejects(setup(t, { env: { ADMIN_DIDS: `${ROBIN},robin.example.com` } }), /isn't a DID/);
   await assert.rejects(setup(t, { env: { ORIGIN: "http://talksoon.at" } }));
   await assert.rejects(setup(t, { env: { DM_SESSION_KEY: "short" } }), /32 bytes/);
-  await assert.rejects(setup(t, { env: { INVITED_DIDS: "*" } }), /^Error: INVITED_DIDS has/);
+  await assert.rejects(setup(t, { env: { ADMIN_DIDS: "*" } }), /^Error: ADMIN_DIDS has/);
   for (const EMAILS_PER_DAY of ["0", "-1", "1.5", "2e2", "200 ", "two hundred", "9999999999"])
     await assert.rejects(setup(t, { env: { EMAILS_PER_DAY } }), /EMAILS_PER_DAY has to be a whole number/, EMAILS_PER_DAY);
   // What's wrong with a key is never quoted.

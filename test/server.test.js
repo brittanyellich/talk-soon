@@ -11,7 +11,7 @@ import { ADMIN, PEOPLE } from "../src/people.js";
 import { createPretendSignIn, testRoutes } from "../src/pretend.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
-import { startApp } from "../src/server.js";
+import { startApp, startHost } from "../src/server.js";
 import { PRESETS } from "../src/shared/dates.js";
 
 async function start(t, admins = new Set([ADMIN]), pick = (senders) => senders) {
@@ -360,4 +360,25 @@ test("the page learns how much room is left, and why there was none", async (t) 
   const { status, body } = await call("PUT", "/api/reminder", did, { letter: key(500), ...when });
   assert.deepEqual([status, body.error], [409, "TooManyReminders"]);
   assert.equal((await call("GET", "/api/reminders", did)).body.room, 0);
+});
+
+test("requests can be up to 16 KB, and ones to the made-up host can hold a letter", async (t) => {
+  const call = await start(t);
+  const did = PEOPLE[0].did;
+  const MOST = 16 * 1024;
+  const sized = (size) => { const empty = JSON.stringify({ on: false, pad: "" }); return JSON.stringify({ on: false, pad: "x".repeat(size - empty.length) }); };
+  const headers = { authorization: `Pretend ${did}`, "content-type": "application/json" };
+  // In pieces, and without saying how long it is.
+  const inPieces = (text) => new ReadableStream({
+    start(c) { for (let i = 0; i < text.length; i += 1000) c.enqueue(new TextEncoder().encode(text.slice(i, i + 1000))); c.close(); },
+  });
+  for (const [size, status] of [[MOST - 1, 200], [MOST, 200], [MOST + 1, 413], [MOST * 3, 413]])
+    for (const body of [sized(size), inPieces(sized(size))])
+      assert.equal((await fetch(`${call.base}/api/dm`, { method: "PUT", headers, body, duplex: "half" })).status, status, `${size}`);
+  // A letter goes to the person's own account, which has a limit of its own.
+  const server = await startHost({ host: { call: () => ({}) }, signIn: createPretendSignIn(PEOPLE), origin: call.base, port: 0 });
+  t.after(() => server.close());
+  const host = `http://localhost:${server.address().port}`;
+  for (const [size, status] of [[MOST * 3, 200], [1_000_001, 413]])
+    assert.equal((await fetch(`${host}/xrpc/com.atproto.repo.applyWrites`, { method: "POST", headers, body: sized(size) })).status, status, `${size}`);
 });

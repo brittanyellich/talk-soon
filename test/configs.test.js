@@ -80,17 +80,16 @@ test("settings that aren't on the list fail", () => {
     ["queues", { consumers: [{ queue: "made-up" }] }],
   ])
     refuses((c) => { c[key] = value; }, new RegExp(`"${key}" isn't an allowed setting`));
-  for (const key of ["EXTRA", "SITE", "LOGIN_TEAM", "ADMIN_LOGIN"])
+  for (const key of ["EXTRA", "SITE", "LOGIN_TEAM", "ADMIN_LOGIN", "ADMIN_OPEN_ON", "OPEN_TO_EVERYONE", "INVITED_DIDS", "ALLOWED_EMAILS"])
     refuses((c) => { c.vars[key] = "x"; }, new RegExp(`${key} isn't an allowed plain setting`));
 });
 
 test("a deploy can't set what's only for the dashboard", () => {
-  for (const key of ["FORCE_OFF", "ADMIN_OPEN_ON", "OPEN_TO_EVERYONE"])
-    for (const value of ["", "2027-02-01", "yes"]) refuses((c) => { c.vars[key] = value; }, new RegExp(`${key} is only set in the dashboard`));
+  for (const value of ["", "sending", "yes"]) refuses((c) => { c.vars.FORCE_OFF = value; }, /FORCE_OFF is only set in the dashboard/);
 });
 
 test("a plain setting can't have the same name as a key", () => {
-  for (const key of ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"])
+  for (const key of ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"])
     refuses((c) => { c.vars[key] = "made-up-value"; }, new RegExp(`${key} is a key`));
   // And the value that was there by mistake isn't repeated.
   assert.ok(!problems((c) => { c.vars.LEDGER_KEY = "made-up-value"; }).join().includes("made-up-value"));

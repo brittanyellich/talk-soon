@@ -1,13 +1,9 @@
-# Only for deploys after the first one. It never makes or changes a key.
+# Run workflow deploys the newest commit on main. Only for deploys after the first
+# one: it never makes or changes a key.
 name: Deploy the live site
-run-name: Deploy ${{ inputs.commit }}
+run-name: Deploy ${{ github.sha }}
 on:
   workflow_dispatch:
-    inputs:
-      commit:
-        description: The full approved commit. It has to be the newest one on main.
-        required: true
-        type: string
 permissions:
   contents: read
 concurrency:
@@ -17,7 +13,7 @@ defaults:
   run:
     shell: bash
 env:
-  APPROVED_COMMIT: ${{ inputs.commit }}
+  COMMIT: ${{ github.sha }}
 jobs:
   check:
     name: Check the commit
@@ -28,17 +24,17 @@ jobs:
     steps:
       # An older version may not be able to read what a newer one saved. Running an
       # old run again would put its version back, so that isn't allowed either.
-      - name: Only the newest commit on main, and only once
+      - name: Only main, and only once
         env:
           PRIVATE: ${{ github.event.repository.private }}
         run: |
-          # In a private repository, GitHub may not ask anyone to approve.
+          # In a private repository, GitHub may not keep the token to main.
           if [ "$PRIVATE" != "false" ]; then echo "::error::The repository must be public."; exit 1; fi
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then echo "::error::Run this from main."; exit 1; fi
-          if [ "$APPROVED_COMMIT" != "$GITHUB_SHA" ]; then echo "::error::That isn't the newest commit on main."; exit 1; fi
           if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then echo "::error::Start a new run instead of running this one again."; exit 1; fi
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         with:
@@ -58,20 +54,20 @@ jobs:
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Its settings in GitHub ask for a person's approval, and only allow main.
-    # This job, and the token, wait for that.
+    # Its settings in GitHub only allow main. The token is kept there.
     environment:
       name: production
       url: https://talksoon.at
     steps:
-      # The approval can come much later than the checks.
+      # Something may have been merged during the checks.
       - name: Still the newest commit on main, and only once
         run: |
           newest="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
-          if [ "$newest" != "$APPROVED_COMMIT" ]; then echo "::error::main has changed since the checks. Start a new run."; exit 1; fi
+          if [ "$newest" != "$COMMIT" ]; then echo "::error::main has changed since the checks. Start a new run."; exit 1; fi
           if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then echo "::error::Start a new run instead of running this one again."; exit 1; fi
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         with:
@@ -92,7 +88,7 @@ jobs:
           for attempt in 1 2 3 4 5 6; do
             now="home $(status /), health $(status /health), admin $(status /admin) $(status /api/admin)"
             echo "$now"
-            if [ "$now" = "home 200, health 200, admin 404 404" ]; then exit 0; fi
+            if [ "$now" = "home 200, health 200, admin 200 404" ]; then exit 0; fi
             if [ "$attempt" -lt 6 ]; then sleep 20; fi
           done
           echo "::error::The new version is live, but it didn't pass these checks. Don't deploy an older version. Ask for help first."

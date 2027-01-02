@@ -751,16 +751,15 @@ async function letterPage(person, key, chosen) {
   }
   const error = errorLine();
   const ready = isReady(letter);
-  // For a letter opened early: it still gets its nudge unless turned off here.
+  // A letter gets its nudge, even if it was opened early, unless it's turned off here.
   const stillRemind = async () => {
     if (ready || !letter.opensOn) return null;
     const { reminders, reachable } = await api("GET", "/api/reminders");
     if (!reachable) return null;
     const box = el("input", {
       type: "checkbox",
-      checked: !reminders.find((r) => r.letter === key)?.done,
-      onchange: async () => {
-        error.textContent = "";
+      checked: reminders.some((r) => r.letter === key && !r.done),
+      onchange: act(error, async () => {
         try {
           const newest = await askForReminder(letter, {
             ask: (when) => api("PUT", "/api/reminder/on", { letter: key, on: box.checked, ...when }),
@@ -771,9 +770,9 @@ async function letterPage(person, key, chosen) {
           if (newest.opensOn !== letter.opensOn || newest.timeZone !== letter.timeZone) await render();
         } catch (problem) {
           box.checked = !box.checked;
-          error.textContent = problem.message;
+          throw problem;
         }
-      },
+      }),
     });
     return el("label", { class: "check" }, box, `Still remind me on ${showDate(letter.opensOn)}`);
   };
@@ -819,6 +818,9 @@ async function letterPage(person, key, chosen) {
     ];
 
   const date = datePicker({ choice: "custom", custom: letter.opensOn });
+  // Added when our server answers, so the page doesn't wait for it.
+  const reminder = el("div");
+  stillRemind().then((box) => box && reminder.append(box)).catch(() => {});
   return [
     el("h1", {}, "Still sealed"),
     el("div", { class: "big" }, envelope(letter, "div")),
@@ -837,6 +839,7 @@ async function letterPage(person, key, chosen) {
         }
         go("#/letters", note);
       }) }, date.node, el("div", { class: "actions" }, el("button", {}, "Save date")))),
+    reminder,
     error,
     el("div", { class: "actions" },
       el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
@@ -863,7 +866,7 @@ function setTheme(theme) {
 const whatWeKeep = ({ agentPage, reminders }) => [
   ...(reminders ? [
     ["Your account ID and reminder choices", "Until you delete your Talk Soon account. If something goes wrong on our side, your account details stay until the deletion is finished."],
-    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if its mailbox doesn't exist, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
+    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if our email service clearly tells us its mailbox doesn't exist, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
     ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent. If you change a letter's date or turn its reminder back on, we keep a separate copy of the date and time zone for about a month after that, or longer if something goes wrong."],
     ["When a DM failed", "A day, in case the problem was ours and we can try again."],
     ["The random ID of a letter you deleted, or whose date we can't read", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],
@@ -1369,7 +1372,7 @@ async function render() {
         el("label", { for: "text" }, "Your letter isn't saved. Copy it somewhere safe before you close this page."),
         letterBox(unsaved, () => {}, { readOnly: true }),
       ] : []),
-      // Admin is closed online on most days. Loading it again shows if it is.
+      // Loading Admin again also shows if it has closed.
       el("div", { class: "actions" },
         el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again")),
     ];

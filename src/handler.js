@@ -37,18 +37,20 @@ export const FILES = new Map([
   ]),
 ]);
 
-const MAX_BODY = 1_000_000;
-async function body(request) {
+// Nothing the app sends us is near this. Letters go to the person's own account.
+const MAX_BODY = 16 * 1024;
+const MAX_LETTER_BODY = 1_000_000; // For what can have a whole letter in it.
+async function body(request, max = MAX_BODY) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request.body ?? []) {
     size += chunk.length;
     // Read a little past the limit without keeping it, so the answer gets
     // through. Hang up on anything far bigger.
-    if (size > 10 * MAX_BODY) break;
-    if (size <= MAX_BODY) chunks.push(chunk);
+    if (size > 10 * max) break;
+    if (size <= max) chunks.push(chunk);
   }
-  if (size > MAX_BODY) throw Object.assign(new Error("Too large"), { status: 413 });
+  if (size > max) throw Object.assign(new Error("Too large"), { status: 413 });
   // Joined first: a character can be split between two chunks.
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Blob(chunks).arrayBuffer());
   if (!text) return {};
@@ -111,14 +113,14 @@ export function createHost({ host, signIn, origin }) {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const url = new URL(request.url);
     const name = url.pathname.replace(/^\/xrpc\//, "");
-    const input = request.method === "POST" ? await body(request) : Object.fromEntries(url.searchParams);
+    const input = request.method === "POST" ? await body(request, MAX_LETTER_BODY) : Object.fromEntries(url.searchParams);
     return reply(200, host.call(signIn.caller(request), name, input), cors);
   }, cors);
 }
 
 // `read` gives what's in one of our own files. `allows` says whether we answer a
-// request at all. `adminOpen` says whether Admin is open now: online it's closed
-// on most days, and if this isn't given, it's always closed.
+// request at all. `adminOpen` says whether Admin is open at all. If it
+// isn't given, it's closed. It's only ever open to `admins`.
 // `opening` gives who can use the site, for Admin: see opening.js.
 // `dmAccount` is our own account, if this site sends DMs. `limits` counts
 // requests by account.
@@ -271,7 +273,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     if (request.method !== "POST")
       return reply(405, { error: "MethodNotAllowed", message: "Use POST." }, { allow: "POST" });
     if (!agentOwner(request)) return refuse();
-    const message = await body(request);
+    const message = await body(request, MAX_LETTER_BODY);
     // Again, in case it was disconnected while the message was arriving.
     const did = agentOwner(request);
     if (!did) return refuse();

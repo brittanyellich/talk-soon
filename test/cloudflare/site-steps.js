@@ -76,7 +76,9 @@ const steps = {
     const page = await ask("GET", "/");
     check("the page is the one we built", page.status === 200 && page.text === readFileSync("public/index.html", "utf8"), `${page.status} ${page.text}`);
     check("the sign-in details", (await ask("GET", "/api/sign-in")).body?.service, "missing");
-    check("someone who isn't on the list", (await ask("POST", "/api/sign-in", { who: SAM })).status === 403);
+    check("anyone can sign in", (await ask("POST", "/api/sign-in", { who: SAM })).status === 200);
+    // The deploy looks for these two as well.
+    check("the page for Admin is there, and Admin isn't", (await ask("GET", "/admin")).status === 200 && (await ask("GET", "/api/admin")).status === 404);
     await signIn();
     await fine("settings", ask("GET", "/api/settings"));
     await fine("turning DMs off", ask("PUT", "/api/dm", { on: false }));
@@ -95,7 +97,9 @@ const steps = {
     for (const path of ["/oauth-client-metadata.json", "/oauth/dm-client-metadata.json"]) check(`${path} is public`, (await ask("GET", path)).body?.client_id === `https://talksoon.at${path}`);
     check("the old address for it is nothing", (await ask("GET", "/oauth/client-metadata.json")).status === 404);
     check("nobody is signed in", (await ask("GET", "/api/settings")).status === 401);
-    check("someone who isn't on the list", (await ask("POST", "/api/sign-in", { who: SAM })).status === 403);
+    check("anyone can sign in", (await ask("POST", "/api/sign-in", { who: SAM })).status === 200);
+    // The deploy looks for these two as well.
+    check("the page for Admin is there, and Admin isn't", (await ask("GET", "/admin")).status === 200 && (await ask("GET", "/api/admin")).status === 404);
 
     await signIn();
     check("they're an admin", (await ask("GET", "/api/settings")).body?.admin === true);
@@ -108,7 +112,6 @@ const steps = {
     check("it's connected", admin?.dmAccount?.connected === true && admin.dmAccount.did === US, JSON.stringify(admin));
     for (const name of ["sending", "dms"]) check(`turning on ${name}`, (await turn(name, true)).body?.on === true);
     await fine("DMs on", ask("PUT", "/api/dm", { on: true }));
-    check("an address that isn't on the list", (await ask("PUT", "/api/email", { email: "sam@example.com" }, { proof: true })).status === 409);
     await fine("adding an address", ask("PUT", "/api/email", { email: "robin@example.com" }, { proof: true }));
     const email = JSON.parse(await made("email"));
     check("the confirmation email", email.to === "robin@example.com" && email.from.email === "hello@talksoon.at", JSON.stringify(email));
@@ -149,8 +152,8 @@ const steps = {
     check("only once", (await sent()) === all, await sent());
     const tries = [];
     for (let i = 0; i < 32; i++) tries.push((await ask("POST", "/api/sign-in", { who: "nobody.example.com" })).status);
-    check("too many sign-ins", tries[0] === 403 && tries.at(-1) === 429, tries.join());
-    check("but not from another address", (await ask("POST", "/api/sign-in", { who: "nobody.example.com" }, { headers: { "cf-connecting-ip": "192.0.2.2" } })).status === 403);
+    check("too many sign-ins", tries[0] === 404 && tries.at(-1) === 429, tries.join());
+    check("but not from another address", (await ask("POST", "/api/sign-in", { who: "nobody.example.com" }, { headers: { "cf-connecting-ip": "192.0.2.2" } })).status === 404);
   },
 };
 await steps[step]();

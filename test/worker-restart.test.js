@@ -23,7 +23,7 @@ const ENV = {
   ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US,
   LEDGER_KEY: "made-up key ".repeat(4), DM_SESSION_KEY: randomBytes(32).toString("base64url"),
   DM_CLIENT_KEY: JSON.stringify((await JoseKey.generate(["ES256"], "made-up")).privateJwk),
-  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, EMAILS_PER_DAY: "200", ADMIN_OPEN_ON: "2027-01-04",
+  EMAILS_PER_DAY: "200",
 };
 
 async function setup(t, { env = {}, counters } = {}) {
@@ -46,6 +46,7 @@ async function setup(t, { env = {}, counters } = {}) {
       return result;
     };
     const office = (s.office = await createOffice({
+      who: s.who,
       env: s.env, db: s.db, now, ledger: { meet: asked("meet"), ask: asked("ask") }, mail, log, limits: limits(), fetch: s.internet.fetch,
       identity: createIdentity({ fetch: s.internet.fetch }),
       alarms: { get: async () => s.alarm, set: async (at) => { s.sets++; s.alarm = at; } },
@@ -399,8 +400,7 @@ test("a restarted office applies the narrower recipient lists to pending work", 
   const s = await setup(t);
   const call = await ready(s);
   await addTest(call);
-  s.env.INVITED_DIDS = SAM;
-  s.env.ALLOWED_EMAILS = "sam@example.com";
+  s.who = { people: new Set([SAM]), emails: "sam@example.com" };
   await s.start();
   await s.ring();
   assert.deepEqual(counts(s), [0, 0]);
@@ -408,8 +408,7 @@ test("a restarted office applies the narrower recipient lists to pending work", 
   await s.start();
   await s.ask("/");
   delete s.env.FORCE_OFF;
-  s.env.INVITED_DIDS = ROBIN;
-  s.env.ALLOWED_EMAILS = ADDRESS;
+  s.who = { people: new Set([ROBIN]), emails: ADDRESS };
   await s.start();
   await s.until(s.now + 16 * MINUTE);
   assert.deepEqual(counts(s), [0, 0]);

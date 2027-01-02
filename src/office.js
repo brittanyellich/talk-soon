@@ -1,7 +1,6 @@
 import { createHmac } from "node:crypto";
 import { JoseKey } from "@atproto/jwk-jose";
 import { onlyPlain } from "./addresses.js";
-import { isAdminDay } from "./admin-day.js";
 import { readAdmins } from "./admins.js";
 import { createDmAccount } from "./dm-account.js";
 import { createDmSender } from "./dm-sender.js";
@@ -9,7 +8,7 @@ import { createEmailSender } from "./email-sender.js";
 import { SENDING_DOMAIN } from "./emails.js";
 import { createApp } from "./handler.js";
 import { checkHealth } from "./health.js";
-import { createOpening } from "./opening.js";
+import { createOpening, OPEN } from "./opening.js";
 import { createRealSignIn } from "./real-sign-in.js";
 import { createReminders } from "./reminders.js";
 import { prepareSchema } from "./schema.js";
@@ -48,21 +47,21 @@ async function readClientKey(text) {
   throw new Error("DM_CLIENT_KEY can't be read.");
 }
 
+const EVERYONE = { people: new Set(), setting: () => OPEN };
+
 // `env` has the settings and keys. Without one it needs, the site doesn't open,
-// and a closed site sends nothing. Four can be missing:
-//   ALLOWED_EMAILS   then no email goes out
-//   ADMIN_OPEN_ON    then Admin is closed
-//   FORCE_OFF        then nothing is forced off
-//   OPEN_TO_EVERYONE then only the invite list counts: see opening.js
-// The last three are read each time, not only when it opens.
+// and a closed site sends nothing. Only FORCE_OFF can be missing: then nothing is
+// forced off. It's read each time, not only when it opens.
+//
+// Anyone can sign in and get messages. No setting changes that. `who` can, as
+// described in opening.js, but only tests give it.
 //
 // `alarms` has `get()` and `set(time)`. There's only ever one alarm, and while
 // it's running `get()` gives null. `mail` is Cloudflare's way to send email.
-export async function createOffice({ env, db, now, ledger, mail, identity, alarms, limits, read, fetch, log = console.error }) {
+export async function createOffice({ env, db, now, ledger, mail, identity, alarms, limits, read, fetch, log = console.error, who = EVERYONE }) {
   const origin = need(env, "ORIGIN");
   // Who a sign-in token has to be made out to: our name, then which part of us.
   const service = `${need(env, "SERVICE_DID")}#talksoon`;
-  const invited = readAdmins(need(env, "INVITED_DIDS"), "INVITED_DIDS");
   const admins = readAdmins(need(env, "ADMIN_DIDS"));
   const did = need(env, "DM_ACCOUNT_DID");
   const key = need(env, "LEDGER_KEY");
@@ -75,7 +74,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     keyedBefore: env.LEDGER_KEY_OLD ? keyedWith(env.LEDGER_KEY_OLD) : undefined,
   };
   prepareSchema(db);
-  const opening = createOpening({ db, now, people: invited, emails: env.ALLOWED_EMAILS, setting: () => env.OPEN_TO_EVERYONE, ...keys });
+  const opening = createOpening({ db, now, ...who, ...keys });
   const { canReach } = opening;
   const sessions = createSessions({ db, now, service, identity });
   let reminders;
@@ -101,7 +100,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
   const app = createApp({
     reminders, admins, dmAccount, limits, read, log,
     allows: onlyPlain,
-    adminOpen: () => isAdminDay(env.ADMIN_OPEN_ON, now()),
+    adminOpen: () => true,
     signIn: createRealSignIn({ origin, service, identity, sessions, opening, signedIn: reminders.signedIn,
       finishLeaving: (did) => reminders.finishLeaving(did, true) }),
     opening: opening.state,

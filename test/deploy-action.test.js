@@ -12,7 +12,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORKFLOW = readFileSync(join(ROOT, ".github/workflows/deploy.yml"), "utf8");
 const COMMIT = "c".repeat(40);
 const TOKEN = "made-up-token-1234";
-const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"];
+const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"];
 const good = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 
 function setup(t, { keys = KEYS, ...input } = {}) {
@@ -35,7 +35,7 @@ function setup(t, { keys = KEYS, ...input } = {}) {
   return s;
 }
 
-test("it uploads the approved build once, and leaves the keys alone", async (t) => {
+test("it uploads the checked build once, and leaves the keys alone", async (t) => {
   const s = setup(t);
   await s.go();
   assert.equal(s.uploads().length, 1);
@@ -45,9 +45,9 @@ test("it uploads the approved build once, and leaves the keys alone", async (t) 
   for (const { name, settings } of s.ran) assert.equal("CLOUDFLARE_API_TOKEN" in settings, ["list", "upload"].includes(name), name);
 });
 
-test("anything that isn't what was approved and checked uploads nothing", async (t) => {
+test("anything that isn't what was checked uploads nothing", async (t) => {
   for (const [options, pattern] of [
-    [{ commit: "d".repeat(40) }, /isn't the approved commit/],
+    [{ commit: "d".repeat(40) }, /isn't the commit that was checked/],
     [{ commit: "main" }, /full 40-character commit/],
     [{ build: "d".repeat(64) }, /isn't the one that was checked/],
     [{ build: "" }, /no build fingerprint/],
@@ -61,7 +61,7 @@ test("anything that isn't what was approved and checked uploads nothing", async 
   }
 });
 
-test("the workflow starts by hand, waits for approval, and only its deploy step gets the token", () => {
+test("the workflow starts by hand, deploys the newest commit on main, and only its deploy step gets the token", () => {
   assert.match(WORKFLOW, /\non:\n  workflow_dispatch:\n/);
   assert.doesNotMatch(WORKFLOW, /^  (push|pull_request|pull_request_target|schedule|workflow_run|repository_dispatch|workflow_call):/m);
   assert.match(WORKFLOW, /\npermissions:\n  contents: read\n/);
@@ -69,14 +69,17 @@ test("the workflow starts by hand, waits for approval, and only its deploy step 
   const steps = WORKFLOW.split(/\n      - /).filter((step) => step.includes("secrets."));
   assert.equal(steps.length, 1);
   assert.match(steps[0], /run: node scripts\/deploy-action\.js$/);
-  // What someone types goes in as a setting, never into a command.
-  assert.equal(WORKFLOW.match(/inputs\.commit/g).length, 2);
+  // Nobody types anything in, and nothing from GitHub goes straight into a command.
+  assert.doesNotMatch(WORKFLOW, /inputs/);
+  assert.match(WORKFLOW, /\n  COMMIT: \$\{\{ github\.sha \}\}\n/);
+  for (const step of WORKFLOW.split(/\n      - /)) assert.doesNotMatch(step.split("run: ")[1] ?? "", /\$\{\{/);
+  assert.equal(WORKFLOW.match(/uses: actions\/checkout@.*\n        with:\n          ref: \$\{\{ github\.sha \}\}\n/g).length, 2);
   for (const [, version] of WORKFLOW.matchAll(/uses: \S+@(\S+)/g)) assert.match(version, /^[0-9a-f]{40}$/);
   assert.equal(WORKFLOW.match(/"\$GITHUB_RUN_ATTEMPT" != "1"/g).length, 2);
   const [checks, deploys] = WORKFLOW.split("\n  deploy:\n");
-  for (const rule of ['"$PRIVATE" != "false"', '"$APPROVED_COMMIT" != "$GITHUB_SHA"', '"$GITHUB_REF" != "refs/heads/main"']) assert.ok(checks.includes(rule), rule);
+  for (const rule of ['"$PRIVATE" != "false"', '"$GITHUB_REF" != "refs/heads/main"']) assert.ok(checks.includes(rule), rule);
   assert.doesNotMatch(checks, /secrets\.|environment:/);
   assert.match(deploys, /\n    needs: check\n/);
-  assert.match(deploys, /\n    environment:\n      name: production\n/, "a person approves it first");
-  assert.ok(deploys.indexOf('"$newest" != "$APPROVED_COMMIT"') < deploys.indexOf("uses:") && deploys.includes('"$newest" != "$APPROVED_COMMIT"'));
+  assert.match(deploys, /\n    environment:\n      name: production\n/);
+  assert.ok(deploys.indexOf('"$newest" != "$COMMIT"') < deploys.indexOf("uses:") && deploys.includes('"$newest" != "$COMMIT"'));
 });

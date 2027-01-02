@@ -22,9 +22,9 @@ if (!existsSync(keysFile))
   }));
 const settings = {
   ...JSON.parse(readFileSync(keysFile, "utf8")),
-  ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, INVITED_DIDS: ROBIN, DM_ACCOUNT_DID: US,
-  ALLOWED_EMAILS: "robin@example.com", EMAILS_PER_DAY: "200",
-  ADMIN_OPEN_ON: new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }),
+  ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US, EMAILS_PER_DAY: "200",
+  // Left over from before. They do nothing.
+  INVITED_DIDS: US, ALLOWED_EMAILS: "nobody@example.com", OPEN_TO_EVERYONE: "no new people", ADMIN_OPEN_ON: "2026-01-01",
   ...(forceOff !== undefined && { FORCE_OFF: forceOff }),
 };
 const live = JSON.parse(readFileSync(new URL("../../wrangler.live.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
