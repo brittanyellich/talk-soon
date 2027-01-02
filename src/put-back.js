@@ -15,9 +15,13 @@ const isOff = (value) => ["off", "removed", "deleted"].includes(value);
 
 // `inside` has what reminders.js uses itself to change something here.
 export function createPutBack({ q, together, now, choices, inside }) {
-  const { makes, save, deleteOlder, notedDeletions, leavingAs, addressOf, wanted, wentOut, endOldDay, fits, countDeletion, markDeleted, done } = inside;
+  const { makes, save, deleteOlder, notedDeletions, leavingAs, addressOf, wanted, wentOut, endOldDay, fits, countDeletion, deletionsOf, markDeleted, done } = inside;
   const restoreNumber = () => q("SELECT restore FROM office").get().restore;
   const deletedBy = (did, version) => notedDeletions(did).some((row) => row && compareVersions([row.restore, row.count], version) >= 0);
+  const isDeletedSince = (did, version) => notedDeletions(did).some((row) => row && compareVersions([row.restore, row.count], version) > 0);
+
+  const isNew = (did, item) => !q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, item) &&
+    !["reminder", "date", "reread"].some((kind) => choices.get(did, item, kind));
 
   // A reminder that was turned on again. Its new date comes with it, if the ledger
   // has one. If not, there's no reminder here until the app adds it again with the
@@ -92,8 +96,9 @@ export function createPutBack({ q, together, now, choices, inside }) {
     personAfter: (did) =>
       q(`SELECT min(did) AS did FROM (SELECT did FROM (${people}) UNION SELECT did FROM deliveries) WHERE did > ?`).get(did ?? "").did ?? undefined,
 
-    // Puts back everything about one person, in one step. Safe to repeat.
-    async put(did, restore) {
+    // Puts back everything about one person, in one step. Safe to repeat. `reached`
+    // runs in the same step, to save how far we are.
+    async put(did, restore, reached = () => {}) {
       const { items, entries, results } = await ask(did);
       const find = (item, kind) => entries.find((entry) => entry.has && entry.item === item && entry.kind === kind);
       together(() => {
@@ -131,6 +136,7 @@ export function createPutBack({ q, together, now, choices, inside }) {
           choices.mark(did, item, nextVersion(restore));
         }
         q("UPDATE reminders SET moving = NULL WHERE did = ?").run(did);
+        reached();
       });
     },
 
@@ -161,44 +167,59 @@ export function createPutBack({ q, together, now, choices, inside }) {
     // have. Only after a restore: until then, what we don't have is new. If the
     // ledger doesn't answer, this throws and nothing is added.
     wasRestored: () => restoreNumber() > 1,
+
+    // They can delete their account while we wait. Then the answer is from before
+    // that, so nothing in it is used, even if they've come back since. True if the
+    // ledger was asked about this letter.
     async comeBack(did, item) {
+      const before = deletionsOf(did);
+      const isOld = () => !!leavingAs(did) || deletionsOf(did) !== before;
       await choices.ready();
+      if (isOld()) return false;
       if (!q("SELECT 1 FROM people WHERE did = ?").get(did) && !["delivery", "dm"].some((kind) => choices.get(did, undefined, kind))) {
         const { entries } = await choices.ask("lookAgain", { did });
         together(() => {
+          if (isOld()) return;
           for (const entry of entries.sort((a, b) => isOff(a.value) - isOff(b.value))) {
             // Anything else the ledger has is newer than this. It's noted, so a page
             // from before it can't bring anything back.
             if (entry.kind === "account") choices.takeOver({ did, ...entry, apply: (version) => markDeleted(did, version) });
+            if (isDeletedSince(did, entry.version)) continue;
             // We don't have the address, and neither does the ledger.
-            if (["account", "address"].includes(entry.kind) || leavingAs(did)) continue;
+            if (["account", "address"].includes(entry.kind)) continue;
             choices.takeOver({ did, ...entry, apply: makes[entry.kind]({ did, ...entry }) });
           }
         });
       }
-      if (item === undefined) return choices.confirm();
-      const isNew = () => !q("SELECT 1 FROM reminders WHERE did = ? AND letter = ?").get(did, item) &&
-        !["reminder", "date", "reread"].some((kind) => choices.get(did, item, kind));
       // Without a way to be reminded, we don't keep which letters they have.
-      if (!isNew() || !wanted(did)) return choices.confirm();
-      const { entries, sends, before } = await choices.ask("lookAgain", { did, item });
+      if (item === undefined || isOld() || !isNew(did, item) || !wanted(did)) {
+        await choices.confirm();
+        return false;
+      }
+      const { entries, sends, before: longAgo } = await choices.ask("lookAgain", { did, item });
       together(() => {
-        if (!isNew() || leavingAs(did)) return;
+        if (isOld() || !isNew(did, item)) return;
         // Finished, with no date. It's only on again if they turn it on.
         const finished = () => {
           const { restore, count } = q("UPDATE office SET count = count + 1 RETURNING restore, count").get();
           q(`INSERT INTO reminders (did, letter, opens_on, time_zone, send_at, done, made_restore, made_count) VALUES (?, ?, '', '', 0, 1, ?, ?)`).run(did, item, restore, count);
         };
+        // The daily job can find a deletion too, while we wait.
+        if (entries.some(({ version }) => isDeletedSince(did, version))) return;
         for (const entry of entries) choices.takeOver({ did, item, ...entry, apply: () => {} });
         const went = sends.filter(({ status }) => KNOWN.includes(status));
         if (choices.get(did, item, "reminder")?.value === "off" || went.length) finished();
         // So long ago that the ledger can't tell us if it was turned off.
-        else if (!entries.length && before !== null && !(keyTime(item, now()) > before)) finished();
+        else if (!entries.length && longAgo !== null && !(keyTime(item, now()) > longAgo)) finished();
         for (const { channel, status, attempt } of went)
           q("INSERT INTO deliveries (did, letter, channel, status, next_try, reason, attempt) VALUES (?, ?, ?, ?, 0, ?, ?)")
             .run(did, item, channel, status, status === "unsure" ? "NoAnswer" : null, attempt);
       });
       await choices.confirm();
+      return true;
     },
+    // Reminders can be turned on while we wait, after we didn't ask about a letter.
+    // So this is checked last, with nothing to wait for before the letter is saved.
+    isUnasked: (did, item, asked) => restoreNumber() > 1 && !asked && isNew(did, item) && wanted(did),
   };
 }

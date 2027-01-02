@@ -17,7 +17,7 @@ export const CLOSED_AT_LEAST = 5 * MINUTE;
 // What the office can ask. It can carry a restore on, but never start one.
 export const RESTORE_QUESTIONS = [
   "restoreState", "restorePending", "restoreDelete", "restoreNumber", "restoreTarget", "restoreMarked", "restoreAsking",
-  "restoreJustBefore", "restoreIsBack", "restoreEmptied", "restoreReached", "restoreAllApplied", "restoreFinish", "lookSends", "lookAgain",
+  "restoreJustBefore", "restoreIsBack", "restoreEmptied", "restoreAllApplied", "restoreFinish", "lookSends", "lookAgain",
 ];
 
 const stop = (why) => Object.assign(new Error(`The restore stopped: ${why}`), { stopped: true });
@@ -160,11 +160,9 @@ export function createLedgerRestore({ db, now, keys, state, turn, numberOf, find
         set(one, { phase: "restored", back_since: now() });
       }),
 
-    restoreEmptied: (restore) => during(restore, ["restored"], (one) => set(one, { phase: "applying", done_to: null })),
+    restoreEmptied: (restore) => during(restore, ["restored"], (one) => set(one, { phase: "applying" })),
 
-    // How far the office is. It starts again after this one.
-    restoreReached: (restore, did) => during(restore, ["applying", "checking"], (one) => set(one, { done_to: did })),
-    restoreAllApplied: (restore) => during(restore, ["applying"], (one) => set(one, { phase: "checking", done_to: null })),
+    restoreAllApplied: (restore) => during(restore, ["applying"], (one) => set(one, { phase: "checking" })),
 
     // Opens the site again. Sending stays off for a day, and then until an admin
     // turns it on. The office has confirmed everything it knows, so what's left is
@@ -180,7 +178,7 @@ export function createLedgerRestore({ db, now, keys, state, turn, numberOf, find
         for (const table of ["sends", "closed"]) db.run(`UPDATE ${table} SET confirmed = ? WHERE confirmed IS NULL`, now());
         allOff();
         db.run("UPDATE state SET restoring = 0, sending_from = ?", now() + SENDING_WAITS);
-        set(one, { phase: "done", finished: now(), done_to: null });
+        set(one, { phase: "done", finished: now() });
       }),
 
     // How each of these reminders went, in the same order.

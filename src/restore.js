@@ -90,6 +90,19 @@ export function createRestore({ db, now, ledger, instance, recovery, open, log =
     if (n !== 0 && n !== 1) throw stop("the marker can't be read");
     return n === 1;
   };
+  // The last person this phase has done, or undefined. It's kept here and not in the
+  // ledger, which must never have anyone's account ID. `times` only holds a name and
+  // a number, so it's in the name.
+  const doneIn = ({ restore, phase }) => `${markerOf(restore)} ${phase} `;
+  const reachedIn = (one) => {
+    const start = doneIn(one);
+    return db.get("SELECT name FROM times WHERE substr(name, 1, ?) = ?", start.length, start)?.name.slice(start.length);
+  };
+  const forgetReached = () => db.run("DELETE FROM times WHERE name LIKE 'restore % applying %' OR name LIKE 'restore % checking %'");
+  const saveReached = (one, did) => {
+    forgetReached();
+    db.run("INSERT INTO times (name, at) VALUES (?, ?)", doneIn(one) + did, now());
+  };
   let reminders;
   const opened = async () => (reminders ??= await open());
   const tables = () => db.all("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").map(({ name }) => name);
@@ -180,23 +193,24 @@ export function createRestore({ db, now, ledger, instance, recovery, open, log =
       await ask("restoreEmptied", restore);
       return true;
     },
-    async applying({ restore, done_to }) {
+    async applying(one) {
+      const { restore } = one;
       const { restoring } = await opened();
       await restoring.confirm();
-      for (let did = done_to; (did = restoring.personAfter(did)) !== undefined; ) {
-        await restoring.put(did, restore);
+      for (let did = reachedIn(one); (did = restoring.personAfter(did)) !== undefined; ) {
+        await restoring.put(did, restore, () => saveReached(one, did));
         await restoring.confirm();
-        await ask("restoreReached", restore, did);
       }
       if (db.get("SELECT 1 FROM to_confirm LIMIT 1")) throw new Error("The ledger hasn't heard everything yet");
       await ask("restoreAllApplied", restore);
       return true;
     },
-    async checking({ restore, done_to, back_since }) {
+    async checking(one) {
+      const { restore, back_since } = one;
       const { restoring } = await opened();
-      for (let did = done_to; (did = restoring.personAfter(did)) !== undefined; ) {
+      for (let did = reachedIn(one); (did = restoring.personAfter(did)) !== undefined; ) {
         await restoring.check(did);
-        await ask("restoreReached", restore, did);
+        db.together(() => saveReached(one, did));
       }
       checkEmpty();
       if (now() < back_since + CLOSED_AT_LEAST) return false; // See used_tokens.
@@ -206,6 +220,7 @@ export function createRestore({ db, now, ledger, instance, recovery, open, log =
         for (const [name, { number }] of Object.entries(theirs))
           db.run(`INSERT INTO switches (name, is_on, number, tell_at) VALUES (?, 0, ?, NULL)
             ON CONFLICT (name) DO UPDATE SET is_on = 0, number = excluded.number, tell_at = NULL`, name, number);
+        forgetReached();
         db.run("UPDATE office SET restore = ?", restore);
       });
       await ask("restoreFinish", restore);

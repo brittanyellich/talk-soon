@@ -1107,3 +1107,133 @@ test("a result that isn't right at the end stops it", async (t) => {
   assert.equal(await s.restore(time), "closed");
   assert.match(s.log.at(-1), /a result wasn't/);
 });
+
+test("an answer from before someone deleted their account brings nothing back", async (t) => {
+  for (const about of ["person", "letter"])
+    for (const then of ["pending", "done", "back again", "found by the daily job"]) {
+      if (about === "person" && then === "found by the daily job") continue; // There's nobody here for it to find.
+      const what = `${about}, ${then}`;
+      const s = await ready(t);
+      if (about === "letter") await s.r().setDm(ana, true);
+      s.now += HOUR;
+      s.keep();
+      const time = s.now;
+      s.now += HOUR;
+      await s.r().setDm(ana, true);
+      await s.sync(ana, KEY[0], FAR);
+      await s.sync(ana, KEY[0], FAR, "off");
+      assert.equal(await s.restore(time), "normal");
+      await sendAgain(s);
+      let release;
+      let asked;
+      const isAsked = new Promise((resolve) => { asked = resolve; });
+      s.held = (name) => {
+        if (name !== "lookAgain") return;
+        s.held = null;
+        asked();
+        return new Promise((resolve) => { release = resolve; });
+      };
+      const waiting = (about === "person" ? s.r().finishLeaving(ana, true) : s.r().set(ana, KEY[0], FAR, null)).then(() => "fine", (error) => error.status);
+      await isAsked;
+      if (about === "person") await s.r().finishLeaving(ana, true); // Another tab.
+      const rows = () => plain(["people", "reminders", "choices", "leaving"].map((table) => s.db().all(`SELECT * FROM ${table} WHERE did = ?`, ana)));
+      if (then === "pending") {
+        s.lose = (name, when) => { if (name === "record" && when === "before") throw new Error("Lost"); };
+        await assert.rejects(s.r().forget(ana), { code: "Leaving" });
+      } else if (then === "found by the daily job") {
+        s.ledger.record({ did: ana, kind: "account", value: "deleted", version: [2, 900] });
+        await s.r().settleChanges();
+      } else await s.r().forget(ana);
+      if (then === "back again") await s.r().setDelivery(ana, false);
+      const before = rows();
+      release();
+      await waiting;
+      assert.deepEqual(rows(), before, what);
+      if (then !== "pending") assert.equal(s.r().settings(ana).dm, false, what);
+      s.lose = () => null;
+      await s.start();
+      await s.r().settleChanges();
+      if (then !== "back again") assert.deepEqual(rows(), [[], [], [], []], what);
+      else assert.deepEqual([s.r().settings(ana).dm, s.r().settings(ana).delivery, s.reminder(ana, KEY[0])], [false, false, undefined], what);
+    }
+});
+
+test("the ledger never has anyone's account ID, wherever a restore stops", async (t) => {
+  for (const at of ["lookAll", "lookSends", "confirm", "restoreAllApplied", "restoreFinish"]) {
+    const s = await ready(t);
+    const time = await busy(s);
+    let n = 0;
+    s.lose = (name, when) => name === at && when === "after" && ++n === 2;
+    s.ledger.beginRestore({ id: "stops-partway", to: time });
+    s.stop();
+    for (let i = 0; i < 12 && s.ledger.state().restoring; i++) {
+      await s.start();
+      await s.office.restore?.carryOn();
+      s.stop();
+      s.now += MINUTE;
+      const all = s.ledgerDb.all("SELECT name FROM sqlite_schema WHERE type = 'table'").map(({ name }) => JSON.stringify(s.ledgerDb.all(`SELECT * FROM ${name}`))).join();
+      assert.doesNotMatch(all, /did:|3n[a-z2-7]{11}/, at);
+    }
+    await s.start();
+    assert.deepEqual(s.db().all("SELECT name FROM times"), [], at); // Nor is it left here.
+  }
+});
+
+test("every person is checked, even if the one before this stopped partway", async (t) => {
+  const s = await ready(t);
+  const time = await busy(s);
+  let stopped = false;
+  // Once everything is put back, and then while checking the second person.
+  let checks = 0;
+  s.lose = (name, when) => s.phase() === "checking" && name === "lookSends" && when === "after" && ++checks === 2 && !stopped && (stopped = true);
+  const checked = [];
+  s.held = (name, [list]) => { if (s.phase() === "checking" && name === "lookAll") checked.push(list[0].did); };
+  assert.equal(await s.restore(time), "normal");
+  assert.ok(stopped);
+  assert.deepEqual([...new Set(checked)].sort(), [ana, ben, cat, eli]);
+});
+
+test("reminders turned on while we wait don't skip asking about a letter", async (t) => {
+  for (const how of ["set", "on", "off"])
+    for (const at of ["lookAgain", "confirm", "together"]) {
+      const what = `${how}, ${at}`;
+      const s = await ready(t);
+      s.keep();
+      const time = s.now;
+      s.now += HOUR;
+      await s.r().setDm(ana, true);
+      await s.sync(ana, KEY[0], SOON);
+      await s.sync(ana, KEY[0], SOON, "off");
+      await s.r().setDm(ana, false);
+      assert.equal(await s.restore(time), "normal");
+      await sendAgain(s);
+      const go = () => (how === "set" ? s.r().set(ana, KEY[0], SOON, null) : s.r().turn(ana, KEY[0], { on: how === "on", ...SOON }, null));
+      const isRefused = (error) => error.status === 409;
+      if (at === "together") await Promise.allSettled([go(), s.r().setDm(ana, true)]);
+      else {
+        // The letter's request is held at a question, until DMs are on.
+        let release;
+        let isHeld;
+        const held = new Promise((resolve) => { isHeld = resolve; });
+        s.held = (name) => {
+          if (name !== at) return;
+          s.held = null;
+          isHeld();
+          return new Promise((resolve) => { release = resolve; });
+        };
+        const waiting = go().then(() => null, (error) => error);
+        const first = await Promise.race([held.then(() => "held"), waiting.then(() => "done")]);
+        await s.r().setDm(ana, true);
+        if (first === "held") release();
+        s.held = null;
+        const error = await waiting;
+        assert.ok(error === null || isRefused(error), `${what}: ${error}`);
+      }
+      assert.ok(s.r().settings(ana).dm, what);
+      const isOn = () => { const row = s.reminder(ana, KEY[0]); return !!row && !row.done; };
+      if (how !== "on") assert.ok(!isOn(), what);
+      // Again, now that nothing changes meanwhile.
+      await s.r().set(ana, KEY[0], SOON, null).catch((error) => assert.ok(isRefused(error), what));
+      if (how !== "on") assert.ok(!isOn() && s.reminder(ana, KEY[0])?.done, what);
+    }
+});

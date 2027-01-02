@@ -50,12 +50,11 @@ export const LEDGER_STEPS = [
    --   just_before  the one Cloudflare gives for the same thing, if we heard it
    --   asked_by     which running copy of the office is about to ask for it
    --   back_since   when the restored office was first seen
-   --   done_to      the last person whose choices were put back or checked
    CREATE TABLE restores (
      restore INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, back_to INTEGER,
      undoes INTEGER, phase TEXT NOT NULL, started INTEGER NOT NULL,
      pending TEXT, target TEXT, way_back TEXT, way_back_since INTEGER,
-     just_before TEXT, asked_by TEXT, back_since INTEGER, done_to TEXT,
+     just_before TEXT, asked_by TEXT, back_since INTEGER,
      finished INTEGER) STRICT;
    -- For a letter that was turned off or deleted, when a restored office doesn't
    -- know that letter. It's kept until then, or until it's been put back.
