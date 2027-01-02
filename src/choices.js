@@ -75,6 +75,12 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
   const about = ({ did, item, kind }) => ({ did, kind, ...(item && { item }) });
   const later = (name, input) => db.run("INSERT INTO to_confirm (name, input) VALUES (?, ?)", name, JSON.stringify(input));
 
+  const put = ({ did, item, kind, value, version }, noted) =>
+    db.run(`INSERT INTO choices (did, item, kind, restore, count, value, noted, saved) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (did, item, kind) DO UPDATE SET restore = excluded.restore, count = excluded.count,
+        value = excluded.value, noted = excluded.noted, saved = excluded.saved`,
+      did, item ?? "", kind, ...version, typeof value === "string" ? value : "", noted ? 1 : 0, now());
+
   // Changes still waiting for the ledger. A newer deletion ends them.
   const going = new Set();
   // Saves a change here, unless a newer one already is. `apply` makes the change
@@ -88,10 +94,7 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
         for (const other of going)
           if (other.did === did && (kind === "account" || other.item === item) && compareVersions(other.version, version) < 0) other.over = true;
       if (kind !== "account")
-        db.run(`INSERT INTO choices (did, item, kind, restore, count, value, noted, saved) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT (did, item, kind) DO UPDATE SET restore = excluded.restore, count = excluded.count,
-            value = excluded.value, noted = excluded.noted, saved = excluded.saved`,
-          did, item ?? "", kind, ...version, typeof value === "string" ? value : "", noted ? 1 : 0, now());
+        put({ did, item, kind, value, version }, noted);
       if (noted) later("confirm", { ...about({ did, item, kind }), version, restore: version[0] });
       return true;
     });
@@ -143,6 +146,24 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
   return {
     ask,
     ready,
+    // After a restore: takes over something the ledger has about a person or letter.
+    // It keeps its own version, and only the newest counts. It has to run inside a
+    // step of the caller's. `restore` is the number we have now, or are about to
+    // have: the ledger ignores a confirmation with an older one. Gives what happened:
+    //   taken   it's newer than ours, so `apply` was run
+    //   same    we had it already, so nothing changes
+    //   ours    ours is newer
+    takeOver({ did, item, kind, value, version, apply }, restore = office().restore) {
+      const old = kind === "account" ? null : get(did, item, kind);
+      const order = old ? compareVersions(versionOf(old), version) : -1;
+      if (order > 0) return "ours";
+      if (order < 0) {
+        apply(version);
+        if (kind !== "account") put({ did, item, kind, value, version }, true);
+      } else db.run("UPDATE choices SET noted = 1 WHERE did = ? AND item = ? AND kind = ?", did, item ?? "", kind);
+      later("confirm", { ...about({ did, item, kind }), version, restore });
+      return order < 0 ? "taken" : "same";
+    },
     // For a change that has to be saved here in the same step. Only after ready().
     next,
     get,

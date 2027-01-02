@@ -22,6 +22,16 @@ export function newKey(now) {
   return out;
 }
 
+// When a letter was made, going by its key, or null if that doesn't say: it may be
+// one of the long ones below, or a time that hasn't come yet.
+export function keyTime(key, now) {
+  if (!/^[2-7a-j][2-7a-z]{12}$/.test(key)) return null;
+  let value = 0n;
+  for (const letter of key) value = (value << 5n) | BigInt(TID.indexOf(letter));
+  const at = Number(value >> 10n) / 1000;
+  return at <= now ? at : null;
+}
+
 // The same id always gives the same key, so a retry finds the first letter.
 // Never sort by these: they say nothing about when a letter was written.
 export async function keyFromId(did, id) {

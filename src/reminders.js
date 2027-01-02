@@ -4,6 +4,7 @@ import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
 import { compareVersions, SWITCHES } from "./ledger.js";
 import { MOST_WAITING, countConfirmation, countNote, countedNow, createSendLimits, tidyConfirmations } from "./limits.js";
+import { createPutBack } from "./put-back.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 import { createSwitches } from "./switches.js";
@@ -239,15 +240,21 @@ export function createReminders({
   // The version for a change someone asks for. An account being deleted ends the
   // request. Without this, one from before could get a newer version than the
   // deletion, and leave something behind.
-  const versionsFor = async (did, get = choices.versions) => {
+  const versionFor = async (did, get = choices.version, letter = undefined) => {
     const before = deletionsOf(did);
     checkLeaving(did);
-    const versions = await get();
+    const asked = putBack.wasRestored() && (await putBack.comeBack(did, letter));
+    const version = await get();
     checkLeaving(did);
     if (deletionsOf(did) !== before) throw changedMeanwhile();
-    return versions;
+    return letter === undefined ? version : { versions: version, asked };
   };
-  const versionFor = (did) => versionsFor(did, choices.version);
+  // For a change to a letter. That one is looked up too, if it's new here: see
+  // put-back.js. Right after waiting for this, checkAsked has to be next.
+  const versionsFor = (did, letter) => versionFor(did, choices.versions, letter);
+  const checkAsked = (did, letter, asked) => {
+    if (putBack.isUnasked(did, letter, asked)) throw changedMeanwhile();
+  };
   const stopped = (did, what) => {
     for (const request of waiting) if (request.did === did) request.stopped.add(what);
   };
@@ -918,6 +925,11 @@ export function createReminders({
     q("UPDATE reminders SET moving = NULL WHERE did = ? AND letter = ? AND moving = ?").run(did, letter, version[1]);
     if (refused) throw full();
   };
+  const putBack = createPutBack({
+    q, together, now, choices,
+    inside: { makes, save, deleteOlder, notedDeletions, leavingAs, addressOf, wanted, wentOut, endOldDay, fits, countDeletion, deletionsOf, done: DONE,
+      markDeleted: (did, version) => choices.mark(deletedAs(did), "", version) },
+  });
   // Straight away, before the ledger knows: whatever is on its way out isn't
   // tried again, even if the same thing is turned back on a moment later.
   const stopSending = (did, channels) => {
@@ -1009,6 +1021,8 @@ export function createReminders({
     // done now. Throws if it can't be done yet. A change doesn't wait for someone who
     // is asking to be deleted right now: that refuses it. Signing in does.
     async finishLeaving(did, wait = false) {
+      // Before they see their settings. `wait` is for signing in.
+      if (wait && putBack.wasRestored()) await putBack.comeBack(did);
       if (!isLeaving(did) || (!wait && deleting.has(did))) return false;
       if (!(await finishDeletion(did))) throw stillLeaving();
       return true;
@@ -1342,13 +1356,13 @@ export function createReminders({
         }));
     },
 
-    //
     // For `seen`, here and in `turn`, see checkSeen.
     async set(did, letter, { opensOn, timeZone }, seen) {
       checkLetter(letter);
       if (!isDate(opensOn) || !isTimeZone(timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
-      const [version, dateVersion] = await versionsFor(did);
+      const { versions: [version, dateVersion], asked } = await versionsFor(did, letter);
+      checkAsked(did, letter, asked);
       const when = { opensOn, timeZone };
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       // While it's off there's no date here to change. But a request to turn it on
@@ -1382,7 +1396,8 @@ export function createReminders({
       if (!isDate(when.opensOn) || !isTimeZone(when.timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
       if (!on) stopped(did, letter);
-      const [version, dateVersion] = await versionsFor(did);
+      const { versions: [version, dateVersion], asked } = await versionsFor(did, letter);
+      checkAsked(did, letter, asked);
       const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
       if (on) checkSeen(did, letter, seen);
@@ -1482,6 +1497,8 @@ export function createReminders({
            UNION ALL SELECT min(due) FROM deliveries WHERE NOT ${LEAVING} AND (status IN ('pending', 'sending')
              OR (status = 'reporting' AND outcome = 'pending')))`).get().at,
     isRestoring: choices.isRestoring,
+    // Only while the office is being restored: see restore.js.
+    restoring: { personAfter: putBack.personAfter, put: putBack.put, check: putBack.check, confirm: choices.confirm },
     start: async () => {
       await choices.ready();
       await settle();

@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { createLedgerRestore, RESTORE_QUESTIONS } from "./ledger-restore.js";
 import { LEDGER_STEPS } from "./ledger-schema.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone } from "./shared/dates.js";
@@ -26,7 +27,7 @@ export function forcedOff(value) {
   return names.length && names.every((name) => SWITCHES.includes(name)) ? names : SWITCHES;
 }
 // What an office can ask for, with `ask`.
-const QUESTIONS = ["state", "record", "look", "lookAll", "confirm", "claim", "finish", "result", "confirmResult", "switches", "setSwitch", "tidy", "report"];
+const QUESTIONS = ["state", "record", "look", "lookAll", "confirm", "claim", "finish", "result", "confirmResult", "switches", "setSwitch", "tidy", "report", ...RESTORE_QUESTIONS];
 
 // What each kind of entry can say.
 const isOnOff = (value) => value === "on" || value === "off";
@@ -116,7 +117,10 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     for (const name of names) turn(name, false);
     return names;
   };
-  const isOn = (name) => !forced().includes(name) && db.get("SELECT is_on FROM switches WHERE name = ?", name)?.is_on === 1;
+  // After a restore, nobody can turn sending on for a day: the office has lost
+  // count of what it sent just before.
+  const isHeld = (name) => name !== "agents" && now() < db.get("SELECT sending_from FROM state").sending_from;
+  const isOn = (name) => !forced().includes(name) && !isHeld(name) && db.get("SELECT is_on FROM switches WHERE name = ?", name)?.is_on === 1;
 
   // Why a send isn't allowed, or nothing if it is.
   //   paused    a switch is off, or a restore is unfinished. Try later
@@ -161,6 +165,33 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     }
   };
 
+  // Has to run inside a step of its caller's.
+  const recordNow = ({ did, item, kind, value, version }) => {
+    checkWhat({ did, item, kind, version });
+    if (!KINDS[kind].check(value)) throw new Error("Not a ledger entry");
+    const text = JSON.stringify(kind === "date" ? { opensOn: value.opensOn, timeZone: value.timeZone } : value);
+    if (version[0] !== state().restore) return { saved: false, restore: state().restore };
+    const deleted = kind !== "account" && entryFor(did, undefined, "account");
+    if (deleted && compareVersions(version, versionOf(deleted)) <= 0) return { saved: false, newer: versionOf(deleted) };
+    const entry = entryFor(did, item, kind);
+    if (entry) {
+      const order = compareVersions(version, versionOf(entry));
+      if (order < 0 || (order === 0 && entry.value !== text)) return { saved: false, newer: versionOf(entry) };
+      if (order === 0) return { saved: true };
+    }
+    // Deleting an account removes everything older about that person.
+    if (kind === "account")
+      for (const k of keys) {
+        db.run("DELETE FROM entries WHERE person = ? AND (restore, count) < (?, ?)", k.person(did), ...version);
+        db.run("DELETE FROM sends WHERE person = ? AND (made_restore, made_count) <= (?, ?)", k.person(did), ...version);
+      }
+    for (const k of keys) db.run("DELETE FROM entries WHERE person = ? AND item = ? AND kind = ?", k.person(did), k.item(did, item), kind);
+    db.run("INSERT INTO entries (person, item, kind, restore, count, value, key, saved) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      current.person(did), current.item(did, item), kind, ...version, text, current.id, now());
+    return { saved: true };
+  };
+  const record = (change) => db.together(() => recordNow(change));
+
   // Every method works on its own, without waiting for anything.
   const ledger = {
     // A ledger belongs to the first office it meets, for good. If that one is
@@ -190,32 +221,8 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
 
     // Saves the latest choice about something. Safe to repeat. Refuses it if
     // something newer is already here, and gives that instead.
-    record({ did, item, kind, value, version }) {
-      checkWhat({ did, item, kind, version });
-      if (!KINDS[kind].check(value)) throw new Error("Not a ledger entry");
-      const text = JSON.stringify(kind === "date" ? { opensOn: value.opensOn, timeZone: value.timeZone } : value);
-      return db.together(() => {
-        if (version[0] !== state().restore) return { saved: false, restore: state().restore };
-        const deleted = kind !== "account" && entryFor(did, undefined, "account");
-        if (deleted && compareVersions(version, versionOf(deleted)) <= 0) return { saved: false, newer: versionOf(deleted) };
-        const entry = entryFor(did, item, kind);
-        if (entry) {
-          const order = compareVersions(version, versionOf(entry));
-          if (order < 0 || (order === 0 && entry.value !== text)) return { saved: false, newer: versionOf(entry) };
-          if (order === 0) return { saved: true };
-        }
-        // Deleting an account removes everything older about that person.
-        if (kind === "account")
-          for (const k of keys) {
-            db.run("DELETE FROM entries WHERE person = ? AND (restore, count) < (?, ?)", k.person(did), ...version);
-            db.run("DELETE FROM sends WHERE person = ? AND (made_restore, made_count) <= (?, ?)", k.person(did), ...version);
-          }
-        for (const k of keys) db.run("DELETE FROM entries WHERE person = ? AND item = ? AND kind = ?", k.person(did), k.item(did, item), kind);
-        db.run("INSERT INTO entries (person, item, kind, restore, count, value, key, saved) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          current.person(did), current.item(did, item), kind, ...version, text, current.id, now());
-        return { saved: true };
-      });
-    },
+    // During a restore it refuses everything, and the office closes.
+    record: (change) => (state().restoring ? { saved: false, restore: state().restore } : record(change)),
 
     // What the ledger has about something, or null.
     look({ did, item, kind }) {
@@ -235,7 +242,7 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       if (restore !== state().restore) return false;
       const entry = entryFor(did, item, kind);
       if (!entry || compareVersions(versionOf(entry), version) !== 0) return false;
-      db.run("UPDATE entries SET confirmed = ? WHERE person = ? AND item = ? AND kind = ? AND confirmed IS NULL", now(), entry.person, entry.item, kind);
+      db.run("UPDATE entries SET confirmed = ?, keep_until = NULL WHERE person = ? AND item = ? AND kind = ? AND confirmed IS NULL", now(), entry.person, entry.item, kind);
       return true;
     },
 
@@ -310,7 +317,7 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       if (!SWITCHES.includes(name) || typeof on !== "boolean" || !Number.isSafeInteger(number) || number < 1) throw new Error("Not a switch");
       return db.together(() => {
         saveForced();
-        if (number > numberOf(name)) turn(name, on && !forced().includes(name) && !state().restoring, number);
+        if (number > numberOf(name)) turn(name, on && !forced().includes(name) && !state().restoring && !isHeld(name), number);
         return { on: isOn(name), number: numberOf(name) };
       });
     },
@@ -321,6 +328,7 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       db.together(() => {
         if (state().restoring) return;
         for (const table of ["entries", "sends", "closed"]) db.run(`DELETE FROM ${table} WHERE confirmed <= ?`, now() - KEEP_FOR);
+        db.run("DELETE FROM entries WHERE keep_until <= ?", now());
         for (const { id, gone } of db.all("SELECT id, gone FROM keys WHERE id <> ?", current.id)) {
           const used = ["entries", "sends"].some((table) => db.get(`SELECT 1 FROM ${table} WHERE key = ? LIMIT 1`, id));
           if (used ? gone !== null : gone === null) db.run("UPDATE keys SET gone = ? WHERE id = ?", used ? null : now(), id);
@@ -332,12 +340,15 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
     report() {
       const count = (sql, ...values) => db.get(`SELECT count(*) AS n FROM ${sql}`, ...values).n;
       const waiting = (before) =>
-        ["entries", "sends", "closed"].reduce((n, table) => n + count(`${table} WHERE confirmed IS NULL AND saved <= ?`, before), 0);
+        ["entries", "sends", "closed"].reduce((n, table) => n + count(`${table} WHERE confirmed IS NULL AND saved <= ?${table === "entries" ? " AND keep_until IS NULL" : ""}`, before), 0);
       const replaced = db.get("SELECT since FROM keys WHERE id = ?", current.id).since;
       return {
         unconfirmed: waiting(now()),
         unconfirmedForADay: waiting(now() - DAY),
         keyIsMissing: keyIsMissing(),
+        // Turned off or deleted, for letters a restored office doesn't know. The
+        // key that made them is still needed, so it can't be replaced again.
+        kept: count("entries WHERE keep_until IS NOT NULL"),
         oldKeys: db.all("SELECT id, gone FROM keys WHERE id <> ? ORDER BY since", current.id).map(({ id, gone }) => ({
           id,
           left: count("entries WHERE key = ?", id) + count("sends WHERE key = ?", id),
@@ -347,5 +358,7 @@ export function createLedger({ db, now, key, oldKey, forceOff = () => undefined 
       };
     },
   };
-  return ledger;
+  return Object.assign(ledger, createLedgerRestore({
+    db, now, keys, state, turn, numberOf, findEntries, entryFor, sendFor, versionOf, keyIsMissing, recordNow, switches: SWITCHES,
+  }));
 }

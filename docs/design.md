@@ -157,7 +157,14 @@ Every try sends the same number, so it doesn't matter if the ledger already had 
 
 Someone who deletes their account while the first release is back still counts as joined, because it doesn't know about that list, until they delete their account again.
 
-**Putting back an older copy of the office** could bring back someone who was deleted after it was made. So nobody restores one until that has been worked out.
+**Putting back an older copy of the office** could bring back someone who was deleted after it was made. The code for doing that safely is in `restore.js`, but it isn't connected yet and has only been tried with made-up data. So nobody restores one until it has been. This is how it will work:
+
+- **First the site closes,** and sending is turned off. The ledger refuses every change, apart from finishing deletions that people had already asked for. They would be lost with the office otherwise.
+- **The ledger says what comes next,** because it isn't replaced. Each step is saved, so it can stop at any point and carry on. Anything unexpected leaves the site closed.
+- **Nobody stays signed in,** and every agent and unconfirmed address is removed.
+- **Then everyone's choices are put back.** We go through everyone in the copy and ask the ledger about each of them. The newest choice wins. A reminder that went out, or may have, is never sent again.
+- **Sending stays off for a day,** and then until an admin turns it on.
+- **A letter that someone had turned off stays off,** even if the copy doesn't know it. The ledger keeps that for up to a year after the restore. After that, a letter from before the restore that nobody knows about is added as off, until the person turns it on.
 
 ### Totals
 
