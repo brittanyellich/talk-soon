@@ -1,6 +1,6 @@
 # Talk Soon records
 
-Letters live in the person's own account, so any app they allow can deliver them. The format is settled, but nothing is published yet.
+Letters live in the person's own account, so any app they allow can deliver them. The format is settled and published.
 
 ## Where they are
 
@@ -21,11 +21,11 @@ A letter counts as opened if it has `openedAt`, or if it has `importedAt` and `o
 
 Use `writtenAt` when the exact time is known and `writtenOn` when only the day is. Never write both. If a letter has both, use `writtenAt`. If it has neither, the date is unknown, so don't show one.
 
-The full definitions are in [lexicons.js](../src/shared/lexicons.js).
+The full definitions are in [lexicons.js](../src/shared/lexicons.js). They're also published as `com.atproto.lexicon.schema` records on the talksoon.at account, so apps can look them up by name.
 
 ## What can change
 
-Once people have letters, we only add optional fields. Names, required fields, types and length limits stay the same, so a letter saved today can still be read later. Ignore any field you don't recognize, and keep it when you update a record. Account hosts may not check these records, so be ready for a date or time zone you can't read.
+We only add optional fields. Names, required fields, types and length limits stay the same, so a letter saved today can still be read later. Ignore any field you don't recognize, and keep it when you update a record. Account hosts may not check these records, so be ready for a date or time zone you can't read.
 
 ## Delivering them from another app
 
