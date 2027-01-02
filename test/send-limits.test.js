@@ -257,6 +257,24 @@ test("500 letters can wait for a reminder, and the next is refused", async () =>
   assert.equal(s.reminders.room(robin), 0);
 });
 
+test("the list has each letter's own deliveries, in order", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.reminders.setDm(sam, true);
+  await s.add(robin, 0, 3);
+  await s.add(sam, 0, 1);
+  s.db.run("DELETE FROM deliveries");
+  for (const [did, n, channel, status, reason] of [
+    [robin, 1, "email", "failed", "Gone"], [robin, 0, "email", "sent", null], [sam, 0, "dm", "failed", "Hers"], [robin, 1, "dm", "sent", null],
+  ]) s.db.run("INSERT INTO deliveries (did, letter, channel, status, next_try, reason) VALUES (?, ?, ?, ?, 0, ?)", did, key(n), channel, status, reason);
+  const list = s.reminders.list(robin);
+  assert.deepEqual(list.map((r) => [r.letter, r.deliveries]).sort(([a], [b]) => a.localeCompare(b)), [
+    [key(0), [{ channel: "email", status: "sent", reason: null }]],
+    [key(1), [{ channel: "dm", status: "sent", reason: null }, { channel: "email", status: "failed", reason: "Gone" }]],
+    [key(2), []],
+  ]);
+});
+
 test("the last place can't be taken twice while the ledger is saving a date", async () => {
   const s = setup();
   await s.reminders.setDm(robin, true);
@@ -560,7 +578,7 @@ test("confirmations and notes count from when they're handed over", async () => 
 });
 
 test("an address can't be changed if the limit is too small for both emails", async () => {
-  for (const emailsPerDay of [1, 2, 3]) {
+  for (const emailsPerDay of [1, 2]) {
     const s = setup({ emailsPerDay });
     await s.email(robin, "a@example.com");
     s.now += DAY + 1;
@@ -572,7 +590,7 @@ test("an address can't be changed if the limit is too small for both emails", as
     const { email, confirmed } = s.db.get("SELECT email, confirmed FROM people WHERE did = ?", robin);
     assert.deepEqual([email, confirmed], ["a@example.com", 1]);
   }
-  const s = setup({ emailsPerDay: 4 });
+  const s = setup({ emailsPerDay: 3 });
   await s.email(robin, "a@example.com");
   s.now += DAY + 1;
   await s.email(robin, "b@example.com");

@@ -38,10 +38,11 @@ const SETTINGS = {
   triggers: { crons: ["17 9 * * *"] },
   send_email: [{ name: "EMAIL", allowed_sender_addresses: ["hello@talksoon.at"] }],
   ratelimits: [
-    limit("SIGN_IN_STARTS", "71930201", 10),
-    limit("SIGN_IN_FINISHES", "71930202", 20),
+    limit("SIGN_IN_STARTS", "71930201", 30),
+    limit("SIGN_IN_FINISHES", "71930202", 60),
     limit("ACCOUNT_REQUESTS", "71930203", 300),
     limit("ALL_REQUESTS", "71930204", 600),
+    limit("DM_CHECKS", "71930205", 10),
   ],
   version_metadata: { binding: "VERSION" },
   logpush: false,
@@ -50,7 +51,7 @@ const SETTINGS = {
     logs: { enabled: true, invocation_logs: false, persist: true },
     traces: { enabled: false },
   },
-  secrets: { required: ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"] },
+  secrets: { required: ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"] },
 };
 
 const FIXED = {
@@ -58,8 +59,8 @@ const FIXED = {
   SERVICE_DID: "did:web:talksoon.at",
   EMAILS_PER_DAY: "200",
 };
-// Set in Cloudflare's dashboard only. A deploy must never set either of them.
-const DASHBOARD = ["FORCE_OFF", "ADMIN_OPEN_ON"];
+// Set in Cloudflare's dashboard only. A deploy must never set it.
+const DASHBOARD = ["FORCE_OFF"];
 
 const didCount = (value) => {
   try {

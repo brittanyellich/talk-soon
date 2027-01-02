@@ -11,7 +11,7 @@ import { ADMIN, PEOPLE } from "../src/people.js";
 import { createPretendSignIn, testRoutes } from "../src/pretend.js";
 import { createReminders } from "../src/reminders.js";
 import { createFakeSenders } from "../src/senders.js";
-import { startApp } from "../src/server.js";
+import { startApp, startHost } from "../src/server.js";
 import { PRESETS } from "../src/shared/dates.js";
 
 async function start(t, admins = new Set([ADMIN]), pick = (senders) => senders) {
@@ -199,6 +199,24 @@ test("the look chosen in Settings is applied before the page is drawn", async (t
     assert.equal((await fetch(base + path)).status, 200, path);
 });
 
+test("browsers without light-dark() get the same colours", async (t) => {
+  const { base } = await start(t);
+  const css = await (await fetch(`${base}/style.css`)).text();
+  const pairs = [...css.matchAll(/(--[\w-]+): light-dark\((#\w+), (#\w+)\);/g)];
+  assert.equal(pairs.length, css.match(/: light-dark\(/g).length - 1, "every colour but the one in @supports");
+  const fallback = /@supports not \(color: light-dark\(red, red\)\) {([^]*?)\n}/.exec(css)[1];
+  const colours = (selector) => {
+    const rule = fallback.split("\n").find((line) => line.trim().startsWith(`${selector} {`));
+    return [...rule.matchAll(/(--[\w-]+): (#\w+);/g)].map(([, name, colour]) => [name, colour]);
+  };
+  const light = pairs.map(([, name, colour]) => [name, colour]);
+  const dark = pairs.map(([, name, , colour]) => [name, colour]);
+  assert.deepEqual(colours(":root"), light);
+  assert.deepEqual(colours(':root[data-theme="dark"]'), dark);
+  assert.deepEqual(colours(':root:not([data-theme="light"])'), dark);
+  assert.match(fallback, /@media \(prefers-color-scheme: dark\) {\s*:root:not/);
+});
+
 test("the home page can be read without running the app", async (t) => {
   const { base } = await start(t);
   const html = await (await fetch(base)).text();
@@ -214,6 +232,28 @@ test("the home page can be read without running the app", async (t) => {
   const links = [...html.matchAll(/<a [^>]*href="#\/(letters|settings)[^>]*>/g)];
   assert.equal(links.length, 2);
   for (const [link] of links) assert.match(link, / hidden>$/);
+});
+
+test("anyone can read the privacy page, and it's linked from every page and from signing in", async (t) => {
+  const { base } = await start(t);
+  const html = await (await fetch(`${base}/`)).text();
+  const words = /<template id="privacy">([^]*?)<\/template>/.exec(html)[1];
+  assert.match(words, /<h1>Privacy and contact<\/h1>/);
+  assert.match(words, /Write to hello@talksoon\.at/);
+  // Written for the people who read it, so nothing unfinished or for us is left in.
+  assert.doesNotMatch(words, /\[|\*\*|<!--/);
+  assert.deepEqual([...words.matchAll(/href="([^"]*)"/g)].map(([, link]) => link), ["https://www.cloudflare.com/privacypolicy/"]);
+  assert.match(/<footer>[^]*<\/footer>/.exec(html)[0], /<a href="#\/privacy">Privacy and contact<\/a>/);
+  const app = await (await fetch(`${base}/app.js`)).text();
+  assert.match(/function signInPage\(\)[^]*?\n}/.exec(app)[0], /href: "#\/privacy"/);
+  assert.match(/const signInFirst = .*/.exec(app)[0], /"privacy"/);
+  assert.match(app, /privacy: privacyPage,/);
+});
+
+test("until app.js has loaded, the page says so and how to try again", async (t) => {
+  const { base } = await start(t);
+  const html = await (await fetch(`${base}/`)).text();
+  assert.match(/<main id="main"[^]*?<\/main>/.exec(html)[0], /<p>Loading… If this takes a while, reload the page\.<\/p>/);
 });
 
 test("without the made-up parts, there are no test controls and nobody can pretend to be someone", async (t) => {
@@ -312,4 +352,25 @@ test("the page learns how much room is left, and why there was none", async (t) 
   const { status, body } = await call("PUT", "/api/reminder", did, { letter: key(500), ...when });
   assert.deepEqual([status, body.error], [409, "TooManyReminders"]);
   assert.equal((await call("GET", "/api/reminders", did)).body.room, 0);
+});
+
+test("requests can be up to 16 KB, and ones to the made-up host can hold a letter", async (t) => {
+  const call = await start(t);
+  const did = PEOPLE[0].did;
+  const MOST = 16 * 1024;
+  const sized = (size) => { const empty = JSON.stringify({ on: false, pad: "" }); return JSON.stringify({ on: false, pad: "x".repeat(size - empty.length) }); };
+  const headers = { authorization: `Pretend ${did}`, "content-type": "application/json" };
+  // In pieces, and without saying how long it is.
+  const inPieces = (text) => new ReadableStream({
+    start(c) { for (let i = 0; i < text.length; i += 1000) c.enqueue(new TextEncoder().encode(text.slice(i, i + 1000))); c.close(); },
+  });
+  for (const [size, status] of [[MOST - 1, 200], [MOST, 200], [MOST + 1, 413], [MOST * 3, 413]])
+    for (const body of [sized(size), inPieces(sized(size))])
+      assert.equal((await fetch(`${call.base}/api/dm`, { method: "PUT", headers, body, duplex: "half" })).status, status, `${size}`);
+  // A letter goes to the person's own account, which has a limit of its own.
+  const server = await startHost({ host: { call: () => ({}) }, signIn: createPretendSignIn(PEOPLE), origin: call.base, port: 0 });
+  t.after(() => server.close());
+  const host = `http://localhost:${server.address().port}`;
+  for (const [size, status] of [[MOST * 3, 200], [1_000_001, 413]])
+    assert.equal((await fetch(`${host}/xrpc/com.atproto.repo.applyWrites`, { method: "POST", headers, body: sized(size) })).status, status, `${size}`);
 });

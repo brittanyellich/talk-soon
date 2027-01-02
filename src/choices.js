@@ -143,6 +143,8 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
   return {
     ask,
     ready,
+    // For a change that has to be saved here in the same step. Only after ready().
+    next,
     get,
     change,
     // The versions of changes to one letter that are still on their way. Deleting
@@ -199,29 +201,35 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     // `things` lists everything here the ledger could know about. `missing`
     // lists what's on without a version, which only an older database has.
     // `settle` makes one of those changes.
-    async repair({ things, missing, settle }) {
+    // Someone whose account is being deleted is left out: `isLeaving(did)`. What we
+    // read before a deletion was done doesn't count any more: `deletionsOf(did)` is
+    // different then. Nor does anything older than one: `isDeleted(did, version)`.
+    async repair({ things, missing, settle, isLeaving = () => false, deletionsOf = () => 0, isDeleted = () => false }) {
       await ready();
       await confirm();
       for (const row of db.all("SELECT * FROM choices WHERE noted = 0 AND saved <= ?", now() - UNFINISHED_AFTER)) {
+        if (isLeaving(row.did)) continue;
         const item = row.item || undefined;
         // Maybe only the answer was lost.
         const entry = await ask("look", about({ ...row, item }));
         // The person may have changed it while we were asking.
         const still = get(row.did, item, row.kind);
-        if (!still || still.noted || compareVersions(versionOf(still), versionOf(row)) !== 0) continue;
+        if (!still || still.noted || isLeaving(row.did) || compareVersions(versionOf(still), versionOf(row)) !== 0) continue;
         if (entry && compareVersions(entry.version, versionOf(row)) === 0) note({ ...row, item, version: versionOf(row) });
         else await change({ ...about({ ...row, item }), value: "off", version: next(), apply: settle({ did: row.did, item, kind: row.kind, value: "off" }) });
       }
-      for (const thing of missing()) if (!get(thing.did, thing.item, thing.kind)) await change({ ...thing, version: next(), apply: settle(thing) });
+      for (const thing of missing()) if (!isLeaving(thing.did) && !get(thing.did, thing.item, thing.kind)) await change({ ...thing, version: next(), apply: settle(thing) });
       // Once everything is confirmed, they agree.
       if ((await ask("report")).unconfirmed) {
-        const list = things();
+        const list = things().filter(({ did }) => !isLeaving(did));
         for (let i = 0; i < list.length; i += AT_ONCE) {
           const some = list.slice(i, i + AT_ONCE);
+          const before = some.map(({ did }) => deletionsOf(did));
           const entries = await ask("lookAll", some.map(about));
           some.forEach(({ did, item, kind }, n) => {
             const entry = entries[n];
             const here = get(did, item, kind);
+            if (isLeaving(did) || deletionsOf(did) !== before[n] || (entry && isDeleted(did, entry.version))) return;
             if (!entry || entry.version[0] !== db.get("SELECT restore FROM office").restore || (here && compareVersions(versionOf(here), entry.version) >= 0)) return;
             const { value, version } = entry;
             save({ did, item, kind, value, version, apply: settle({ did, item, kind, value }) }, true);
@@ -229,7 +237,16 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
         }
         await confirm();
       }
-      db.run("DELETE FROM choices WHERE value = 'deleted' AND noted = 1 AND saved <= ?", now() - FORGET_DELETED);
+      // A deleted letter's date goes with it, because nothing else would remove it
+      // later. 'reread' rows say 'deleted' too, but that letter may still be there.
+      const old = now() - FORGET_DELETED;
+      db.together(() => {
+        db.run(`DELETE FROM choices WHERE kind = 'date' AND noted = 1 AND saved <= ?
+          AND EXISTS (SELECT 1 FROM choices AS gone WHERE gone.did = choices.did AND gone.item = choices.item
+            AND gone.kind = 'reminder' AND gone.value = 'deleted' AND gone.noted = 1 AND gone.saved <= ?)
+          AND NOT EXISTS (SELECT 1 FROM reminders WHERE reminders.did = choices.did AND reminders.letter = choices.item)`, old, old);
+        db.run("DELETE FROM choices WHERE value = 'deleted' AND noted = 1 AND saved <= ?", old);
+      });
       await ask("tidy");
     },
   };

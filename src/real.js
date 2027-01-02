@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { readAdmins } from "./admins.js";
 import { createIdentity } from "./identity.js";
 import { openDatabase } from "./node-database.js";
+import { createOpening } from "./opening.js";
 import { createRealSignIn } from "./real-sign-in.js";
 import { openLocalLedger } from "./local-ledger.js";
 import { createReminders } from "./reminders.js";
@@ -23,13 +24,23 @@ const now = Date.now;
 const db = openDatabase(`${DATA}/reminders.db`);
 const senders = createFakeSenders({
   file: `${DATA}/outbox.json`, people: [...invited].map((did) => ({ did, dms: "all" })), now });
-const reminders = createReminders({ startOn: true, db, now, ledger: openLocalLedger({ file: `${DATA}/ledger.db`, now }).ledger, senders, appUrl: origin });
 const identity = createIdentity({ plcUrl, localHandles });
 const sessions = createSessions({ db, now, service: SERVICE, identity });
+// Only on this computer, where the same database has their DIDs anyway.
+const opening = createOpening({ db, now, people: invited, keyed: (label, did) => `${label} ${did}` });
+const reminders = createReminders({
+  startOn: true, db, now, ledger: openLocalLedger({ file: `${DATA}/ledger.db`, now }).ledger, senders, appUrl: origin,
+  leaves: opening.leaves,
+  deleted: (did) => {
+    opening.leave(did);
+    sessions.closeAll(did);
+  },
+});
 await startApp({
   reminders,
   signIn: createRealSignIn({
-    origin, service: SERVICE, identity, invited, plcUrl, sessions,
+    origin, service: SERVICE, identity, plcUrl, sessions,
+    opening, finishLeaving: (did) => reminders.finishLeaving(did, true),
     connect: process.env.CONNECT,
   }),
   admins: readAdmins(process.env.ADMIN_DIDS),

@@ -22,14 +22,17 @@ To prove who is calling, the browser sends the reminder server a short-lived ser
 | `#/letter/<key>` | One letter. Reminders link here, and it asks before opening. |
 | `#/settings` | Who's signed in, appearance, reminders, data and, once agents can connect online, connected agents. Each has its own address, such as `#/settings/data`. |
 | `#/about` | What this is, and who can read letters |
+| `#/privacy` | Privacy and contact. The footer and the sign-in page link here. |
 
 The older addresses `#/past`, `#/reminders` and `#/agents` still work.
+
+The plain addresses `/privacy`, `/about`, `/letters`, `/settings`, `/write` and `/sign-in` go to those pages, for anyone who types one. Pages that carry something in the link don't have one.
 
 ## Look
 
 Colors are CSS variables in `public/style.css`, each with a light and a dark value. `public/start.js` runs before the page is drawn and applies someone's own choice of light or dark, kept only in their browser. Shared pieces are `.mail` (the airmail banner), `.art` (a picture from `post.webp`), `.mark` (the postmark), `.label` and `.link`.
 
-The home page is at `#/`, and the logo opens it. Someone who's signed in and visits with no page in the address goes to their letters instead. Its words are in `public/index.html`, so search engines and link previews can read them without running the app. `public/start.js` hides it before drawing if it isn't the page they'll see. Only About and confirming an email work signed out. Any other address shows the sign-in page without changing the address, so signing in leads to the page they wanted. **Sign in** in the menu is `#/sign-in`, which leads to their letters. A stamp picked on the home page travels the same way, as `#/write/5y`.
+The home page is at `#/`, and the logo opens it. Someone who's signed in and visits with no page in the address goes to their letters instead. Its words are in `public/index.html`, so search engines and link previews can read them without running the app. `public/start.js` hides it before drawing if it isn't the page they'll see. The privacy page's words are there too. Only About, the privacy page and confirming an email work signed out. Any other address shows the sign-in page without changing the address, so signing in leads to the page they wanted. **Sign in** in the menu is `#/sign-in`, which leads to their letters. A stamp picked on the home page travels the same way, as `#/write/5y`.
 
 ## Records
 
@@ -66,6 +69,8 @@ It stores:
 | dm_account | Talk Soon's own Bluesky sign-in, encrypted |
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
+| joined | a keyed hash of each account that has signed in and hasn't been deleted, and which key made it |
+| leaving | DID of someone who has asked to delete their account, until it's done, and the change's number and time |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -84,13 +89,21 @@ Two switches stop sending for everyone: one for everything, one only for DMs. A 
 - If the office and the ledger ever disagree, it's paused until an admin turns it on again.
 - `FORCE_OFF` is a setting that pauses everything from outside the app. The office saves it as an ordinary pause as soon as it starts, even if the ledger can't be asked, so sending stays off after it's removed. Before removing it, wait until Admin says the pause is saved.
 
-While it's paused, reminders wait and don't use up a try. New email addresses can't be added.
+While it's paused, reminders wait and don't use up a try. New email addresses can't be added, and DMs can't be turned on. The page says so beside the choice, and "Bluesky DM" doesn't start ticked for a first letter. If someone asks for a reminder anyway, the letter isn't sealed, and the page says what to untick.
 
-### Before it's open to everyone
+### Who can use it
 
-Until then, messages can only reach a few people. DMs only go to people who can sign in, and every kind of email only goes to addresses on a list kept in Cloudflare. If the list is missing, blank or has a mistake in it, no email goes out.
+Everyone. Anyone can sign in, and get DMs at their own account and email at an address they've confirmed. No setting changes that, and being open never turns sending on.
 
-It's checked when someone adds an address, before the ledger is asked, and again right before a message is handed over. A reminder for anyone else waits and doesn't use up a try, so a mistake in the list can't lose it. The list only says who can be reached. It can't turn sending on.
+The code can still close the site to new people, or to everyone but a list, but only tests use that. `INVITED_DIDS`, `ALLOWED_EMAILS`, `OPEN_TO_EVERYONE` and `ADMIN_OPEN_ON` were settings for it. If any are still in Cloudflare, they do nothing. The first two are needed to go back to an older version, so a deploy leaves them there.
+
+To stop all messages in a hurry, set `FORCE_OFF`, or turn off sending in Admin.
+
+**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing, and the page ends that sign-in at the person's host. Deleting the account removes it in the same step, along with every session. So does finishing a deletion later. Tidying up after one that was already done never does, because they may have signed in again. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
+
+The list was filled once, from everyone we already kept something for. A saved change of address isn't enough by itself, because one that was refused can be left after a deletion. If that fails, nothing is saved and the site stays closed until it works.
+
+While the ledger's key is being replaced, hashes made with either key count. Each time the office starts, it makes them again with the new key for everyone here who has joined. Someone who had only signed in, and isn't signed in now, gets theirs the next time their page gets a new session. Once the old key goes, so do the hashes made with it. Anyone who hasn't come back by the time the old key goes has to sign in again. The same goes for everyone if the main database is lost, because the list goes with it.
 
 ### If a database is lost
 
@@ -111,9 +124,9 @@ On Cloudflare there are three parts. The Worker meets every request first, count
 
 - **Waking up:** the office has one alarm, set for the next thing to do. It's set again after every request and every run, so a switch, a new date or connecting the DM account counts straight away. A daily job puts it back if it was ever lost.
 - **After a problem** it rests for a minute, or ten if the ledger won't let it in. The rest is saved, so neither a restart nor a visitor can cut it short. It only holds back the alarm. The daily job still runs at its own time, and sends what's due if the ledger lets it in.
-- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Three can be missing: the email list (no email goes out), the day Admin is open (it's closed) and `FORCE_OFF`.
+- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Only `FORCE_OFF` can be missing.
 - **Only https:** every answer tells the browser to use only https for this address for the next day (`strict-transport-security`). It doesn't cover other names under ours. It can be made longer once it has worked for a while.
-- **`/health`** says "OK" or "running late", and never why. A reminder that's more than 30 minutes late counts, even if sending was paused on purpose.
+- **`/health`** says "OK", "OK, but sending is paused" or "running late", and never why. A reminder that's more than 30 minutes late counts. While sending is paused for everyone it says so, and late reminders don't count for the first 24 hours. After that they do, so a forgotten pause gets noticed. `HEAD` gets the same answer with no words.
 
 ### Turning delivery off
 
@@ -127,9 +140,28 @@ The newest choice wins. If a request to turn something on is still arriving when
 
 This deletes everything the server holds about the person, apart from what the limits on sending and the ledger keep, and a note that the account was deleted. The note is kept for 62 days, under a keyed hash of who it was. Without it, a tab left open from before could add a deleted letter's reminder again if the person comes back. A request that was already in progress can't add them back. If it was changing their email address, the address is never kept, and the daily job removes the rest: the account ID and the change's number. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
 
+**Once someone asks, it's finished before anything else.** The office saves their account ID and the change's number before it asks the ledger. If the ledger doesn't answer, the person is told that it isn't finished and that we'll keep trying. There's no time limit, so their details stay until it's done. Until then:
+
+- **Nothing is sent to them:** no reminders and no confirmation emails. This is checked again right before each one leaves.
+- **Any change tries the deletion first.** If that works, they're signed out and the change isn't made. If it doesn't, the change is refused. They can still read their settings and sign out.
+- **Signing in tries it first too,** and is refused if it can't be finished. Once it's done, signing in is a new start, and who can use the site is checked again. A page that only renews its session is signed out instead.
+- **The daily job tries each one,** before its other work. One that fails doesn't hold up the others.
+
+Every try sends the same number, so it doesn't matter if the ledger already had it. Only when the person asks again themselves is it a newer deletion. Only the deletion we're waiting for can remove anything here, so a late answer can't touch someone who has come back. Nothing older than a finished deletion is saved again. If the ledger was restored in between, nothing is sent or changed for that person until the restore is settled.
+
+**Going back to the first release:** it doesn't know about unfinished deletions, and would send to those people and let them change things. So turn sending off with `FORCE_OFF` first. If Admin shows any unfinished deletions, don't go back: fix it in a new version. If it happened anyway, the next version finishes the deletion like this:
+
+- If they turned something on or added something since, that stays, along with whatever they turned off since. Everything older goes.
+- If they only turned things off, those are deleted too. The deletion gets a new number in the same step, so it's never forgotten in between.
+- Something they turned off that only reached the ledger stays there, under a keyed hash, like its other entries.
+
+Someone who deletes their account while the first release is back still counts as joined, because it doesn't know about that list, until they delete their account again.
+
+**Putting back an older copy of the office** could bring back someone who was deleted after it was made. So nobody restores one until that has been worked out.
+
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It also says who can use the site now, how many sends are unfinished: ones we've started and don't know the end of yet. Ones that are only waiting aren't counted. It shows how many account deletions are unfinished too. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. The sign-in and the list are checked on every request, and again once the whole request has arrived. Anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` answers the same "Not found" as an address that doesn't exist to anyone who isn't an admin. `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 
@@ -238,7 +270,7 @@ The events come through a Cloudflare queue, which is set up in the dashboard:
 
 ### Limits on confirmation emails
 
-They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and 100 a day for the whole site. The site never uses more than half of the email service's daily limit, if we've set what that is. If that limit is too small for a confirmation and a note to the old address, the address can't be changed. A try counts even if the email doesn't go out. A note to an old address only goes out with a confirmation that was counted, and takes a place of its own in the count for the whole site.
+They go to addresses nobody has confirmed, so there are limits: 3 an hour and 5 a day for each account, 3 a day for each address, and three quarters of the email service's daily limit for the whole site, or 100 a day if we haven't set what that is. If that limit is too small for a confirmation and a note to the old address, the address can't be changed. A try counts even if the email doesn't go out. A note to an old address only goes out with a confirmation that was counted, and takes a place of its own in the count for the whole site.
 
 We keep the time, and keyed hashes of the account and the address, for a day. Deleting an account doesn't remove them, or deleting and coming back would reset the limits.
 
@@ -248,7 +280,7 @@ We keep the time, and keyed hashes of the account and the address, for a day. De
 
 - **Each person:** 20 a day, DMs and emails together. The rest of theirs waits until there's room, without using up a try or a place in the run, so nobody else waits for them. Waiting for this limit doesn't count as late on `/health`, but waiting for one of the site's limits below does. Confirmation emails and the note to an old address have their own limits, above.
 - **The whole site:** 300 DMs a day, or whatever `dmsPerDay` says. If that's missing or makes no sense, it's 300. At the limit, every DM waits, the same as when Bluesky says it can't send.
-- **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits. Online it's the `EMAILS_PER_DAY` setting, 200 for now, so confirmations and notes can use at most 100 of those. Cloudflare's limit is for the whole account, so if another app there sends email too, ours has to be lower.
+- **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits. Online it's the `EMAILS_PER_DAY` setting, 200 for now, so confirmations and notes can use at most 150 of those. Cloudflare's limit is for the whole account, so if another app there sends email too, ours has to be lower.
 - **Waiting letters:** 500 for each account. The next one is saved in the person's own account as usual, but gets no reminder. The app gives reminders to the soonest letters first, and adds the rest on a later visit, once there's room. A letter whose day has come keeps its place until its reminder has gone out or ended. One that's moving to a new day keeps its place until the ledger has settled it, so it can't be one too many.
 
 A reminder is counted before we ask the ledger, so one that may have gone out counts, even after a crash. Its day starts when it's handed over, which can be a few seconds later. Confirmation emails and notes work the same way. A reminder that was clearly refused doesn't count. Deleting an account doesn't remove these counts, or deleting and coming back would reset the limits.
@@ -288,9 +320,11 @@ rpc:at.talksoon.signIn?aud=did:web:talksoon.at%23talksoon
 If any of it isn't granted, the sign-in is ended and the person is told why.
 
 **Signing in**
-1. Our server looks up the handle and checks the person is invited. This happens before they're sent anywhere. Someone who isn't invited gets the same answer as a handle that doesn't exist or whose host doesn't reply.
+1. Our server looks up the handle. See [Who can use it](#who-can-use-it).
 2. The browser goes to their account host and comes back. The browser holds the sign-in, and our server never sees it. A page to return to is only followed if it's one of ours.
 3. The browser asks the host for a token made out to our server, and swaps it for a cookie that lasts 12 hours. When that runs out, the browser does this again by itself.
+
+**Our name at their host.** A host knows the app by the address of a file that describes it: `/oauth-client-metadata.json`. Only at exactly that path does the host show "talksoon.at" instead of the whole address. At any other address we'd be another app to the host, so if the file moves, everyone has to sign in and agree again. The browser remembers which address it signed in with. If that isn't the one we use now, it asks the person to sign in without asking the host first: hosts refuse in different ways, and some look like a bad moment. Letters aren't tied to the address. The account our DMs come from has its own file, at `/oauth/dm-client-metadata.json`.
 
 **Checking the token.** The signature must match the account's current key, looked up each time. It has to name our service and our one method exactly, last a minute at most, and work only once. The DID comes only from the token. Every refusal gets the same answer.
 
@@ -307,6 +341,8 @@ If any of it isn't granted, the sign-in is ended and the person is told why.
 **When the host ends a sign-in,** nothing more is sent for that person. An opened letter is cleared. A letter they're still writing stays, because it isn't saved anywhere else. If they sign in again in another tab, it carries over. Being offline or a host having a bad moment doesn't count.
 
 **Several tabs** always show the same person. Work that one person started never carries on as another.
+
+**A letter that isn't sealed yet** is kept in `localStorage`, with its date choice, the writer's account ID, a random ID for the letter and when it last changed. There's one for the whole browser, and never the email address or reminder choices. It's deleted when they seal the letter, clear the box, sign out or delete their account, when someone else signs in, and on the first visit after a week without changes. If their sign-in ends by itself, it stays for when they're back, but that tab saves nothing more. Only typing or picking a date saves it, and only the same letter can replace it, from a tab that has seen the newest words, so a second tab can't lose any. That tab says "Not saved" instead. Sealing or clearing the letter in that tab leaves the newer words too, so they may find a longer version of a letter they've sealed. The letter's ID also stops a tab left open from saving a letter that was sealed in another. The line under the box checks what's really there before it says "Saved". The rules are in `src/shared/draft.js`. While a letter is being sealed, its words and date can't be changed, and opening Write again waits to hear how it went. "Add a past letter" works the same way, with its own saved copy of the words and the two dates.
 
 **If deleting every letter is interrupted,** they're told the next time they use the app in that browser.
 

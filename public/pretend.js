@@ -21,7 +21,7 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
       body: input && JSON.stringify(input),
     });
     const value = await res.json();
-    if (!res.ok) throw Object.assign(new Error(value.message), { code: value.error, version: value.version });
+    if (!res.ok) throw Object.assign(new Error(value.message), { status: res.status, code: value.error, version: value.version });
     return value;
   }
 
@@ -110,6 +110,7 @@ export async function createSession({ el, act, ask, errorLine, go, render, lette
         did,
         name: person?.name,
         check,
+        mayKeep: () => !!person && me === person,
         // Our own server.
         api: call((method, path, input) => request(path, method, input, did)),
         // Straight to the person's account host. Our own server isn't involved.

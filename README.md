@@ -2,7 +2,7 @@
 
 Write a letter to your future self, seal it, and get a nudge when it's time to open it.
 
-**Use it at [talksoon.at](https://talksoon.at).** You sign in with Bluesky or another atproto account. Your account host (whoever keeps your account) needs to support private Spaces. Sign-in has worked with real accounts on more than one kind of host. If it isn't open to your account yet, or your host doesn't work with it, the site tells you.
+**Use it at [talksoon.at](https://talksoon.at).** You sign in with Bluesky or another Atmosphere account. Your account host (whoever keeps your account) needs to support private Spaces. Sign-in has worked with real accounts on more than one kind of host. If your host doesn't work with it, the site tells you.
 
 Your letters go straight from your browser to your own account. Our server never receives the words. It keeps things like your account ID, your reminder choices, your email address if you add one, and the dates of letters waiting for a reminder. Your account host could technically read your letters, since that's where they're saved.
 
@@ -46,7 +46,7 @@ The live site runs on Cloudflare. The local copy runs on Node, with stand-ins fo
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
 - `src/addresses.js`, `src/limits.js` and `src/front.js`: which requests get an answer, and how many
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in
-- `src/admins.js` and `src/admin-day.js`: who can use Admin. Online, it's closed except on one day
+- `src/admins.js`: who can use Admin
 
 **Reminders**
 
@@ -87,6 +87,8 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 
 `node test/cloudflare/ask.js` prints the results. `redirects` checks that nothing we send follows a redirect, so run it again whenever the compatibility date or `workerd` changes. `shared-tests.capnp` runs the database, ledger, DM and reminder tests, with the ledger in a Durable Object of its own.
 
+`node test/cloudflare/start-site.js` starts the whole site after the two builds in step 1 below, and checks that it answers, and it runs for every pull request.
+
 `test/cloudflare/site-steps.js` uses the whole site, and starts the runtime again between its four steps to see that a pause survives:
 
 1. Run `npm run build:site`, then `node scripts/build-cloudflare-tests.js`.
@@ -99,7 +101,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 
 - `wrangler.live.jsonc`: settings for Cloudflare. `npm run build:site` builds what's uploaded. `scripts/check-configs.js` has the rules for it and for `release-kind`
 - `scripts/deploy.js`: how a person deploys the live site. `--check` tries everything except the upload, and `--again` is for every deploy after the first
-- `scripts/deploy-action.js`: the same deploy, run by `.github/workflows/deploy.yml`. It's started by hand, and only for deploys after the first
+- `scripts/deploy-action.js`: the same deploy, run by `.github/workflows/deploy.yml`. Choosing Run workflow in GitHub deploys the newest commit on `main`. Only for deploys after the first
 - `scripts/check-token.js`: finds out whether a Cloudflare token can read the live Worker. It only reads
 
 ## Artwork and design

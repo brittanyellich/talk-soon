@@ -1,5 +1,7 @@
 import { AGENT_ACCESS, AGENT_PRIVACY } from "/shared/agent-words.js";
+import { saveChoices, sealWithout } from "/shared/choices.js";
 import { PRESETS, addDays, addMonths, localDate, nudgeAt } from "/shared/dates.js";
+import { PAST, createDrafts, isAboutDraft, newDraft } from "/shared/draft.js";
 import { askForReminder, byOpeningDay, canShow, createLetters, isImported, isOpened, pastLetters, isReady as isReadyAt } from "/shared/letters.js";
 import { createSession } from "/session.js";
 
@@ -12,7 +14,7 @@ const canRemind = can.dm || can.email;
 // Admin has an address of its own, because the server can't close
 // one with a "#". From there, the menu leads back to the rest of the app.
 const onAdmin = location.pathname === "/admin";
-if (onAdmin) for (const link of document.querySelectorAll('header a[href^="#"]')) link.href = `/${link.hash}`;
+if (onAdmin) for (const link of document.querySelectorAll(':is(header, footer) a[href^="#"]')) link.href = `/${link.hash}`;
 // Coming back from connecting the account our DMs come from. What its host sent is
 // good for one use, so it leaves the address bar straight away.
 const back = new URLSearchParams(onAdmin ? location.search : "");
@@ -50,20 +52,23 @@ addEventListener("resize", () => fitLetter());
 let turn = 0; // Goes up with each page asked for, so an older one can tell it's late.
 let session; // Who's signed in, and how to reach our server and their account.
 const now = () => session.now();
-const newDraft = () => ({ text: "", choice: "1y", custom: "" });
+const drafts = createDrafts({ storage: () => localStorage, now: Date.now });
+const pastDrafts = createDrafts({ storage: () => localStorage, now: Date.now, kind: PAST });
+drafts.tidy(); // On every page, signed in or not.
+pastDrafts.tidy();
 
 // Everything the page holds about whoever is signed in, or about nobody (no
 // `did`). Each page and button keeps the one it started with. Once that person
 // is gone, all of these refuse, so a job they started stops where it is.
 let current;
 function newPerson() {
-  const { did, name, api, host, check } = session.connect();
+  const { did, name, api, host, check, mayKeep } = session.connect();
   const only = (work) => (...args) => {
     check();
     return work(...args);
   };
   return {
-    did, name, api, check,
+    did, name, api, check, mayKeep,
     letters: did && createLetters({ did, call: host }),
     go: only(go),
     show: only(show),
@@ -76,7 +81,11 @@ function newPerson() {
     isAdmin: false,
     agentPage: false,
     draft: newDraft(),
-    pastDraft: "",
+    sealing: null, // Done once the letter being sealed is saved, or couldn't be.
+    adding: null, // The same, for a past letter.
+    pastDraft: newDraft(PAST),
+    // Addresses whose confirmation link may not have been sent. See saveChoices.
+    unsent: new Set(),
     // The letter to show right away, because they just chose to open it. A link
     // from a reminder doesn't set this, so it asks first.
     // `early` is true only if they said yes to opening it before its day.
@@ -92,7 +101,7 @@ function newPerson() {
 // Letters and Settings are only in the menu while someone is signed in.
 // Admin's link is added later, once we know they can use it.
 function showMenu(signedIn) {
-  for (const link of $("nav").querySelectorAll('[href$="#/letters"], [href$="#/settings"], #sign-out')) link.hidden = !signedIn;
+  for (const link of $("nav").querySelectorAll('[href$="#/letters"], [href$="#/settings"]')) link.hidden = !signedIn;
   $("sign-in").hidden = signedIn;
   $("admin-link").hidden = true;
 }
@@ -106,7 +115,11 @@ function changePerson(note = "") {
   current = newPerson();
   current.nextNote = note;
   if (last?.did && last.did === current.did)
-    Object.assign(current, { draft: last.draft, pastDraft: last.pastDraft });
+    Object.assign(current, { draft: last.draft, pastDraft: last.pastDraft, unsent: last.unsent });
+  else if (current.did) {
+    current.draft = drafts.find(current.did) ?? newDraft();
+    current.pastDraft = pastDrafts.find(current.did) ?? newDraft(PAST);
+  }
   if ($("dialog").open) $("dialog").close("");
   main.replaceChildren();
   say("");
@@ -115,9 +128,9 @@ function changePerson(note = "") {
 }
 
 async function signOut(person) {
-  if ((person.draft.text.trim() || person.pastDraft.trim()) && !(await ask({
+  if ((person.draft.text.trim() || person.pastDraft.text.trim() || drafts.has(person.did) || pastDrafts.has(person.did)) && !(await ask({
     title: "Sign out and lose your letter?",
-    text: "You've started a letter that isn't sealed yet. Signing out deletes it.",
+    text: "You've started a letter that isn't finished yet. Signing out deletes it.",
     yes: "Sign out",
     no: "Stay signed in",
   }))) return;
@@ -127,7 +140,12 @@ async function signOut(person) {
 // They're signed out here before anything is sent, so a slow or missing answer
 // only changes what this says. Nobody is signed in now, so it's the plain `go`.
 async function leave(note) {
+  // Before anything is sent, then again in case another tab was still saving.
+  drafts.remove();
+  pastDrafts.remove();
   const ending = session.signOut();
+  drafts.remove();
+  pastDrafts.remove();
   const nobody = current;
   go("#/", note);
   $("home").focus();
@@ -136,15 +154,20 @@ async function leave(note) {
   if (problem && current === nobody) say(`${note} ${problem}`);
 }
 
+const draftIsSaved = (person) => drafts.isSaved(person.did, person.draft);
+const pastIsSaved = (person) => pastDrafts.isSaved(person.did, person.pastDraft);
 const writing = () => ["write", "add"].includes(location.hash.split("/")[1]) && !!$("text")?.value.trim();
 // Their account host ended the sign-in. Only a letter they're still writing
-// stays, because it isn't saved anywhere else. False if there wasn't one.
+// stays. False if there wasn't one. From here this tab saves nothing more,
+// because they may have signed out in another.
 function keepWriting() {
   if (!writing()) return false;
   turn++;
   current.ended = true;
   if ($("dialog").open) $("dialog").close("");
-  say("Your sign-in has ended, so this letter can't be saved yet. To keep it, sign in again in another tab and come back here, or copy it somewhere safe. Leaving this page clears it.");
+  say((location.hash.startsWith("#/write") ? draftIsSaved : pastIsSaved)(current)
+    ? "Your sign-in has ended. What you've written so far is saved in this browser for up to a week, but anything you add now isn't. To carry on, sign in again."
+    : "Your sign-in has ended, so this letter can't be saved yet. To keep it, sign in again in another tab and come back here, or copy it somewhere safe. Leaving this page clears it.");
   showMenu(false);
   return true;
 }
@@ -355,36 +378,78 @@ const aboutPage = (person) => [
   el("a", { class: "button", href: "#/write" }, "Write a letter"),
 ];
 
+// Its words are in index.html.
+const privacyPage = () => [...$("privacy").content.cloneNode(true).children];
+
 async function addPage(person) {
   const { api, letters, go, say } = person;
+  // They left while one was being added. Find out how that went first.
+  await person.adding;
+  // It may have been saved in another tab since this one opened.
+  if (!person.pastDraft.text.trim() && person.mayKeep()) person.pastDraft = pastDrafts.find(person.did) ?? person.pastDraft;
   await letters.list();
+  await person.adding; // Again, in case they added it from the last page since.
+  let draft = person.pastDraft;
   const today = localDate(now(), zone);
-  const text = letterBox(person.pastDraft, (value) => (person.pastDraft = value));
-  const delivered = el("input", { type: "date", id: "delivered", max: today });
-  const wrote = el("input", { type: "date", id: "wrote", max: today });
+  const saved = el("p", { class: "soft", id: "saved", role: "status" });
+  const keep = () => {
+    if (person.pastDraft !== draft) {
+      // It's added, and this page is about to go.
+    } else if (!draft.text.trim()) {
+      pastDrafts.removeLetter(draft.id);
+      draft.id = newDraft(PAST).id; // What they write next is another letter.
+    } else if (person.mayKeep()) pastDrafts.save(person.did, draft);
+    showSaved();
+  };
+  const text = letterBox(draft.text, (value) => { draft.text = value; keep(); }, { "aria-describedby": "saved" });
+  const dateBox = (name) => {
+    const box = el("input", { type: "date", id: name, max: today, oninput: () => { draft[name] = box.value; keep(); } });
+    box.value = draft[name];
+    return box;
+  };
+  const delivered = dateBox("delivered");
+  const wrote = dateBox("wrote");
+  showSaved(saved, "add");
   const error = errorLine();
+  // As on Write, nothing can change until it's added or couldn't be.
+  const lock = (on) => (text.readOnly = delivered.disabled = wrote.disabled = on);
+  const add = async () => {
+    const words = {
+      text: text.value,
+      deliveredOn: delivered.value,
+      // A half-typed date reads as blank, so catch it instead of dropping it.
+      writtenOn: wrote.validity.badInput ? "incomplete" : wrote.value,
+      timeZone: zone,
+      now: now(),
+    };
+    lock(true);
+    try {
+      await letters.addPast(words);
+      pastDrafts.removeLetter(draft.id);
+      draft = person.pastDraft = newDraft(PAST);
+      showSaved();
+    } catch (error) {
+      lock(false);
+      throw error;
+    }
+  };
   return [
     el("h1", {}, "Add a past letter"),
     el("p", {}, "Paste a letter your past self already sent you. It goes straight from your browser to your account. We never receive the words."),
     el("form", { noValidate: true, onsubmit: act(error, async (event) => {
       const another = event.submitter?.value === "another";
-      await letters.addPast({
-        text: text.value,
-        deliveredOn: delivered.value,
-        // A half-typed date reads as blank, so catch it instead of dropping it.
-        writtenOn: wrote.validity.badInput ? "incomplete" : wrote.value,
-        timeZone: zone,
-        now: now(),
-      });
-      person.pastDraft = "";
+      const adding = add();
+      person.adding = adding.catch(() => {}); // `act` says what went wrong.
+      await adding;
       api("POST", "/api/imported").catch(() => {});
       if (!another) return go("#/letters", "Added to your past letters.");
       text.value = delivered.value = wrote.value = "";
+      lock(false);
       fitLetter(text);
       say("Added. Ready for the next one.");
       text.focus();
     }) },
-      el("label", { for: "text" }, "Letter"), text,
+      el("label", { for: "text" }, "Letter"), text, saved,
       el("div", { class: "pair" },
         el("div", {}, el("label", { for: "delivered" }, "Date delivered"), delivered),
         el("div", {}, el("label", { for: "wrote" }, "Date written (if you know it)"), wrote)),
@@ -587,7 +652,7 @@ function datePicker({ choice, custom, onchange }) {
   };
 }
 
-function reminderChoices({ api }, settings) {
+function reminderChoices({ api, unsent }, settings) {
   if (!canRemind)
     return {
       node: el("p", { class: "soft" }, "We can't send reminders yet, so come back on the day to open your letter."),
@@ -599,39 +664,52 @@ function reminderChoices({ api }, settings) {
         el("a", { href: "#/settings/reminders" }, "Change this in Settings"), "."),
       save: async () => settings,
     };
-  const dm = el("input", { type: "checkbox", id: "dm", checked: can.dm && (settings.chosen ? settings.dm : !!settings.suggestDm) });
-  const email = el("input", { type: "checkbox", id: "by-email", checked: can.email && !!settings.email });
-  const address = el("input", { type: "email", id: "email", autocomplete: "email", value: settings.email });
-  const box = el("div", {}, el("label", { for: "email" }, "Email address"), address,
-    el("p", { class: "soft" }, settings.emailConfirmed ? "Confirmed." : "We'll send a link to confirm it. No reminders go there until you do."));
+  const dm = el("input", { type: "checkbox", id: "dm" });
+  const email = el("input", { type: "checkbox", id: "by-email" });
+  const address = el("input", { type: "email", id: "email", autocomplete: "email", "aria-describedby": "email-hint" });
+  const hint = el("p", { class: "soft", id: "email-hint" });
+  const box = el("div", { class: "under" }, el("label", { for: "email" }, "Email address"), address, hint);
   const neither = el("p", { role: "status" });
   const update = () => {
     box.hidden = !email.checked;
-    neither.textContent = dm.checked || email.checked ? ""
-      : `With ${can.dm && can.email ? "both" : "this"} off, you'll need to check here yourself. That's also the only place we could tell you if this app ever closes.`;
+    neither.textContent = dm.checked || email.checked ? "" : "No reminders, then. Your letters will still be waiting here.";
+  };
+  // Said before they choose, because we can't turn on what's paused.
+  const pausedNote = (way, on) => settings.paused?.[way] &&
+    el("p", { class: "soft" }, `${settings.paused[way]} ${on ? "Yours will wait until they're back." : "You can turn this on later."}`);
+  const allPaused = can.email && !!settings.paused?.email;
+  // What's shown comes from the server's last answer.
+  let now = settings;
+  const showHint = () => (hint.textContent = now.emailConfirmed && address.value.trim() === now.email ? "Confirmed" : "We'll send a link to confirm it. No reminders go there until you do.");
+  const fill = () => {
+    dm.checked = can.dm && (now.chosen ? now.dm : !!now.suggestDm && !settings.paused?.dm);
+    email.checked = can.email && !!now.email;
+    address.value = now.email ?? "";
+    showHint();
+    update();
   };
   dm.addEventListener("change", update);
   email.addEventListener("change", update);
-  update();
+  address.addEventListener("input", showHint);
+  fill();
   return {
-    node: el("fieldset", {}, el("legend", {}, "How should we tell you?"),
-      can.dm && el("label", { class: "check" }, dm, "Bluesky DM"),
-      can.email && el("label", { class: "check" }, email, "Email"),
-      box,
-      neither,
-      el("p", { class: "soft" }, `${can.dm && can.email ? "Pick one, both or neither. " : ""}This applies to all your letters, and reminders never include what you wrote.`)),
+    node: el("fieldset", { class: "ways" }, el("legend", {}, "How should we tell you?"),
+      allPaused && pausedNote("email", settings.dm || settings.email),
+      can.dm && el("div", {}, el("label", { class: "check" }, dm, "Bluesky DM"),
+        !allPaused && settings.paused?.dm && el("div", { class: "under" }, pausedNote("dm", settings.dm))),
+      can.email && el("div", {}, el("label", { class: "check" }, email, "Email"), box),
+      neither),
     // `resend` sends an unconfirmed address a new link.
-    async save({ resend = false } = {}) {
-      if (email.checked && !address.value.trim())
-        throw new Error("Add an email address, or turn email off.");
-      // What they chose before is kept for a way that's missing for now.
-      const result = can.dm ? await api("PUT", "/api/dm", { on: dm.checked }) : settings;
-      if (!can.email) return result;
-      if (email.checked)
-        return resend || address.value.trim() !== result.email
-          ? api("PUT", "/api/email", { email: address.value })
-          : result;
-      return result.email ? api("DELETE", "/api/email") : result;
+    async save({ resend = false, instead } = {}) {
+      const on = { dm: dm.checked, email: email.checked };
+      const to = address.value.trim();
+      const saved = await saveChoices({ api, can, now, resend, unsent, instead, want: { dm: on.dm, email: on.email && to } });
+      now = saved.settings;
+      showHint();
+      // Their ticks stay as they are, so they can try again.
+      if (saved.problem) throw new Error(saved.problem);
+      fill();
+      return now;
     },
   };
 }
@@ -641,7 +719,9 @@ function signInPage() {
   const error = errorLine();
   return [
     el("h1", {}, "Sign in"),
-    el("p", {}, "Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces."),
+    el("p", {}, "Sign in with Bluesky or another Atmosphere account. ",
+      el("a", { href: "https://atproto.com" }, "Learn about what the Atmosphere is here.")),
+    el("p", {}, el("a", { href: "#/privacy" }, "What we keep, and how to reach us")),
     el("form", { onsubmit: act(error, async () => {
       await submit();
       // The address never changed, so this is the page they asked for.
@@ -655,35 +735,83 @@ function signInPage() {
   ];
 }
 
+// Only says it's saved if it's there right now.
+function showSaved(line = $("saved"), page = location.hash.split("/")[1]) {
+  if (!line) return;
+  const [draft, isSaved, yes, no] = page === "add"
+    ? [current.pastDraft, pastIsSaved, "Kept in this browser until you save it, for up to a week.", "Not saved yet."]
+    : [current.draft, draftIsSaved, "Saved in this browser until you seal it, for up to a week.", "Not saved until you seal it."];
+  const words = !draft.text.trim() ? "" : isSaved(current) ? yes : no;
+  if (line.textContent !== words) line.textContent = words;
+}
+addEventListener("storage", (event) => isAboutDraft(event) && current && showSaved());
+
 async function writePage(person, choice) {
   const { api, letters, go } = person;
+  // They left while it was being sealed. Find out how that went first, so they
+  // can't change a letter that's on its way.
+  await person.sealing;
+  // It may have been saved in another tab since this one opened.
+  if (!person.draft.text.trim() && person.mayKeep()) person.draft = drafts.find(person.did) ?? person.draft;
   // A stamp picked on the home page. It's in the address so it lasts through
   // signing in, then taken out so it can't undo a later choice.
   if (choice === "custom" || PRESETS.some((p) => p.id === choice)) {
+    // Not if another tab has saved newer words.
+    const same = draftIsSaved(person);
     person.draft.choice = choice;
+    if (same && person.mayKeep()) drafts.save(person.did, person.draft);
     history.replaceState(null, "", "#/write");
   }
   // Finds out now, not after writing, if Spaces won't work.
   const already = await letters.list();
   const settings = await api("GET", "/api/settings");
-  const text = letterBox(person.draft.text, (value) => (person.draft.text = value), { placeholder: "Dear future me…" });
-  const date = datePicker({ ...person.draft, onchange: (picked) => Object.assign(person.draft, picked) });
+  await person.sealing; // Again, in case they sealed it from the last page since.
+  const draft = person.draft;
+  const saved = el("p", { class: "soft", id: "saved", role: "status" });
+  const keep = () => {
+    if (person.draft !== draft) {
+      // It's sealed, and this page is about to go.
+    } else if (!draft.text.trim()) {
+      drafts.removeLetter(draft.id);
+      draft.id = newDraft().id; // What they write next is another letter.
+    } else if (person.mayKeep()) drafts.save(person.did, draft);
+    showSaved();
+  };
+  const text = letterBox(draft.text, (value) => { draft.text = value; keep(); }, { placeholder: "Dear future me…", "aria-describedby": "saved" });
+  let ready = false; // The picker calls this once by itself, before they've picked.
+  const date = datePicker({ ...draft, onchange: (picked) => { Object.assign(draft, picked); if (ready) keep(); } });
+  ready = true;
+  showSaved(saved);
   // Suggest a DM for a first letter. Someone coming back after deleting their
   // account has letters but no choices, so theirs stay off until they choose.
   const how = reminderChoices(person, { ...settings, suggestDm: !already.length });
   const error = errorLine();
+  // Nothing can change from the click until it's sealed, so what's sealed is what
+  // they saw, and nothing they add can be deleted with it. If it fails, they can
+  // carry on writing.
+  const lock = (on) => (text.readOnly = date.node.disabled = on);
+  const seal = async () => {
+    const [words, opensOn] = [text.value, date.value()];
+    lock(true);
+    try {
+      const reminders = await how.save({ instead: sealWithout });
+      const letter = await letters.seal({ text: words, opensOn, timeZone: zone, now: now() });
+      drafts.removeLetter(draft.id);
+      person.draft = newDraft();
+      showSaved();
+      return { letter, reminders };
+    } catch (error) {
+      lock(false);
+      throw error;
+    }
+  };
   return [
     el("h1", {}, "Dear future me"),
     el("form", { noValidate: true, onsubmit: act(error, async () => {
       if (!text.value.trim()) throw new Error("Write something first.");
-      const saved = await how.save();
-      const letter = await letters.seal({
-        text: text.value,
-        opensOn: date.value(),
-        timeZone: zone,
-        now: now(),
-      });
-      person.draft = newDraft();
+      const sealing = seal();
+      person.sealing = sealing.catch(() => {}); // `act` says what went wrong.
+      const { letter, reminders } = await sealing;
       // Adds one to a total. Never says which letter.
       api("POST", "/api/sealed").catch(() => {});
       let note = `Sealed. Talk soon! It opens ${showDate(letter.opensOn)}.`;
@@ -697,7 +825,7 @@ async function writePage(person, choice) {
         if (error.code === "TooManyReminders") note += ` ${error.message} We'll add one for this letter on a later visit, once there's room.`;
         else if (canRemind) note += " We couldn't set the reminder yet. We'll try again next time you visit.";
       }
-      if (can.email && saved.email && !saved.emailConfirmed) note += " Check your email to confirm your address.";
+      if (can.email && reminders.email && !reminders.emailConfirmed) note += " Check your email to confirm your address.";
       await session.refresh();
       go("#/letters", note);
     }) },
@@ -705,8 +833,10 @@ async function writePage(person, choice) {
         el("label", { for: "text" }, "Your letter"),
         // What they've written so far is still here when they come back.
         el("a", { href: "#/about/privacy" }, "Who can read my letters?")),
-      text,
-      date.node, how.node, error,
+      text, saved,
+      date.node, how.node,
+      canRemind && settings.delivery && el("p", { class: "soft" }, "This applies to all your letters. Reminders never include what you wrote."),
+      error,
       el("div", { class: "actions" }, el("button", { class: "seal" }, "Seal letter"))),
   ];
 }
@@ -728,16 +858,15 @@ async function letterPage(person, key, chosen) {
   }
   const error = errorLine();
   const ready = isReady(letter);
-  // For a letter opened early: it still gets its nudge unless turned off here.
+  // A letter gets its nudge, even if it was opened early, unless it's turned off here.
   const stillRemind = async () => {
     if (ready || !letter.opensOn) return null;
     const { reminders, reachable } = await api("GET", "/api/reminders");
     if (!reachable) return null;
     const box = el("input", {
       type: "checkbox",
-      checked: !reminders.find((r) => r.letter === key)?.done,
-      onchange: async () => {
-        error.textContent = "";
+      checked: reminders.some((r) => r.letter === key && !r.done),
+      onchange: act(error, async () => {
         try {
           const newest = await askForReminder(letter, {
             ask: (when) => api("PUT", "/api/reminder/on", { letter: key, on: box.checked, ...when }),
@@ -748,9 +877,9 @@ async function letterPage(person, key, chosen) {
           if (newest.opensOn !== letter.opensOn || newest.timeZone !== letter.timeZone) await render();
         } catch (problem) {
           box.checked = !box.checked;
-          error.textContent = problem.message;
+          throw problem;
         }
-      },
+      }),
     });
     return el("label", { class: "check" }, box, `Still remind me on ${showDate(letter.opensOn)}`);
   };
@@ -796,6 +925,9 @@ async function letterPage(person, key, chosen) {
     ];
 
   const date = datePicker({ choice: "custom", custom: letter.opensOn });
+  // Added when our server answers, so the page doesn't wait for it.
+  const reminder = el("div");
+  stillRemind().then((box) => box && reminder.append(box)).catch(() => {});
   return [
     el("h1", {}, "Still sealed"),
     el("div", { class: "big" }, envelope(letter, "div")),
@@ -814,6 +946,7 @@ async function letterPage(person, key, chosen) {
         }
         go("#/letters", note);
       }) }, date.node, el("div", { class: "actions" }, el("button", {}, "Save date")))),
+    reminder,
     error,
     el("div", { class: "actions" },
       el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
@@ -824,7 +957,7 @@ async function letterPage(person, key, chosen) {
 }
 
 // Kept only in this browser. start.js applies it on the next visit.
-const THEMES = { device: "Use device setting", light: "Light", dark: "Dark" };
+const THEMES = { device: "Match my device", light: "Light", dark: "Dark" };
 function setTheme(theme) {
   if (theme === "device") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
@@ -836,14 +969,51 @@ function setTheme(theme) {
   }
 }
 
+// Has to match what the server really keeps, and the privacy page.
+const whatWeKeep = ({ agentPage, reminders }) => [
+  ...(reminders ? [
+    ["Your account ID and reminder choices", "Until you delete your Talk Soon account. If something goes wrong on our side, your account details stay until the deletion is finished."],
+    ["Your email address", "Until you remove it, unsubscribe, or delete your Talk Soon account. One you don't confirm is deleted after a day. We also remove it if our email service clearly tells us its mailbox doesn't exist, or if you mark our email as spam. With it, we keep when you gave it to us and a random code for the unsubscribe link."],
+    ["The date each waiting letter opens, and your time zone", "Until that day, or until you turn its reminder off. After that we keep only which letter it was, when its reminder or date last changed, and whether each reminder was sent. If you change a letter's date or turn its reminder back on, we keep a separate copy of the date and time zone for about a month after that, or longer if something goes wrong."],
+    ["When a DM failed", "A day, in case the problem was ours and we can try again."],
+    ["The random ID of a letter you deleted, or whose date we can't read", "About two months, if it had a reminder, or until you delete your Talk Soon account. It has none of the words."],
+    ["A separate record of your choices", "About two months, or longer if something goes wrong. It has scrambled codes instead of your account ID and letter IDs. It's how we respect your choices even if we have to restore our data."],
+    ["Scrambled records of the messages we sent", "A day, even if you delete your account, so we don't send too many. They say when each one went out, not what it said."],
+  ] : [
+    ["Your account ID, and your email address", "We can't send reminders yet, so we don't keep your email address or the dates of your letters. If you turn delivery off, we keep that with your account ID."],
+  ]),
+  ...(session.kept ?? []),
+  ...(agentPage ? [["Each agent you connect", "Its name and when you connected it, until you disconnect it."]] : []),
+  ["A note that an account was deleted, and when", "About two months. It has a scrambled code instead of the account ID, and stops old data from coming back."],
+  [`Counts of letters sealed${reminders ? " and reminders sent" : ""}`, "These are totals. They don't say who."],
+];
+
 async function settingsPage(person) {
+  const signOutError = errorLine();
+  const top = [
+    el("h1", {}, "Settings"),
+    el("div", { class: "row who", id: "account", tabindex: "-1" },
+      el("p", { class: "soft" }, `Signed in as ${person.name}`),
+      el("button", { class: "quiet", type: "button", onclick: act(signOutError, () => signOut(person)) }, "Sign out")),
+    signOutError,
+  ];
+  try {
+    return [...top, ...await allSettings(person)];
+  } catch (error) {
+    // This is the only place to sign out, so it's here whatever else is wrong.
+    return [...top,
+      el("p", { class: "error", role: "alert" }, `We couldn't get your settings. ${error.message}`),
+      el("div", { class: "actions" }, el("button", { type: "button", onclick: person.render }, "Try again"))];
+  }
+}
+
+async function allSettings(person) {
   const { agentPage, api, letters, go, render, say } = person;
   const settings = await api("GET", "/api/settings");
   const how = reminderChoices(person, settings);
   const error = errorLine();
   const switchError = errorLine();
   const dataError = errorLine();
-  const signOutError = errorLine();
   const { delivery } = settings;
   const flip = async () => {
     if (delivery && !(await ask({
@@ -871,60 +1041,59 @@ async function settingsPage(person) {
     !can.email && settings.email && kept(`You gave us ${settings.email} before. We can't send emails right now, but we've kept it.`,
       "Remove email address", () => api("DELETE", "/api/email"), "Your email address is removed."),
   ].filter(Boolean);
+  const status = el("span", { class: "soft", role: "status" });
+  const row = (id, title, text, button) => el("div", { class: "row" },
+    el("div", {}, el("h3", { id, tabindex: "-1" }, title), el("p", { class: "soft" }, text)), button);
   return [
-    el("h1", {}, "Settings"),
-    el("h2", { id: "account", tabindex: "-1" }, "Account"),
-    el("p", {}, `You're signed in as ${person.name}.`),
-    el("button", { class: "quiet", type: "button", onclick: act(signOutError, () => signOut(person)) }, "Sign out"),
-    signOutError,
-    el("h2", { id: "appearance", tabindex: "-1" }, "Appearance"),
-    el("fieldset", { "aria-labelledby": "appearance" }, Object.entries(THEMES).map(([theme, label]) =>
-      el("label", { class: "check" }, el("input", { type: "radio", name: "theme",
-        checked: theme === (document.documentElement.dataset.theme ?? "device"), onchange: () => setTheme(theme) }), label))),
     el("h2", { id: "reminders", tabindex: "-1" }, "Reminders"),
     el("p", {}, !canRemind ? "We can't send reminders yet, so come back on the day to open your letter."
-      : delivery ? "We'll tell you at 9 AM on the day a letter opens. It'll be waiting here either way."
+      : delivery ? "We'll tell you on the day a letter opens. Reminders never include what you wrote."
       : "Delivery is off. We won't send you any DMs or emails. Your letters still open here on their day."),
     keptChoices,
     keptError,
-    canRemind && delivery && el("form", { noValidate: true, onsubmit: act(error, async () => {
-      const saved = await how.save({ resend: true });
-      await session.refresh();
-      await render();
-      say(can.email && saved.email && !saved.emailConfirmed
-        ? "Saved. Check your email to confirm your address."
-        : "Saved.");
-      // Letters sealed while reminders were off can have one now.
-      await matchReminders(person, await letters.list());
-    }) }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save"))),
-    canRemind && [
-      el("h3", {}, "Delivery"),
+    canRemind && delivery && el("form", {
+      noValidate: true,
+      oninput: () => (status.textContent = "Not saved yet"),
+      onsubmit: act(error, async () => {
+        status.textContent = "";
+        try {
+          const saved = await how.save({ resend: true });
+          status.textContent = can.email && saved.email && !saved.emailConfirmed
+            ? "Saved. Check your email to confirm your address."
+            : "Saved";
+        } catch (problem) {
+          status.textContent = ""; // The error says what was saved and what wasn't.
+          throw problem;
+        }
+        await session.refresh();
+        // Letters sealed while reminders were off can have one now.
+        await matchReminders(person, await letters.list());
+      }),
+    }, how.node, error, el("div", { class: "actions" }, el("button", {}, "Save reminders"), status)),
+    canRemind && el("details", { class: "more", open: !delivery },
+      el("summary", {}, "Moving to another letter app?"),
       el("p", {}, delivery
-        ? "Moving to another letter delivery app? Turn off delivery here so you don't get two reminders."
-        : "Turning it back on won't send reminders for letters that arrived while it was off."),
+        ? "Turn off delivery here so you don't get two reminders for the same letter."
+        : "Delivery is off here, so you won't get two reminders for the same letter. Turning it back on won't send reminders for letters that arrived while it was off."),
       el("button", { class: "quiet", type: "button", onclick: act(switchError, flip) },
         delivery ? "Turn off delivery" : "Turn on delivery"),
-      switchError,
-    ],
-    el("h2", { id: "data", tabindex: "-1" }, "Data"),
-    el("h3", {}, "What we keep"),
-    el("p", {}, agentPage
-      ? "Letters you write in the browser go straight to your account. We never receive the words. Letters you write with an agent pass through our server. "
-      : "Your letter goes straight from your browser to your account. We never receive the words.",
-      agentPage && el("a", { href: "#/about/agents" }, "How agents work")),
-    el("p", {}, !canRemind && !keptChoices.length
-      ? "We can't send reminders yet, so we don't keep your email address or the dates of your letters."
-      : "To send reminders, we keep your account ID, your choices above, and the date of each waiting letter. Once a letter's day comes, or you turn its reminder off, we delete the date and keep only which letter it was and whether each reminder was sent. An email address you don't confirm is deleted after a day."),
-    session.kept && el("p", {}, session.kept),
-    agentPage && el("p", {}, "For each agent you connect, we keep its name and when you connected it."),
-    el("p", {}, `We also count letters sealed${canRemind ? " and reminders sent" : ""}, as totals that don't say who.`),
-    el("h3", { id: "download", tabindex: "-1" }, "Your letters"),
-    el("p", {}, "Save a copy of every letter in one file."),
-    el("button", { class: "link", type: "button", onclick: act(dataError, () => download(person)) }, "Download my letters"),
+      switchError),
+    el("h2", { id: "appearance", tabindex: "-1" }, "Appearance"),
+    el("fieldset", { class: "themes", "aria-labelledby": "appearance" }, Object.entries(THEMES).map(([theme, label]) =>
+      el("label", { class: "check" }, el("input", { type: "radio", name: "theme",
+        checked: theme === (document.documentElement.dataset.theme ?? "device"), onchange: () => setTheme(theme) }), label))),
+    el("h2", { id: "data", tabindex: "-1" }, "Your data"),
+    el("p", {}, "A letter you write here goes straight from your browser to your account. We never receive the words.",
+      agentPage && [" Letters you write with an agent pass through our server. ", el("a", { href: "#/about/agents" }, "How agents work")]),
+    el("details", { class: "more" },
+      el("summary", { id: "kept" }, "What we keep, and for how long"),
+      el("dl", {}, whatWeKeep({ agentPage, reminders: canRemind || keptChoices.length > 0 }).map(([what, long]) =>
+        el("div", {}, el("dt", {}, what), el("dd", {}, long))))),
+    row("download", "Download your letters", "Every letter in one file.",
+      el("button", { class: "quiet", type: "button", onclick: act(dataError, () => download(person)) }, "Download")),
     dataError,
-    el("h3", {}, "Delete your account"),
-    el("p", {}, "Delete what we keep about you. You choose whether to delete your letters too."),
-    el("a", { href: "#/delete" }, "Delete my Talk Soon account"),
+    row("delete", "Delete your Talk Soon account", "Deletes most of what we keep about you. You choose whether to delete your letters too.",
+      el("a", { class: "button danger", href: "#/delete" }, "Delete account")),
     ...await agentSettings(person),
   ].flat();
 }
@@ -955,7 +1124,7 @@ function deletePage(person) {
   };
   return [
     el("h1", {}, "Delete your Talk Soon account"),
-    el("p", {}, `This deletes everything our server keeps about you: your reminder choices, email address, waiting reminders${agentPage ? ", delivery history and connected agents" : " and delivery history"}.${canRemind ? " We won't send you anything else." : ""}`),
+    el("p", {}, `This deletes most of what our server keeps about you: your reminder choices, email address, waiting reminders${agentPage ? ", delivery history and connected agents" : " and delivery history"}.${canRemind ? " We won't send you anything else." : ""} Some of it takes longer to go. `, el("a", { href: "#/settings/kept" }, "See what we keep")),
     el("p", {}, "Your letters stay in your own account, so they'll be here if you come back."
       + (canRemind ? " Reminders will stay off until you turn them on." : "")),
     el("button", { class: "quiet", type: "button", onclick: act(error, () => download(person)) }, "Download my letters"),
@@ -969,8 +1138,14 @@ function deletePage(person) {
         no: "Cancel",
       }))) return;
       // Ours first, so nothing is sent about a letter that's being deleted.
-      await api("DELETE", "/api/me");
+      await api("DELETE", "/api/me").catch((problem) => {
+        if (problem.code === "Leaving" && too.checked) problem.message += " We haven't deleted your letters yet. To delete them, try again in a few minutes.";
+        throw problem;
+      });
       person.draft = newDraft();
+      person.pastDraft = newDraft(PAST);
+      drafts.remove();
+      pastDrafts.remove();
       if (!too.checked)
         return leave("Your Talk Soon account is deleted. Your letters are still in your own account.");
       await deleteLetters();
@@ -1084,6 +1259,16 @@ function dmAccountPart({ api, account }) {
   ];
 }
 
+// Who can use the site now. See src/opening.js.
+const OPENING = {
+  yes: "Talk Soon is open to everyone.",
+  "no new people": "No new people can join. Anyone who has already signed in still can.",
+  missing: "Talk Soon isn't open yet. Only people on the invite list can sign in.",
+  unknown: "We don't recognise the opening setting, so only people on the invite list can sign in.",
+};
+const count = (n, one, many) => n === 1 ? `1 ${one} is unfinished.` : `${n || "No"} ${many} are unfinished.`;
+const unfinishedWork = ({ unfinished, leaving }) => `${count(unfinished, "send", "sends")} ${count(leaving, "account deletion", "account deletions")}`;
+
 async function adminPage({ api, letters, render, say }) {
   const mine = turn;
   const answer = connecting;
@@ -1092,7 +1277,7 @@ async function adminPage({ api, letters, render, say }) {
     const problem = await api("POST", "/api/admin/dm-account/finish", answer).then(() => null, (failed) => failed);
     say(problem ? problem.message : "The Bluesky account is connected.");
   }
-  const { totals, tests, pretend, switches, waits, dmAccount } = await api("GET", "/api/admin");
+  const { totals, tests, pretend, switches, waits, dmAccount, opening, unfinished, leaving } = await api("GET", "/api/admin");
   const error = errorLine();
   const number = (label, value) => el("tr", {}, el("td", {}, label), el("td", {}, value));
   const list = el("ul", { class: "tests" });
@@ -1109,16 +1294,21 @@ async function adminPage({ api, letters, render, say }) {
       await render();
     }) }, "Delete test letter"))));
   showTests(tests);
+  const sends = el("p", {}, unfinishedWork({ unfinished, leaving }));
   const watch = setInterval(async () => {
     if (mine !== turn) return clearInterval(watch);
     // Leave the list alone while a keyboard user is in it.
     if (list.contains(document.activeElement)) return;
     const next = await api("GET", "/api/admin").catch(() => null);
-    if (next && mine === turn) showTests(next.tests);
+    if (!next || mine !== turn) return;
+    showTests(next.tests);
+    sends.textContent = unfinishedWork(next);
   }, 5000);
   return [
     el("h1", {}, "Admin"),
+    opening && el("p", {}, OPENING[opening]),
     ...switchList({ api, switches }),
+    sends,
     waits.length > 0 && el("ul", {}, waits.map(({ channel, until, reason }) =>
       el("li", {}, `${CHANNEL[channel]}s are waiting until ${moment(until)}: ${whyWaiting(reason)}.`))),
     ...(dmAccount ? dmAccountPart({ api, account: dmAccount }) : []),
@@ -1216,7 +1406,6 @@ document.addEventListener("keydown", (event) => {
   openMenu(false);
   menu.focus();
 });
-$("sign-out").addEventListener("click", act($("notice"), () => signOut(current)));
 $("nav").addEventListener("focusout", ({ relatedTarget }) => {
   if (relatedTarget && !relatedTarget.closest("#menu, #nav")) openMenu(false);
 });
@@ -1258,7 +1447,7 @@ async function render() {
   const [, page = "", value] = onAdmin ? ["", "admin"] : location.hash.split("/");
   // Signed out, anything private asks them to sign in on the way.
   const home = !page;
-  const signInFirst = !person.did && page && !["about", "ernest", "confirm"].includes(page);
+  const signInFirst = !person.did && page && !["about", "ernest", "privacy", "confirm"].includes(page);
   let nodes;
   try {
     // Letters come from the person's own account, so they still open when our
@@ -1273,6 +1462,7 @@ async function render() {
       add: addPage,
       about: aboutPage,
       ernest: aboutPage, // The page's old address.
+      privacy: privacyPage,
       write: () => writePage(person, value),
       letter: () => letterPage(person, value, chosen?.key === value ? chosen : null),
       settings: settingsPage,
@@ -1281,18 +1471,20 @@ async function render() {
       confirm: () => confirmPage(person, value),
     }[page] ?? lettersPage)(person);
   } catch (error) {
-    // Only in this tab, so it has to stay where they can copy it.
-    const unsaved = { write: person.draft.text, add: person.pastDraft }[page] ?? "";
+    // It has to stay where they can copy it.
+    const unsaved = { write: person.draft.text, add: person.pastDraft.text }[page] ?? "";
     nodes = [
       ...(error.code === "NoSpaces" ? noSpaces() : [
         el("h1", {}, "That didn't work"),
         el("p", { class: "error", role: "alert" }, error.message),
       ]),
       ...(unsaved.trim() ? [
-        el("label", { for: "text" }, "Your letter isn't saved. Copy it somewhere safe before you close this page."),
+        el("label", { for: "text" }, (page === "write" ? draftIsSaved : pastIsSaved)(person)
+          ? `Your letter isn't ${page === "write" ? "sealed" : "added"} yet. It's saved in this browser for up to a week.`
+          : "Your letter isn't saved. Copy it somewhere safe before you close this page."),
         letterBox(unsaved, () => {}, { readOnly: true }),
       ] : []),
-      // Admin is closed online on most days. Loading it again shows if it is.
+      // Loading Admin again also shows if it has closed.
       el("div", { class: "actions" },
         el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again")),
     ];
@@ -1304,13 +1496,15 @@ async function render() {
 }
 
 addEventListener("beforeunload", (event) => {
-  if (current?.draft.text.trim() || current?.pastDraft.trim()) event.preventDefault();
+  if ((current?.draft.text.trim() && !draftIsSaved(current)) || (current?.pastDraft.text.trim() && !pastIsSaved(current))) event.preventDefault();
 });
 // Links such as #/settings/data and #/about/privacy go to one part of a page.
 function focusSection() {
   const [, page, part] = location.hash.split("/");
   const section = ["about", "settings"].includes(page) && part && $(part);
   if (!section || !main.contains(section)) return false;
+  const closed = section.closest("details");
+  if (closed) closed.open = true;
   section.focus();
   return true;
 }

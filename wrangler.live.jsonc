@@ -24,10 +24,11 @@
   "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hello@talksoon.at"] }],
   // Workers that use the same number share a count, so no other Worker can use these.
   "ratelimits": [
-    { "name": "SIGN_IN_STARTS", "namespace_id": "71930201", "simple": { "limit": 10, "period": 60 } },
-    { "name": "SIGN_IN_FINISHES", "namespace_id": "71930202", "simple": { "limit": 20, "period": 60 } },
+    { "name": "SIGN_IN_STARTS", "namespace_id": "71930201", "simple": { "limit": 30, "period": 60 } },
+    { "name": "SIGN_IN_FINISHES", "namespace_id": "71930202", "simple": { "limit": 60, "period": 60 } },
     { "name": "ACCOUNT_REQUESTS", "namespace_id": "71930203", "simple": { "limit": 300, "period": 60 } },
-    { "name": "ALL_REQUESTS", "namespace_id": "71930204", "simple": { "limit": 600, "period": 60 } }
+    { "name": "ALL_REQUESTS", "namespace_id": "71930204", "simple": { "limit": 600, "period": 60 } },
+    { "name": "DM_CHECKS", "namespace_id": "71930205", "simple": { "limit": 10, "period": 60 } }
   ],
   "version_metadata": { "binding": "VERSION" },
   "logpush": false,
@@ -36,7 +37,7 @@
     "logs": { "enabled": true, "invocation_logs": false, "persist": true },
     "traces": { "enabled": false }
   },
-  // FORCE_OFF and ADMIN_OPEN_ON are only set in the dashboard, never here.
+  // FORCE_OFF is only set in the dashboard, never here.
   // None of these is secret. Anything in <angle brackets> is filled in before a deploy.
   "vars": {
     "ORIGIN": "https://talksoon.at",
@@ -48,5 +49,5 @@
     "EMAILS_PER_DAY": "200"
   },
   // Only the names. The values are never in a file.
-  "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"] }
+  "secrets": { "required": ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"] }
 }

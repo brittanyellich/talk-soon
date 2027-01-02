@@ -5,6 +5,7 @@
 //
 // The folder has dist/ in it, already built. The keys stay the same from one run
 // to the next, so the site can be started again with the same databases.
+import "./by-hand.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -21,10 +22,9 @@ if (!existsSync(keysFile))
   }));
 const settings = {
   ...JSON.parse(readFileSync(keysFile, "utf8")),
-  ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, INVITED_DIDS: ROBIN, DM_ACCOUNT_DID: US,
-  ALLOWED_EMAILS: "robin@example.com", EMAILS_PER_DAY: "200",
-  OPEN_TO_EVERYONE: "yes", // Left over by mistake. It changes nothing.
-  ADMIN_OPEN_ON: new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }),
+  ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US, EMAILS_PER_DAY: "200",
+  // Left over from before. They do nothing.
+  INVITED_DIDS: US, ALLOWED_EMAILS: "nobody@example.com", OPEN_TO_EVERYONE: "no new people", ADMIN_OPEN_ON: "2026-01-01",
   ...(forceOff !== undefined && { FORCE_OFF: forceOff }),
 };
 const live = JSON.parse(readFileSync(new URL("../../wrangler.live.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
@@ -53,7 +53,7 @@ const site :Workerd.Worker = (
     (name = "OFFICE", durableObjectNamespace = "Office"),
     (name = "LEDGER", durableObjectNamespace = "Ledger"),
     ${service("EMAIL", "Email")},
-    ${["SIGN_IN_STARTS", "SIGN_IN_FINISHES"].map((name) => service(name, "Few")).join(", ")},
+    ${service("SIGN_IN_STARTS", "Thirty")}, ${service("SIGN_IN_FINISHES", "Sixty")}, ${service("DM_CHECKS", "Ten")},
     ${["ACCOUNT_REQUESTS", "ALL_REQUESTS"].map((name) => service(name, "Many")).join(", ")},
     ${Object.entries(settings).map(([name, value]) => `(name = ${text(name)}, text = ${text(value)})`).join(",\n    ")},
   ],

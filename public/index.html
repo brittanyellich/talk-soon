@@ -44,7 +44,6 @@
         <a href="#/settings" hidden>Settings</a>
         <a href="/admin" id="admin-link" hidden>Admin</a>
         <a href="#/sign-in" id="sign-in" hidden>Sign in</a>
-        <button id="sign-out" type="button" hidden>Sign out</button>
       </nav>
     </header>
     <p id="notice" role="status"></p>
@@ -56,16 +55,15 @@
           <h1>Write to your future self</h1>
           <p>Delivered by Ernest, our very dependable snail.</p>
           <a class="button" href="#/write"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 18l1-5L15 1l4 4L7 17zM12 4l4 4" /></svg>Write a letter</a>
-          <p class="hint" id="how-to-sign-in">Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces.</p>
-          <a class="link" id="who-link" href="#who-can-read">Who can read my letters?</a>
+          <p class="hint" id="how-to-sign-in">Sign in with Bluesky or another Atmosphere account. <a href="https://atproto.com">Learn about what the Atmosphere is here.</a></p>
         </div>
         <img src="/ernest.webp" width="1200" height="800" alt="Ernest the snail postmaster carrying a sealed letter" />
       </section>
       <section class="mail welcome">
-        <button class="art" type="button" data-opens="welcome" aria-label="Read Ernest’s welcome letter"><span class="mark" aria-hidden="true">Talk Soon<b>♡</b>Post Office</span></button>
+        <button class="art" type="button" data-opens="welcome" aria-label="Read Ernest's welcome letter"><span class="mark" aria-hidden="true">Talk Soon<b>♡</b>Post Office</span></button>
         <div>
           <p class="label">Special delivery</p>
-          <h2>You’ve got mail!</h2>
+          <h2>You've got mail!</h2>
           <p>Ernest, our postmaster, has written you a little welcome letter.</p>
           <button class="link" type="button" data-opens="welcome">Open your letter <span aria-hidden="true">→</span></button>
         </div>
@@ -77,56 +75,133 @@
           <li><a href="#/write/3m"><span class="art"></span><strong>3 months</strong> <span class="hint">A little while</span></a></li>
           <li><a href="#/write/6m"><span class="art"></span><strong>6 months</strong> <span class="hint">Half a year</span></a></li>
           <li><a href="#/write/1y"><span class="art"></span><strong>1 year</strong> <span class="hint">This time next year</span></a></li>
-          <li><a href="#/write/5y"><span class="art"></span><strong>5 years</strong> <span class="hint">A reasonable walk</span></a></li>
+          <li><a href="#/write/5y"><span class="art"></span><strong>5 years</strong> <span class="hint">A while from now</span></a></li>
         </ul>
         <a class="link" href="#/write/custom">Or pick your own date</a>
-        <p class="hint" id="how-we-remind">When it’s ready, we’ll send a Bluesky DM or an email, or neither. You choose. Reminders never include what you wrote.</p>
+        <p class="hint" id="how-we-remind">When it's ready, we'll send a Bluesky DM or an email, or neither. You choose. Reminders never include what you wrote.</p>
       </section>
       <section class="questions">
         <h2>Before you write</h2>
         <div>
           <details open>
             <summary>What should I write about?</summary>
-            <p>Start with today. What’s on your mind? What are you in the middle of? Ask future you a question, make a small bet, or describe the sandwich you just ate. Someday it’ll be fun to see what changed. A few lines is plenty. It’s words only for now, so you’ll have to describe the view.</p>
+            <p>Start with today. What's on your mind? What are you in the middle of? Ask future you a question, make a small bet, or describe the sandwich you just ate. Someday it'll be fun to see what changed. A few lines is plenty. It's words only for now, so you'll have to describe the view.</p>
           </details>
           <details id="who-can-read">
             <summary>Who can read my letters?</summary>
-            <p>You can. We can’t! A letter you write here goes straight from your browser to your account, so we never see the words. Ernest only carries the envelope. Your account host could technically read them, since that’s where they’re saved, so maybe don’t confess to anything illegal.</p>
+            <p>You can. We can't! A letter you write here goes straight from your browser to your account, so we never see the words. Ernest only carries the envelope. Your account host could technically read them, since that's where they're saved, so maybe don't confess to anything illegal.</p>
           </details>
           <details>
             <summary>When will my letter arrive?</summary>
-            <p>You decide: 3 months, 6 months, 1 year, 5 years or a date of your own. <span id="when-it-comes">When the day comes, we’ll send you a Bluesky DM, an email or both. Want it to be a surprise? Turn reminders off in Settings, and your letter will wait here until you wander back.</span></p>
+            <p>You decide: 3 months, 6 months, 1 year, 5 years or a date of your own. <span id="when-it-comes">When the day comes, we'll send you a Bluesky DM, an email or both. Want it to be a surprise? Turn reminders off in Settings, and your letter will wait here until you wander back.</span></p>
           </details>
           <details>
             <summary>Is it free?</summary>
-            <p>Yep! Talk Soon is free, and it likely always will be. If that ever changes, or if Talk Soon shuts down someday, your letters are safe in your own account, so you won’t lose a single one.</p>
+            <p>Yep! Talk Soon is free, and it likely always will be. If that ever changes, or if Talk Soon shuts down someday, your letters are safe in your own account, so you won't lose a single one.</p>
           </details>
           <details>
             <summary>Can I write to someone else?</summary>
-            <p>Not yet. For now, every letter goes to future you. They’ll be so happy to hear from you.</p>
+            <p>Not yet. For now, every letter goes to future you. They'll be so happy to hear from you.</p>
           </details>
           <details>
             <summary>Can I bring my old letters?</summary>
-            <p>Yes! Add letters you’ve already written and they’ll live right beside your new ones. Past you and future you can finally share a mailbox.</p>
+            <p>Yes! Add letters you've already written and they'll live right beside your new ones. Past you and future you can finally share a mailbox.</p>
           </details>
         </div>
       </section>
     </main>
-    <main id="main" tabindex="-1"></main>
+    <!-- app.js replaces this line. It's what people see if that's slow or doesn't load. -->
+    <main id="main" tabindex="-1"><p>Loading… If this takes a while, reload the page.</p></main>
+    <!-- The privacy page, at "#/privacy". It has to match what the server really keeps. -->
+    <template id="privacy">
+      <h1>Privacy and contact</h1>
+      <p>Last updated: January 2, 2027</p>
+      <p>Talk Soon is for writing letters to your future self. Here's where your letters live, what we keep, and how to reach us. If something here isn't clear, write to us and we'll fix the page.</p>
+      <h2>Where your letters live</h2>
+      <p>Your letters are kept in your own account, in a private space, not on our server. They stay with you even if Talk Soon goes away.</p>
+      <p>When you write in the browser, your letter goes straight from your browser to your account. We never receive the words.</p>
+      <p>Private isn't the same as end-to-end encrypted. Whoever runs your account host could technically read your letters.</p>
+      <h2>Agents</h2>
+      <p>Agents can't connect to Talk Soon yet. When they can, we'll explain here what an agent can see and what it passes through our server.</p>
+      <h2>What we keep</h2>
+      <p>To send reminders, we keep:</p>
+      <ul>
+        <li>your account ID</li>
+        <li>your reminder choices</li>
+        <li>your email address, if you give us one. We keep it until you remove it, unsubscribe, or delete your Talk Soon account. We also remove it if our email service clearly tells us the mailbox doesn't exist, or if you mark our email as spam. An address you don't confirm is deleted after a day.</li>
+        <li>the date of each waiting letter, and your time zone, which we keep and delete together with the date</li>
+      </ul>
+      <p>Once a letter's day comes, or you turn its reminder off, we delete its date and time zone. If you change a letter's date or turn its reminder back on, we keep a separate copy of the date and time zone for about a month after that, or longer if something goes wrong. We keep which letter it was, when its reminder or date last changed, whether each reminder was sent, and why if it wasn't. We keep the last-changed time until you delete your account. We also keep when you last changed your reminder choices.</p>
+      <p>We don't keep the words of your letters.</p>
+      <p>If you delete a letter, or we can't read its date any more, we keep the letter's random ID, beside your account ID, for about two months, or until you delete your Talk Soon account. It has none of the words.</p>
+      <p>We also keep a small, separate record so that your choices stay respected, even if we have to restore our own data after a problem. It notes things like that you turned reminders off or changed a letter's date. It uses scrambled codes instead of your account ID and your letters' IDs, and it never holds your email address. We keep these for about two months, or longer if something goes wrong.</p>
+      <p>When you delete your account, we also keep a note that it was deleted and when, for about two months. It uses a scrambled code instead of your account ID.</p>
+      <p>To stop us sending too much, we keep a short record for about a day: the time, whether it was a DM or an email, an attempt ID, and a scrambled code for your account. It stays for that day even if you delete your Talk Soon account. For a day after we send you a confirmation email, we also keep scrambled codes for your account and your address, so we can limit how many we send.</p>
+      <p>If a reminder can't be sent, we note when that happened, for about a day.</p>
+      <p>For your unsubscribe link, we keep a random code and the date you gave us the address, along with the address itself. We delete them when the address goes.</p>
+      <p>We keep a scrambled code for your account, from when you first sign in until you delete your Talk Soon account. We use it to know you've joined.</p>
+      <p>We count letters sealed and reminders sent, as totals that don't say who.</p>
+      <h2>Signing in</h2>
+      <p>When you sign in, we keep a record with your account ID. It works for up to 12 hours, and we delete it within about a day after that. Signing out in that browser ends it at once. We also keep a scrambled copy of each one-time sign-in code. It's used for a few minutes, and deleted within about a day.</p>
+      <p>To find your account, we look up your handle through Cloudflare's DNS service, and sometimes on your handle's own website. We look up your account ID in the public directory at plc.directory, or on its own website.</p>
+      <p>Our only cookie is the one that keeps you signed in.</p>
+      <p>Your browser stores your sign-in, your name, your account ID and your light or dark choice.</p>
+      <p>While you're writing a letter or adding a past one, your browser also keeps the unfinished letter and its dates, so you don't lose them if you leave the page. They stay in that browser. We don't receive them, and we don't encrypt them. They're deleted when you seal or save the letter, sign out, delete your Talk Soon account, clear the box, or someone signs in there with a different account. Otherwise, they're deleted the next time Talk Soon is opened in that browser after a week without changes. If you share the device, sign out when you're done.</p>
+      <h2>Who helps us deliver reminders</h2>
+      <p>Talk Soon runs on Cloudflare. Our own logs leave out request details, including IP addresses, and only note what went wrong or that a reminder was sent, without saying who it was for. Cloudflare keeps those logs for up to 7 days. To stop overload, we count requests per IP address and per account each minute, without saving either for this ourselves. Cloudflare handles IP addresses for its own purposes too, under its own <a href="https://www.cloudflare.com/privacypolicy/">privacy policy</a>.</p>
+      <p>Email reminders are sent through Cloudflare, from hello@talksoon.at. Cloudflare keeps a block list of addresses it can't deliver to. Spam complaints and mailboxes that don't exist stay on it with no end date. Other permanent bounces last 7 days, and temporary ones 24 hours by default. Cloudflare also keeps an activity log of sent email. Its dashboard shows up to 30 days, and we don't control how long Cloudflare keeps it. We keep Cloudflare's email preview turned off, because it would store sent messages.</p>
+      <p>If an email to you bounces, or you mark it as spam, our email service sends us a note with your address and the email's subject. We delete it within a day.</p>
+      <p>DM reminders come from the Talk Soon account on Bluesky, @talksoon.at. Many people only accept DMs from accounts they follow, so you may need to follow @talksoon.at first. We check whether you can be messaged when you turn DMs on, and we tell you in the app if you can't. Replies to our DMs aren't monitored, so please write to hello@talksoon.at instead. If we can't tell whether a DM went out, we look through recent messages in our own chat with you to check. That can include your replies.</p>
+      <p>If you change a confirmed email address, we send a note to the old one to say so.</p>
+      <p>A reminder doesn't include the words of your letter. Its link includes the letter's random ID, so Cloudflare or Bluesky carries that along with the message.</p>
+      <p>Each of these services has its own privacy rules, and we can't change them.</p>
+      <p>We can't promise every reminder will arrive. Email and DMs can be delayed, blocked or lost along the way, and your letters are there either way. If we can't tell whether a reminder went out, we don't send it a second time.</p>
+      <h2>Turning reminders off</h2>
+      <p>You can turn reminders off whenever you like.</p>
+      <ul>
+        <li>In Settings, turn off delivery, or just email or just DMs.</li>
+        <li>Turn off the reminder for a single letter.</li>
+        <li>Use the unsubscribe link in any reminder email. It works without signing in.</li>
+      </ul>
+      <p>Turning reminders off doesn't touch your letters. Turning delivery back on won't send reminders for letters that arrived while it was off. If a reminder was already on its way when you turned it off, that one may still arrive.</p>
+      <h2>Deleting your Talk Soon account</h2>
+      <p>Go to Settings, then "Delete your Talk Soon account". This deletes most of what our server keeps about you: your reminder choices, email address, waiting reminders and delivery history. We won't send you anything else.</p>
+      <p>Your letters stay in your own account, so they'll be there if you come back. You can also choose to delete your letters at the same time. You can download them first.</p>
+      <p>Deleting doesn't clear everything right away. Some things take time to go:</p>
+      <ul>
+        <li>Our recovery copies, for up to 30 days. This is also true when you remove just your email address or turn a reminder off.</li>
+        <li>A note that an account was deleted and when, with a scrambled code instead of your account ID, for about two months.</li>
+        <li>Your account details, if something goes wrong on our side while we're deleting your account. We keep trying, and remove them as soon as the deletion is finished.</li>
+        <li>Our scrambled records of your choices, for about two months, or longer if something goes wrong.</li>
+        <li>The short sending-limit records, including the scrambled code for your email address, for about a day.</li>
+        <li>Cloudflare's block list and email activity log, as described above. We don't control how long Cloudflare keeps them.</li>
+      </ul>
+      <p>Deleting your account doesn't remove the DMs we sent you. They stay in your chat on Bluesky, and you can delete them there. It also can't undo a message that was already sent, or clear anything we have no control over, such as copies you made yourself.</p>
+      <h2>Get in touch</h2>
+      <p>Write to hello@talksoon.at with a question, a problem or a request about your information. Messages to that address pass through Cloudflare and are kept in our inbox, which is with Google. We'll do our best to answer.</p>
+      <p>Please don't send us the words of your letters. We don't need them to help.</p>
+      <h2>Who can use Talk Soon</h2>
+      <p>Talk Soon isn't meant for children under 13. If you think a child under 13 is using it, write to hello@talksoon.at.</p>
+      <h2>Changes to this page</h2>
+      <p>If we change what we keep or who we share it with, we'll update this page and its date.</p>
+    </template>
     <footer>
       <p><img src="/ernest.webp" width="1200" height="800" alt="" /> Delivering eventually since 2026.</p>
+      <a href="#/privacy">Privacy and contact</a>
       <button id="to-top" type="button">Back to the top <span aria-hidden="true">↑</span></button>
     </footer>
     <dialog id="welcome" aria-labelledby="welcome-title" closedby="any">
       <button class="close" type="button" aria-label="Close"><span aria-hidden="true">×</span></button>
       <h2 class="label" id="welcome-title">From the desk of Ernest</h2>
+      <div class="letter">
       <p>Dear friend,</p>
-      <p>I’ve been entrusted with a rather important job. I deliver letters from you, to you.</p>
-      <p>Tell your future self about something you’d hate to forget. Around here, we still talk about the day a daisy grew taller than the post office.</p>
-      <p>You pick the day. I’ll handle the journey. Five years is quite a reasonable walk.</p>
+      <p>I've been entrusted with a rather important job. I deliver letters from you, to you.</p>
+      <p>Tell your future self about something you'd hate to forget. Around here, we still talk about the day a daisy grew taller than the post office.</p>
+      <p>You pick the day. I'll handle the journey. Five years is quite a reasonable walk.</p>
       <p>Yours sincerely,<br />
         <svg class="signed" viewBox="4 25.1 269.9 79.7" role="img" aria-label="Ernest"><path d="M32.8 58.6C38.6 58.6 41.5 60.1 41.5 63C41.5 66.4 38.2 68.1 31.5 68.1C30 68.1 28.4 67.8 26.7 67.3C24.8 68.6 23.3 70.3 22.2 72.3C21.2 74.3 20.7 77.2 20.7 81C20.7 84.7 22.2 87.5 25.1 89.3C28.1 91.1 31.6 92 35.6 92C39.7 92 42.9 91.4 45.4 90.1C47.9 88.8 50.1 87.3 52 85.8C53.9 84.3 55.4 82.9 56.6 81.6C57.7 80.3 58.6 79.6 59.1 79.6C59.6 79.6 60.1 80 60.4 80.7C60.7 81.4 60.9 82.3 60.9 83.4C60.9 88.7 57.9 93.4 52.1 97.5C46.1 101.5 39.1 103.5 30.9 103.5C18.1 103.5 9.8 99.8 6 92.4C4.7 89.8 4 86.7 4 83C4 73.5 8.8 66.8 18.3 63C13.4 59.6 11 54.5 11 47.6C11 44.3 11.9 41.3 13.7 38.5C12 36.6 10.7 34.7 9.6 32.6C8.6 30.5 8.1 29 8.1 27.9C8.1 26 8.8 25.1 10.1 25.1C11 25.1 12.2 25.8 13.6 27.3C14.9 28.7 16 29.8 16.9 30.7C17.8 31.6 18.7 32.3 19.6 32.8C25.3 29.3 31.9 27.6 39.6 27.6C47.3 27.6 52.4 29.7 54.9 34C55.8 35.6 56.3 37.6 56.3 39.9C56.3 43.4 54.8 46.4 51.7 48.8C48.6 51.2 44.6 52.4 39.6 52.4C34.6 52.4 29.9 50.8 25.6 47.6C25.5 47.9 25.5 48.1 25.5 48.4L25.5 50.6C25.5 51.8 25.9 53.2 26.6 54.9C27.4 56.5 28.4 57.8 29.5 58.9C30.5 58.7 31.6 58.6 32.8 58.6ZM45.2 41.4C45.2 38.8 43.1 37.5 38.8 37.5C34.5 37.5 31.1 38.8 28.5 41.4C32.1 43.6 35.8 44.7 39.6 44.7C43.3 44.7 45.2 43.6 45.2 41.4ZM70.5 86.4L71.1 98.6C71.1 100.2 70.3 101.6 68.6 102.9C66.9 104.2 64.7 104.8 61.8 104.8C60.1 104.8 59 103.9 58.4 102.2C57.7 100.5 57.4 97.9 57.4 94.6C57.4 87.6 57.8 82.1 58.5 78.2C59.2 74.2 60.5 70.2 62.6 66.1C59.5 63.2 58 60.6 58 58.5C58 54 60.4 51.8 65.2 51.8C67.7 51.8 69.8 53.1 71.7 55.7C73 57.5 74 59.6 74.6 62C75.5 62.3 76.7 62.5 78.1 62.5C80 62.5 82.3 61.9 84.8 60.6L87.4 59.3C88.2 58.9 88.9 58.7 89.5 58.7C91.4 58.7 93.4 61.5 95.3 67.2C94.7 69.8 94.1 72.3 93.4 74.7C92.7 77.1 91.8 80 90.9 83.4C90 86.8 89.5 89.1 89.5 90.3C89.4 91.4 89.8 92 90.5 92C91.5 92 92.7 91.4 94.2 90.1C95.7 88.8 97.1 87.5 98.6 86C100.1 84.5 101.4 83.1 102.7 81.8C103.9 80.5 104.7 79.9 105.2 79.9C106.1 79.9 106.6 81 106.6 83.3C106.6 87.9 104.6 92.4 100.6 96.9C96.5 101.4 91.9 103.6 86.7 103.5C83.6 103.5 81.3 102.3 79.8 99.8C78.3 97.3 77.5 94.3 77.4 90.8C77.4 83.8 79 77.2 82.1 70.9C80.6 71.5 79 71.8 77.2 71.8C75.3 71.8 74 71.7 73.2 71.6C72.6 74.1 72 76.7 71.4 79.3C70.8 81.8 70.5 84.2 70.5 86.4ZM114.9 53.3C117.3 53.3 119.6 55.6 121.7 60.2C124.8 56.9 128.7 55.3 133.4 55.3C138 55.3 141.5 56.3 143.8 58.4C146.1 60.4 147.3 63.3 147.3 67C147.3 70.7 146.8 74.4 145.9 78.2C144.9 82 144.2 84.7 143.8 86.4C143.3 88 143.1 89.3 143.1 90.4C143.1 91.5 143.5 92 144.2 92C145.2 92 146.4 91.4 147.9 90.1C149.4 88.8 150.8 87.5 152.3 86C153.8 84.5 155.1 83.1 156.4 81.8C157.6 80.5 158.4 79.9 158.9 79.9C159.8 79.9 160.3 81 160.3 83.3C160.3 88 158 92.5 153.4 96.8C145.7 101.3 140.7 103.6 138.6 103.6C138.4 103.6 138.3 103.6 138.2 103.5C132.9 103.5 130.2 99.2 130.2 90.7C130.2 87 130.6 83.7 131.3 80.6C132 77.5 132.5 75.3 132.8 73.9C133.1 72.5 133.3 71.1 133.3 69.6C133.3 67.2 131.9 66 129.2 66C126.4 66 123.8 68.1 121.3 72.2C118.8 76.3 117.1 80.5 116.2 84.9L116.2 85.6C116.2 87.9 116.6 90.2 117.3 92.6C118 95 118.3 96.7 118.3 97.6C118.3 99.9 115.5 102.1 109.8 104.3C108.9 104.6 108.2 104.8 107.5 104.8C105.8 104.8 104.7 103.9 104.1 102.2C103.4 100.5 103.1 97.8 103.1 94.1C103.1 84.6 103.5 77.8 104.2 73.6C105.2 67.3 107.5 61.5 111 56.1C112.2 54.2 113.5 53.3 114.9 53.3ZM178.6 92.3C183.8 92.3 188.8 90.2 193.7 86.1C195.5 84.6 197 83.2 198.1 81.9C199.2 80.6 200.1 79.9 200.7 79.9C201.6 79.9 202.1 80.8 202.1 82.7C202.1 84.6 201.6 86.7 200.6 89C199.6 91.3 197.9 93.5 195.6 95.7C189.9 101.1 182 103.8 172 103.8C164.1 103.8 158.7 100.9 155.8 95.2C154.8 93.2 154.3 90.3 154.3 86.6C154.3 82.9 155 79 156.5 75C158 70.9 159.9 67.4 162.4 64.5C164.8 61.6 167.6 59.3 170.8 57.7C174 56 177.4 55.2 181.1 55.2C184.7 55.2 187.5 56.1 189.5 57.9C191.4 59.7 192.4 62 192.4 64.9C192.4 67.8 191.7 70.1 190.3 72C188.8 73.8 187 75.3 184.7 76.6C182.4 77.8 179.9 78.9 177.2 79.9C174.4 80.8 171.7 81.9 169 83.1L169 85.6C169.1 88 170.1 89.7 172 90.7C173.9 91.7 176.1 92.2 178.6 92.3ZM176.9 64.1C173.4 64.1 171 68.1 169.7 76.2C171.1 75.3 172.4 74.4 173.7 73.7C174.9 73 176 72.3 176.9 71.6C178.9 70.1 179.9 68.5 180 66.6C180 64.9 179 64.1 176.9 64.1ZM219.9 54.8C224.4 54.7 227.7 55.6 229.9 57.3C232.1 59 233.2 61.4 233.2 64.6C233.2 67.7 232.3 70.4 230.4 72.7C228.5 74.9 226.1 76.5 223.4 77.4C225.3 79.4 227.1 81.4 228.7 83.5C230.2 85.6 231 87.7 231 90C231 94.5 229.2 97.9 225.7 100.4C222.2 102.8 217.3 104 211 104C204.7 104 199.9 102.8 196.8 100.3C193.7 97.8 192.1 94.9 192.1 91.8C192.1 88.6 192.9 85.7 194.5 83.1C196 80.5 197.7 79.2 199.5 79.2C200.6 79.2 201.3 79.6 201.8 80.4C202.3 81.1 203.1 83.3 204.4 87C204.9 88.3 205.6 89.6 206.7 90.8C209.2 93.5 213.1 94.9 218.4 94.9C217.6 92.4 216.3 90.2 214.6 88.4C212.8 86.5 211 84.7 209.3 83C207.6 81.3 206 79.4 204.7 77.5C203.4 75.5 202.7 73.2 202.7 70.5C202.7 65.7 204.5 61.8 208.1 58.8C211.5 56.1 215.4 54.8 219.9 54.8ZM219.5 73.3C222.2 70.4 223.5 68.1 223.5 66.4C223.5 65.6 223.2 64.9 222.7 64.3C222.1 63.6 221.3 63.3 220.2 63.3C219.1 63.3 218.1 63.4 217.2 63.7C216.2 64 215.4 64.2 214.8 64.3C214.8 66.8 216.4 69.8 219.5 73.3ZM241.7 97.8C240.9 96 240.3 93.9 240 91.6C239.7 89.2 239.5 85.9 239.5 81.6C239.5 77.3 240.3 71.6 241.9 64.3L237.4 64.3C236.6 64.3 236.2 64 236.2 63.3C236.2 61.7 236.4 60.4 236.7 59.4C237 58.3 237.7 57.1 238.8 55.8L241.2 55.8C242.1 55.8 243.1 55.8 244.2 55.7C247.4 45.4 250.7 40.3 254 40.3C256.7 40.4 258.5 42.1 259.6 45.4C259.9 46.3 260.2 47.3 260.5 48.4L256.4 55.6C261.1 55.7 264 55.8 265.3 55.8C266.5 55.8 267.2 55.9 267.3 56.2C267.4 56.4 267.4 56.7 267.4 57.2C267.4 58.4 267.1 59.9 266.6 61.7C266 63.5 265.3 64.4 264.6 64.3L254.6 63.8C253.2 71.9 252.5 78.7 252.5 84C252.5 89.3 253.3 92 254.8 92C256.1 92 258.4 91 261.7 88.9C265 86.8 267.4 84.7 268.9 82.8C270.4 80.9 271.6 79.9 272.5 79.9C273.4 79.9 273.9 81 273.9 83.3C273.9 85.6 273.1 87.9 271.5 90.3C269.9 92.6 267.9 94.8 265.5 96.8C263 98.7 260.3 100.3 257.4 101.6C254.4 102.9 251.8 103.5 249.6 103.5C247.4 103.5 245.7 103 244.6 102C243.4 100.9 242.4 99.5 241.7 97.8Z" /></svg><br />
         Postmaster, Talk Soon</p>
+      </div>
       <a class="button" href="#/write">Write your own letter</a>
     </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">

@@ -14,10 +14,11 @@ const isTime = (value) => Number.isFinite(value) && value > 0;
 //   oldestWaiting    when the oldest reminder that hasn't been sent was due,
 //                    whatever it's waiting for. null if none are waiting
 //   restoring        true if a restore is unfinished
+//   paused           when sending was paused for everyone. null if it's on
 //
 // `status` and `text` are for everyone. `reasons` are only for Admin. Anything
 // left out counts as a problem, so a mistake can't look like good news.
-export function checkHealth({ now, office, ledger, alarm, tidied, oldestWaiting, restoring }) {
+export function checkHealth({ now, office, ledger, alarm, tidied, oldestWaiting, restoring, paused }) {
   const reasons = [];
   const answered = (took) => Number.isFinite(took) && took >= 0 && took <= 5 * SECOND;
   if (!answered(office)) reasons.push("The office didn't answer within 5 seconds.");
@@ -38,7 +39,8 @@ export function checkHealth({ now, office, ledger, alarm, tidied, oldestWaiting,
 
   if (oldestWaiting !== null) {
     if (!isTime(oldestWaiting)) unknown("for late reminders");
-    else if (now - oldestWaiting > 30 * MINUTE) reasons.push("A reminder is more than 30 minutes late.");
+    // After a day, a pause may have been forgotten.
+    else if (now - oldestWaiting > 30 * MINUTE && !(now - paused <= 24 * HOUR)) reasons.push("A reminder is more than 30 minutes late.");
   }
 
   if (restoring === true) reasons.push("A restore is unfinished.");
@@ -46,5 +48,5 @@ export function checkHealth({ now, office, ledger, alarm, tidied, oldestWaiting,
 
   return reasons.length
     ? { status: 503, text: "running late", reasons }
-    : { status: 200, text: "OK", reasons };
+    : { status: 200, text: isTime(paused) ? "OK, but sending is paused" : "OK", reasons };
 }

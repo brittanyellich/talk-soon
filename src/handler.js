@@ -1,6 +1,7 @@
 import { createAgentGuide } from "./agent-guide.js";
 import { onlyThisComputer } from "./addresses.js";
 import { answer } from "./mcp.js";
+import { turnsOff } from "./limits.js";
 import { pageFor } from "./page.js";
 import { answerUnsubscribe, UNSUBSCRIBE } from "./unsubscribe.js";
 
@@ -30,24 +31,32 @@ export const FILES = new Map([
   ["/home.js", "public/home.js"],
   ["/app.js", "public/app.js"],
   ["/agents.js", "public/agents.js"],
-  ...["names", "dates", "letters", "person", "agent-words"].map((n) => [
+  ...["names", "dates", "letters", "person", "agent-words", "choices", "draft"].map((n) => [
     `/shared/${n}.js`,
     `src/shared/${n}.js`,
   ]),
 ]);
 
-const MAX_BODY = 1_000_000;
-async function body(request) {
+// Each page is part of "/", such as "/#/privacy". These are for people who type
+// the plain address. Nothing from the address they typed is ever copied, and
+// pages that need something more in the link, such as a letter, aren't here.
+const PLAIN = new Map(["privacy", "about", "letters", "settings", "write", "sign-in"]
+  .flatMap((page) => [`/${page}`, `/${page}/`].map((path) => [path, `/#/${page}`])));
+
+// Nothing the app sends us is near this. Letters go to the person's own account.
+const MAX_BODY = 16 * 1024;
+const MAX_LETTER_BODY = 1_000_000; // For what can have a whole letter in it.
+async function body(request, max = MAX_BODY) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request.body ?? []) {
     size += chunk.length;
     // Read a little past the limit without keeping it, so the answer gets
     // through. Hang up on anything far bigger.
-    if (size > 10 * MAX_BODY) break;
-    if (size <= MAX_BODY) chunks.push(chunk);
+    if (size > 10 * max) break;
+    if (size <= max) chunks.push(chunk);
   }
-  if (size > MAX_BODY) throw Object.assign(new Error("Too large"), { status: 413 });
+  if (size > max) throw Object.assign(new Error("Too large"), { status: 413 });
   // Joined first: a character can be split between two chunks.
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Blob(chunks).arrayBuffer());
   if (!text) return {};
@@ -110,17 +119,18 @@ export function createHost({ host, signIn, origin }) {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const url = new URL(request.url);
     const name = url.pathname.replace(/^\/xrpc\//, "");
-    const input = request.method === "POST" ? await body(request) : Object.fromEntries(url.searchParams);
+    const input = request.method === "POST" ? await body(request, MAX_LETTER_BODY) : Object.fromEntries(url.searchParams);
     return reply(200, host.call(signIn.caller(request), name, input), cors);
   }, cors);
 }
 
 // `read` gives what's in one of our own files. `allows` says whether we answer a
-// request at all. `adminOpen` says whether Admin is open now: online it's closed
-// on most days, and if this isn't given, it's always closed.
+// request at all. `adminOpen` says whether Admin is open at all. If it
+// isn't given, it's closed. It's only ever open to `admins`.
+// `opening` gives who can use the site, for Admin: see opening.js.
 // `dmAccount` is our own account, if this site sends DMs. `limits` counts
 // requests by account.
-export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, dmAccount, limits }) {
+export function createApp({ reminders, signIn, admins, clock, read, testRoutes = {}, hostUrl, callHost, guide = createAgentGuide(), log = console.error, allows = onlyThisComputer, adminOpen = () => false, opening, dmAccount, limits }) {
   const documents = { ...signIn.documents, ...dmAccount?.documents };
   const files = new Map([...FILES, ...Object.entries(signIn.files)]);
   // The logo from the app's page, linking home from another page.
@@ -140,13 +150,15 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
   const routes = {
     "GET /api/settings": (did) => ({
       ...reminders.settings(did),
+      paused: reminders.paused(),
       ...(isAdmin(did) && { admin: true }),
       ...(guide.online && { agentPage: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
+    // Their sign-ins end in the same step: see `deleted` in reminders.js. Ending them
+    // here could end a new one.
     "DELETE /api/me": async (did) => {
       await reminders.forget(did);
-      signIn.forget?.(did);
       return {};
     },
     // Says only that a letter was sealed in the browser. Not which one.
@@ -207,6 +219,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     };
     return turnsOn[route] || [];
   };
+  // What works before a deletion is finished. Signing out does too.
+  const LEAVING_CAN = ["GET /api/settings", "GET /api/reminders", "DELETE /api/me"];
   const changedMeanwhile = () =>
     Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
   // The switch for agents isn't connected to anything yet.
@@ -215,7 +229,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     "GET /api/admin": async (did) => ({
       totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
       switches: Object.fromEntries(Object.entries(await reminders.switches()).filter(([name]) => hasSwitch(name))),
-      waits: reminders.waits(),
+      waits: reminders.waits(), unfinished: reminders.unfinished(), leaving: reminders.leaving(),
+      ...(opening && { opening: opening() }),
       ...(dmAccount && { dmAccount: { did: dmAccount.did, ...dmAccount.status() } }),
     }),
     ...(dmAccount && {
@@ -264,7 +279,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     if (request.method !== "POST")
       return reply(405, { error: "MethodNotAllowed", message: "Use POST." }, { allow: "POST" });
     if (!agentOwner(request)) return refuse();
-    const message = await body(request);
+    const message = await body(request, MAX_LETTER_BODY);
     // Again, in case it was disconnected while the message was arriving.
     const did = agentOwner(request);
     if (!did) return refuse();
@@ -284,6 +299,15 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     if (signIn.origin && request.headers.get("host") !== new URL(signIn.origin).host)
       throw Object.assign(new Error("Wrong address"), { status: 403 });
     const nowhere = () => reply(404, { error: "NotFound", message: "Not found." });
+    const safe = {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${signIn.connect ?? hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'`,
+    };
+    // Only these exact addresses. `allows` refuses any other with a slash at the end.
+    if (["GET", "HEAD"].includes(request.method) && PLAIN.has(path))
+      return new Response(null, { status: 302, headers: { ...safe, location: PLAIN.get(path) } });
     if (!(await allows(request))) return nowhere();
     if (path === UNSUBSCRIBE) return answerUnsubscribe(request, { unsubscribe: reminders.unsubscribe, log });
     // Everything but our own files waits until the ledger and the database agree.
@@ -296,14 +320,23 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     }
     if (Object.hasOwn(open, route)) return reply(200, await open[route](await body(request)));
     if (Object.hasOwn(routes, route)) {
-      const did = signIn.caller(request);
+      const did = signIn.caller(request, true);
       return reply(200, await reminders.during(did, async ({ undone }) => {
         const input = await body(request);
+        // Even when the site isn't open to them, nobody is stuck with reminders they
+        // can't stop, or an account they can't delete.
+        if (route !== "GET /api/settings" && !turnsOff(request.method, path, input)) signIn.mayUse?.(did);
         // Before checking a proof, because that asks another server.
         await limits?.account(did, request.method, path, input);
-        await signIn.prove?.(request, did, path, input);
-        if (route !== "DELETE /api/me" && undone(...undoneBy(route, input)))
+        // Someone who asked to be deleted, and it isn't done yet. That comes first.
+        const isFine = LEAVING_CAN.includes(route);
+        if (!isFine && (await reminders.finishLeaving(did))) {
+          signIn.caller(request, true); // They're signed out now.
           throw changedMeanwhile();
+        }
+        await signIn.prove?.(request, did, path, input);
+        if (isFine) signIn.caller(request, true); // Maybe deleted meanwhile.
+        else if (undone(...undoneBy(route, input))) throw changedMeanwhile();
         return routes[route](did, input);
       }));
     }
@@ -331,12 +364,6 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const [type, content] = written
       ? await written()
       : [TYPES[/\.\w+$/.exec(file)[0]], await (file === "public/index.html" ? page() : read(file))];
-    return new Response(content, { headers: {
-      "content-type": type,
-      "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
-      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${signIn.connect ?? hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'`,
-    } });
+    return new Response(content, { headers: { ...safe, "content-type": type } });
   });
 }

@@ -117,6 +117,13 @@ export const STEPS = [
    ALTER TABLE deliveries ADD COLUMN refused_turn INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE deliveries ADD COLUMN over INTEGER NOT NULL DEFAULT 0;
    CREATE INDEX deliveries_turn ON deliveries (turn);`,
+  `-- Who has signed in and hasn't deleted their account, for when no new people can
+   -- join. Only a keyed hash of each account, and which key made it.
+   CREATE TABLE joined (person TEXT PRIMARY KEY, made_with TEXT NOT NULL) STRICT;
+   -- Who has asked to delete their account, until that's done, and the change's
+   -- number. We ask the ledger again until it has it. Nothing is sent to them, and
+   -- nothing else about them changes before that.
+   CREATE TABLE leaving (did TEXT PRIMARY KEY, restore INTEGER NOT NULL, count INTEGER NOT NULL, saved INTEGER NOT NULL) STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.

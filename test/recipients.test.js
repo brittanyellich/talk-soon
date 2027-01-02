@@ -35,7 +35,7 @@ function setup() {
   s.status = () => s.db.all("SELECT channel, status, tries, reason FROM deliveries ORDER BY channel").map((d) => `${d.channel} ${d.status} ${d.tries} ${d.reason}`);
   return s;
 }
-const TESTING = { status: 409, message: /still being tested/ };
+const TESTING = { status: 409, message: /isn't open to everyone/ };
 const BUSY = { status: 503, message: /can't send emails right now/ };
 
 test("only listed addresses and people who can sign in can be reached", () => {
@@ -162,6 +162,6 @@ test("being on the list doesn't turn sending on", async () => {
   s.now = NINE;
   s.people.add(sam);
   await s.reminders.tick();
-  await assert.rejects(s.reminders.setEmail(robin, HERS), BUSY);
+  await assert.rejects(s.reminders.setEmail(robin, HERS), { status: 503, code: "Paused" });
   assert.deepEqual([s.sent(), (await s.reminders.switches()).sending.on], [[], false]);
 });
