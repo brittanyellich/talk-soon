@@ -982,7 +982,7 @@ export function createReminders({
         if (!canSend)
           throw new ReminderError(
             409,
-            "Your Bluesky chat settings don't let our account message you. Follow our account or allow messages from everyone, then try again.",
+            "Your Bluesky chat settings don't let our account message you. Follow @talksoon.at or allow messages from everyone, then try again.",
           );
         // Checking takes a moment. A newer "off" or a deletion wins.
         if (on && request.undone("delivery", "dm"))
