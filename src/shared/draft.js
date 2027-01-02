@@ -1,15 +1,30 @@
-// A letter that isn't sealed yet, kept in this browser so leaving the page
-// doesn't lose it. There's one for the whole browser, only for whoever wrote it.
-// The words never go to our server.
-const DRAFT = "talksoon.draft";
+// A letter that isn't finished yet, kept in this browser so leaving the page
+// doesn't lose it. There's one of each kind for the whole browser, only for
+// whoever wrote it. The words never go to our server.
+// A new letter, with when it should open.
+const NEW = {
+  key: "talksoon.draft",
+  blank: { choice: "1y", custom: "" },
+  // The date box only counts if they chose to pick a date.
+  same: (a, b) => a.choice === b.choice && (b.choice !== "custom" || a.custom === b.custom),
+};
+// A past letter they're adding, with its dates.
+export const PAST = {
+  key: "talksoon.past",
+  blank: { delivered: "", wrote: "" },
+  same: (a, b) => a.delivered === b.delivered && a.wrote === b.wrote,
+};
 const DAY = 24 * 60 * 60_000;
 const WEEK = 7 * DAY;
 
 // `id` belongs to the letter, so two tabs can tell if they're writing the same one.
-export const newDraft = () => ({ id: crypto.randomUUID(), text: "", choice: "1y", custom: "" });
+export const newDraft = ({ blank } = NEW) => ({ id: crypto.randomUUID(), text: "", ...blank });
 
 // `storage` gives the browser's storage. Just asking for it can fail.
-export function createDrafts({ storage, now }) {
+export function createDrafts({ storage, now, kind = NEW }) {
+  const names = ["id", "text", ...Object.keys(kind.blank)];
+  // Only these parts, whatever else it comes with.
+  const parts = (draft) => Object.fromEntries(names.map((name) => [name, draft[name]]));
   // Letters this tab has seen saved, and exactly what it last saw of each. If one
   // is gone, it was sealed, cleared or deleted, maybe in another tab, so it's
   // never saved again. If it's different, another tab has newer words. Null means
@@ -18,13 +33,13 @@ export function createDrafts({ storage, now }) {
   const isLatest = (kept) => seen.get(kept.id) === kept.saved;
   function remove() {
     try {
-      storage().removeItem(DRAFT);
+      storage().removeItem(kind.key);
     } catch {
       // Storage is blocked, so nothing could be kept there either.
     }
   }
   const good = (kept) =>
-    ["did", "id", "text", "choice", "custom"].every((name) => typeof kept?.[name] === "string") &&
+    ["did", ...names].every((name) => typeof kept?.[name] === "string") &&
     !!kept.text.trim() && Number.isFinite(kept.at) &&
     // Tabs can disagree by a moment, and clocks get corrected.
     kept.at - now() <= DAY;
@@ -33,11 +48,15 @@ export function createDrafts({ storage, now }) {
   function read() {
     let saved, kept;
     try {
-      saved = storage().getItem(DRAFT);
-      if (saved == null) return null;
+      saved = storage().getItem(kind.key);
+    } catch {
+      return null; // Blocked. If there's a letter there, it stays.
+    }
+    if (saved == null) return null;
+    try {
       kept = JSON.parse(saved);
     } catch {
-      // Blocked or unreadable.
+      // Not ours, or damaged.
     }
     if (good(kept)) {
       if (now() - kept.at <= WEEK) return { ...kept, saved };
@@ -68,18 +87,18 @@ export function createDrafts({ storage, now }) {
       const kept = read();
       if (!kept) return null;
       if (kept.did !== did) return removeAll(), null;
-      const { id, text, choice, custom } = kept;
-      seen.set(id, kept.saved);
-      return { id, text, choice, custom };
+      seen.set(kept.id, kept.saved);
+      return parts(kept);
     },
     // Only for something they just typed or picked. It never replaces another
     // letter, or newer words in this one.
-    save(did, { id, text, choice, custom }) {
+    save(did, draft) {
+      const { id } = draft;
       const kept = read();
       if (kept ? kept.id !== id || kept.did !== did || !isLatest(kept) : seen.has(id)) return;
       try {
-        const saving = JSON.stringify({ did, id, text, choice, custom, at: now() });
-        storage().setItem(DRAFT, saving);
+        const saving = JSON.stringify({ did, ...parts(draft), at: now() });
+        storage().setItem(kind.key, saving);
         seen.set(id, saving);
       } catch {
         // Full or blocked. `isSaved` says so.
@@ -87,14 +106,14 @@ export function createDrafts({ storage, now }) {
     },
     has: (did) => read()?.did === did,
     // What's really there now, so the page never says it's saved when it isn't.
-    isSaved(did, { id, text, choice, custom }) {
+    isSaved(did, draft) {
       const kept = read();
-      const same = kept?.did === did && kept.id === id && kept.text === text && kept.choice === choice && (choice !== "custom" || kept.custom === custom);
-      if (same) seen.set(id, kept.saved); // Whichever tab saved it, this one has it all.
+      const same = kept?.did === did && kept.id === draft.id && kept.text === draft.text && kind.same(kept, draft);
+      if (same) seen.set(draft.id, kept.saved); // Whichever tab saved it, this one has it all.
       return same;
     },
   };
 }
 
-// True for a change another tab made to the draft, or to everything.
-export const isAboutDraft = ({ key }) => key === DRAFT || key === null;
+// True for a change another tab made to either kind, or to everything.
+export const isAboutDraft = ({ key }) => [NEW.key, PAST.key, null].includes(key);

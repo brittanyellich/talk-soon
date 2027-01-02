@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { FILES } from "../src/handler.js";
-import { createDrafts, isAboutDraft, newDraft } from "../src/shared/draft.js";
+import { PAST, createDrafts, isAboutDraft, newDraft } from "../src/shared/draft.js";
 
 const [robin, sam] = ["did:plc:robin", "did:plc:sam"];
 const DAY = 24 * 60 * 60_000;
@@ -260,6 +260,22 @@ test("full or blocked storage never stops the page, or says it's saved", () => {
   assert.equal(fresh.isSaved(robin, draft), false);
 });
 
+test("a letter that can't be read for a moment isn't deleted", () => {
+  const b = browser();
+  const tab = b.tab();
+  const draft = write("Dear me");
+  tab.save(robin, draft);
+  const { getItem } = b.storage;
+  b.storage.getItem = () => { throw new Error("Busy"); };
+  tab.tidy();
+  assert.equal(tab.find(robin), null);
+  assert.equal(tab.isSaved(robin, draft), false);
+  b.storage.getItem = getItem;
+  assert.equal(b.tab().find(robin).text, "Dear me");
+  tab.save(robin, { ...draft, text: "Dear me, and more" });
+  assert.equal(b.saved().text, "Dear me, and more");
+});
+
 test("any part that isn't saved counts", () => {
   const b = browser();
   const tab = b.tab();
@@ -268,7 +284,35 @@ test("any part that isn't saved counts", () => {
   for (const change of [{ text: "Dear" }, { choice: "5y" }, { custom: "2029-01-01" }, { id: "other" }])
     assert.equal(tab.isSaved(robin, { ...draft, ...change }), false, JSON.stringify(change));
   assert.equal(tab.isSaved(sam, draft), false);
-  assert.deepEqual(["talksoon.draft", null, "talksoon.theme"].map((key) => isAboutDraft({ key })), [true, true, false]);
+  assert.deepEqual(["talksoon.draft", "talksoon.past", null, "talksoon.theme"].map((key) => isAboutDraft({ key })), [true, true, true, false]);
+});
+
+test("a past letter is kept separately, with its own dates", () => {
+  const b = browser();
+  const open = () => [b.tab(), createDrafts({ now: () => b.now, storage: () => b.storage, kind: PAST })];
+  const [letters, past] = open();
+  const letter = write("Dear me");
+  const old = { ...newDraft(PAST), text: "Dear past me", delivered: "2025-01-02", wrote: "2024-01-02" };
+  letters.save(robin, letter);
+  past.save(robin, old);
+  const [lettersAgain, pastAgain] = open();
+  assert.deepEqual(lettersAgain.find(robin), letter);
+  assert.deepEqual(pastAgain.find(robin), old);
+  assert.deepEqual(Object.keys(JSON.parse(b.kept.get("talksoon.past"))).sort(), ["at", "delivered", "did", "id", "text", "wrote"]);
+  for (const change of [{ text: "Dear" }, { delivered: "" }, { wrote: "" }])
+    assert.equal(pastAgain.isSaved(robin, { ...old, ...change }), false, JSON.stringify(change));
+  pastAgain.removeLetter(old.id);
+  assert.ok(letters.isSaved(robin, letter), "finishing one leaves the other");
+  assert.equal(b.kept.has("talksoon.past"), false);
+  // The same rules: someone else never sees it, and it goes after a week.
+  const [, another] = open();
+  another.save(robin, { ...old, id: "another" });
+  assert.equal(open()[1].find(sam), null);
+  assert.equal(b.kept.has("talksoon.past"), false);
+  open()[1].save(robin, { ...old, id: "last" });
+  b.now += 7 * DAY + 1;
+  open()[1].tidy();
+  assert.equal(b.kept.has("talksoon.past"), false);
 });
 
 test("the page deletes it at the right moment", () => {
@@ -281,6 +325,7 @@ test("the page deletes it at the right moment", () => {
   }, 0);
   // Before anything is sent, so a failed request can't leave it behind.
   inOrder(part("async function leave(", "\n}"), "drafts.remove();", "session.signOut();", "drafts.remove();", "await");
+  inOrder(part("async function leave(", "\n}"), "pastDrafts.remove();", "session.signOut();", "pastDrafts.remove();", "await");
   // Only once the letter is in their account, and before asking for a reminder.
   const write = part("async function writePage(", "\n}\n");
   const seal = part("  const seal = async", "\n  };\n");
@@ -292,10 +337,15 @@ test("the page deletes it at the right moment", () => {
   inOrder(write, "const sealing = seal();", "person.sealing = sealing.catch(", "await sealing;", "askForReminder(");
   // Coming back to Write while it's being sealed waits to hear how that went.
   inOrder(write, "await person.sealing;", "drafts.find(", 'await api("GET", "/api/settings");', "await person.sealing;", "const draft = person.draft;");
-  inOrder(part("function deletePage(", "\n}\n"), 'await api("DELETE", "/api/me");', "drafts.remove();", "await");
+  inOrder(part("function deletePage(", "\n}\n"), 'await api("DELETE", "/api/me")', "drafts.remove();", "pastDrafts.remove();", "await");
+  // A past letter goes once it's in their account, and stays if it couldn't be added.
+  const addPast = part("  const add = async", "\n  };\n");
+  inOrder(addPast, "lock(true);", "await letters.addPast(words);", "pastDrafts.removeLetter(draft.id);", "newDraft(PAST)", "catch", "lock(false);", "throw error;");
+  assert.doesNotMatch(addPast.slice(0, addPast.indexOf("await letters.addPast(")), /pastDrafts\./);
+  inOrder(part("async function addPage(", "\n}\n"), "await person.adding;", "pastDrafts.find(", "await person.adding;", "let draft = person.pastDraft;");
   // On every page, before finding out who's signed in.
-  inOrder(app, "drafts.tidy();", "session = await createSession(");
-  assert.equal(app.match(/drafts\.save\(/g).length, app.match(/mayKeep\(\)\) drafts\.save\(/g).length, "never saved for someone who's signed out");
+  inOrder(app, "drafts.tidy();", "pastDrafts.tidy();", "session = await createSession(");
+  assert.equal(app.match(/drafts\.save\(/gi).length, app.match(/mayKeep\(\)\) (drafts|pastDrafts)\.save\(/g).length, "never saved for someone who's signed out");
 });
 
 test("our server has every file the page asks for", () => {
