@@ -88,6 +88,7 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     forceOff: () => env.FORCE_OFF,
     emailsPerDay: needNumber(env, "EMAILS_PER_DAY"),
     ...keys,
+    leaves: opening.leaves,
     deleted: (did) => {
       opening.leave(did);
       sessions.closeAll(did);
@@ -101,7 +102,8 @@ export async function createOffice({ env, db, now, ledger, mail, identity, alarm
     reminders, admins, dmAccount, limits, read, log,
     allows: onlyPlain,
     adminOpen: () => isAdminDay(env.ADMIN_OPEN_ON, now()),
-    signIn: createRealSignIn({ origin, service, identity, sessions, opening, signedIn: reminders.signedIn }),
+    signIn: createRealSignIn({ origin, service, identity, sessions, opening, signedIn: reminders.signedIn,
+      finishLeaving: (did) => reminders.finishLeaving(did, true) }),
     opening: opening.state,
     clock: { now },
   });

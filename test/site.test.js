@@ -43,7 +43,9 @@ async function setup(t, { env = {}, counters } = {}) {
     const asked = (name) => async (...input) => {
       if (s.broken.ledger) throw new Error("Made-up secret words");
       await s.asking?.(...input);
-      return structuredClone(s.ledger[name](...input));
+      const answer = structuredClone(s.ledger[name](...input));
+      await s.answered?.(...input);
+      return answer;
     };
     const office = (s.office = await createOffice({
       env: s.env, db: s.db, now, ledger: { meet: asked("meet"), ask: asked("ask") }, mail, log, limits: limits(), fetch: s.internet.fetch,
@@ -555,7 +557,8 @@ test("a sign-in that's still going on when the account is deleted doesn't add it
   assert.equal((await tries(s, ROBIN)).status, 200);
 });
 
-// Sam deletes their account, and the ledger's answer gets lost. Then they change
+// Sam deletes their account, and the ledger's answer gets lost. This was before we
+// saved who was leaving, so the daily job finds it in the ledger. Then they change
 // their address, and that waits at `at`. The daily job finishes the deletion, unless
 // it's too `early`.
 async function refusedAddress(t, at, { early = false } = {}) {
@@ -573,6 +576,7 @@ async function refusedAddress(t, at, { early = false } = {}) {
   };
   s.loseDeletion();
   assert.equal((await sam("DELETE", "/api/me")).status, 503);
+  s.db.run("DELETE FROM leaving");
   let go;
   const waiting = new Promise((started) => {
     s.asking = (office, name, input) => {
@@ -684,124 +688,543 @@ test("someone who only signed in is deleted too when the ledger's answer is lost
   }
 });
 
-// Someone who only signed in asks to be deleted, and the ledger doesn't get it. It
-// can arrive later. `records` counts how often it's asked to save one.
-async function notHeard(t) {
+// Someone asks to be deleted, and that isn't finished: the ledger doesn't get it, or
+// has it and we don't hear. `s.fail` is "never" or "lost" until it's set to null.
+const PENDING = "We couldn't finish deleting your account just now. We'll keep trying until it's done, and won't send you any more reminders.";
+const OPENS = "2027-01-20";
+async function pending(t, fail = "never", { letter = true, delivery = true, ask = true } = {}) {
   const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
-  const sam = await s.signIn(SAM);
-  const { ask } = s.ledger;
-  s.records = 0;
-  s.ledger.ask = (office, name, input) => {
-    if (name !== "record") return ask.call(s.ledger, office, name, input);
-    s.late = () => ask.call(s.ledger, office, name, input);
-    throw new Error("Lost");
+  await ready(s);
+  const others = codes(s).length;
+  s.sam = await s.signIn(SAM);
+  await ok(s.sam("PUT", "/api/dm", { on: true }));
+  await ok(s.sam("PUT", "/api/email", { email: "sam@example.com" }));
+  const link = /#\/confirm\/([\w-]+)/.exec(s.emails.at(-1).text)[1];
+  await ok(s.sam("POST", "/api/confirm", { token: link }));
+  if (letter) await ok(s.sam("PUT", "/api/reminder", { letter: LETTER, opensOn: OPENS, timeZone: "UTC" }));
+  if (!delivery) await ok(s.sam("PUT", "/api/delivery", { on: false }));
+  s.emails.length = 0;
+  // Every question to the ledger goes through these two, also after a restart.
+  s.asked = [];
+  const isIt = (name, input) => name === "record" && input[0].kind === "account" && input[0].did === SAM;
+  s.asking = async (_, name, input) => {
+    if (isIt(name, input)) s.asked.push(input[0].version);
+    await s.before?.(name, input);
+    if (isIt(name, input) && s.fail === "never") throw new Error("Lost");
   };
-  assert.equal((await sam("DELETE", "/api/me")).status, 503);
-  s.ledger.ask = ask;
-  s.asking = (office, name) => { if (name === "record") s.records++; };
-  s.leaving = () => s.db.all("SELECT did FROM leaving").length;
-  s.days = async (n) => { for (let i = 0; i < n; i++) { s.now += DAY; await s.office.daily(); } };
-  s.mayReturn = async () => { s.env.OPEN_TO_EVERYONE = "no new people"; return (await tries(s, SAM)).status; };
-  await s.office.daily();
-  assert.deepEqual([s.leaving(), codes(s).length], [1, 1]);
+  s.answered = async (_, name, input) => {
+    if (isIt(name, input) && s.fail === "lost") throw new Error("Lost");
+    await s.after?.(name, input);
+  };
+  s.days = async (n = 1) => { for (let i = 0; i < n; i++) { s.now += DAY; await s.office.daily(); } };
+  s.joined = () => codes(s).length - others;
+  s.row = () => s.db.get("SELECT restore, count FROM leaving WHERE did = ?", SAM);
+  s.sent = () => s.internet.dms.filter((m) => m.to === SAM).length + s.emails.filter((m) => m.to !== ADDRESS).length;
+  // Every row with their account ID, in any table.
+  s.traces = () => s.db.all("SELECT name FROM sqlite_schema WHERE type = 'table'").flatMap(({ name }) =>
+    s.db.all(`SELECT * FROM "${name}"`).filter((row) => JSON.stringify(row).includes(SAM)).map((row) => ({ table: name, ...row })));
+  s.inLedger = () => ["account", "delivery", "dm", "address"].filter((kind) => s.ledger.look({ did: SAM, kind }))
+    .concat(["reminder", "date"].filter((kind) => s.ledger.look({ did: SAM, kind, item: LETTER })));
+  s.isGone = async (what) => {
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual([s.traces(), s.joined(), s.inLedger(), s.ledger.report().unconfirmed], [[], 0, ["account"], 0], what);
+      await s.start();
+      await s.days();
+    }
+  };
+  // A new start, and it all works and stays.
+  s.comesBack = async (what, back) => {
+    back ??= await s.signIn(SAM);
+    await ok(back("PUT", "/api/dm", { on: true }));
+    const letter = { letter: "3kabcdefghij3", opensOn: new Date(s.now + 2 * DAY).toISOString().slice(0, 10), timeZone: "UTC" };
+    // As the page does it: after a deletion, it reads the letter and asks again.
+    const { status, body } = await back("PUT", "/api/reminder", letter);
+    if (status !== 200) await ok(back("PUT", "/api/reminder", { ...letter, version: body.version }));
+    const before = s.sent();
+    await s.until(s.now + 4 * DAY);
+    assert.deepEqual([s.sent() - before, s.joined(), s.row()], [1, 1, undefined], what);
+  };
+  s.fail = fail;
+  if (ask) {
+    const { status, body } = await s.sam("DELETE", "/api/me");
+    assert.deepEqual([status, body.message, !!s.row()], [503, PENDING, true]);
+  }
   return s;
 }
+const when = { letter: LETTER, opensOn: OPENS, timeZone: "UTC" };
+const CHANGES = {
+  "DMs on": ["PUT", "/api/dm", { on: true }],
+  "DMs off": ["PUT", "/api/dm", { on: false }],
+  "delivery on": ["PUT", "/api/delivery", { on: true }],
+  "delivery off": ["PUT", "/api/delivery", { on: false }],
+  "an address": ["PUT", "/api/email", { email: "new@example.com" }],
+  "no address": ["DELETE", "/api/email"],
+  "a letter": ["PUT", "/api/reminder", { ...when, letter: "3kabcdefghij4" }],
+  "a letter moved": ["PUT", "/api/reminder", { ...when, opensOn: "2027-01-22" }],
+  "a letter off": ["PUT", "/api/reminder/on", { ...when, on: false }],
+  "a letter deleted": ["DELETE", "/api/reminder", { letter: LETTER }],
+  "a letter we can't read": ["DELETE", "/api/reminder/waiting", when],
+  "a letter that was read": ["PUT", "/api/reminder/read", { letter: LETTER }],
+};
 
-test("a deletion that reaches the ledger late is still finished, up to a week later", async (t) => {
-  for (const days of [1, 6]) {
-    const s = await notHeard(t);
-    await s.days(days);
-    assert.deepEqual([s.leaving(), codes(s).length], [1, 1]);
-    // Their session is long over, and everything has started again.
-    await s.start();
-    s.now += DAY - MINUTE;
-    s.late();
-    s.now += MINUTE;
-    await s.office.daily();
-    assert.deepEqual([s.leaving(), codes(s).length], [0, 0], `${days}`);
-    assert.equal(await s.mayReturn(), 403);
+test("a deletion that isn't finished comes before anything else they ask for", async (t) => {
+  for (const fail of ["never", "lost"])
+    for (const [what, request] of Object.entries(CHANGES))
+      for (const restart of [false, true]) {
+        const s = await pending(t, fail);
+        const name = JSON.stringify({ fail, what, restart });
+        const before = s.db.all("SELECT * FROM choices");
+        const { status, body } = await s.sam(...request);
+        assert.deepEqual([status, body.message], [503, PENDING], name);
+        assert.deepEqual(s.db.all("SELECT * FROM choices"), before, name);
+        // They can still see their settings, and nothing says reminders are on.
+        assert.equal((await ok(s.sam("GET", "/api/settings"))).delivery, false);
+        assert.equal(s.db.get("SELECT delivery FROM people WHERE did = ?", SAM).delivery, 1, "what they chose is still saved");
+        assert.equal((await ok(s.sam("GET", "/api/reminders"))).reachable, false);
+        if (restart) await s.start();
+        s.fail = null;
+        // Now it can be finished, so this signs them out and isn't done.
+        assert.equal((await s.sam(...request)).status, 401, name);
+        assert.ok(s.asked.length > 1 && s.asked.every((version) => `${version}` === `${s.asked[0]}`), "always the same one");
+        await s.isGone(name);
+        await s.comesBack(name);
+        assert.equal(s.db.get("SELECT delivery FROM people WHERE did = ?", SAM).delivery, 1);
+      }
+});
+
+test("nothing is sent while a deletion isn't finished, however long that takes", async (t) => {
+  for (const fail of ["never", "lost"]) {
+    const s = await pending(t, fail);
+    for (let day = 0; day < 70; day++) {
+      await s.until(s.now + DAY);
+      assert.ok(s.alarm > s.now - MINUTE, "the alarm never runs again and again");
+      if (day === 30) await s.start();
+    }
+    assert.equal(s.sent(), 0);
+    assert.ok(s.sets < 200, `${s.sets}`);
+    assert.deepEqual(await s.health(), [200, "OK"]);
+    assert.ok(s.row(), "we haven't stopped trying");
+    s.fail = null;
+    await s.days();
+    await s.isGone(fail);
   }
 });
 
-test("a deletion the ledger hasn't heard of after a week didn't happen", async (t) => {
-  const s = await notHeard(t);
-  await s.days(6);
-  await s.start();
-  assert.equal(s.leaving(), 1);
-  await s.days(1);
-  assert.deepEqual([s.leaving(), codes(s).length, s.records], [0, 1, 0]);
-  assert.equal(await s.mayReturn(), 200);
-});
-
-test("deleting again within the week works straight away", async (t) => {
-  const s = await notHeard(t);
-  await s.days(2);
-  await ok((await s.signIn(SAM))("DELETE", "/api/me"));
-  assert.deepEqual([s.leaving(), codes(s).length], [0, 0]);
-  // The first one arrives after all. They've signed in again, and that stays.
-  await s.signIn(SAM);
-  s.late();
-  await s.days(8);
-  assert.deepEqual([s.leaving(), codes(s).length], [0, 1]);
-});
-
-test("while the ledger can't be asked, we keep looking for a deletion, even after a week", async (t) => {
-  for (const arrived of [true, false]) {
-    const s = await notHeard(t);
-    await s.days(5);
-    if (arrived) s.late();
-    s.broken.ledger = true;
-    const tried = async () => { s.now += DAY; await s.office.daily().catch(() => {}); };
-    await tried();
-    await tried();
-    await s.start();
-    await tried();
-    assert.deepEqual([s.leaving(), codes(s).length], [1, 1]);
-    s.broken.ledger = false;
-    await s.days(1);
-    assert.deepEqual([s.leaving(), codes(s).length], arrived ? [0, 0] : [0, 1]);
-    assert.equal(await s.mayReturn(), arrived ? 403 : 200);
-  }
-});
-
-test("the last look for a deletion: one that arrives or is asked for just then, or no answer, waits for the next day", async (t) => {
-  const last = async (meanwhile) => {
-    const s = await notHeard(t);
-    await s.days(6);
-    s.now += DAY;
-    const sam = await s.signIn(SAM);
-    let looks = 0;
-    let problem;
-    s.asking = async (office, name, input) => {
-      if (name !== "look" || input[0].kind !== "account" || looks++) return;
-      try { await meanwhile(s, sam); } catch (error) { if (error.message !== "Lost") problem = error; throw error; }
+test("asking to be deleted right before something is handed over stops it", async (t) => {
+  for (const fail of ["never", "lost", null]) {
+    const s = await pending(t, null, { ask: false });
+    await s.until(Date.parse(`${OPENS}T00:00:00Z`) - DAY);
+    let status;
+    s.before = async (name) => {
+      if (name !== "claim" || status) return;
+      status = "asking";
+      const sam = await s.signIn(SAM);
+      s.fail = fail;
+      status = (await sam("DELETE", "/api/me")).status;
     };
-    await s.office.daily().catch(() => {});
-    assert.ifError(problem);
-    assert.equal(looks, 1);
-    assert.deepEqual([s.leaving(), codes(s).length], [1, 1]);
-    s.broken.ledger = false;
-    return s;
+    await s.until(Date.parse(`${OPENS}T00:00:00Z`) + 2 * DAY);
+    assert.deepEqual([status, s.sent()], [fail ? 503 : 200, 0], `${fail}`);
+    s.fail = null;
+    await s.days(4);
+    await s.isGone(`${fail}`);
+    assert.equal(s.sent(), 0);
+  }
+});
+
+test("the email to confirm an address isn't sent after they've asked to be deleted", async (t) => {
+  const s = await pending(t, "never", { ask: false });
+  let status;
+  s.before = async (name) => {
+    if (name !== "switches" || status) return;
+    status = (await s.sam("DELETE", "/api/me")).status;
   };
-  const arrived = await last((s) => { s.late(); });
-  await arrived.days(1);
-  assert.deepEqual([arrived.leaving(), codes(arrived).length], [0, 0]);
+  assert.equal((await s.sam("PUT", "/api/email", { email: "new@example.com" })).status, 409);
+  assert.deepEqual([status, s.sent()], [503, 0]);
+  s.before = undefined;
+  s.fail = null;
+  await s.days();
+  await s.isGone();
+});
 
-  const failed = await last(() => { throw new Error("Lost"); });
-  await failed.days(1);
-  assert.deepEqual([failed.leaving(), codes(failed).length], [0, 1]);
+test("whatever they ask for at the same moment, nothing is left after the deletion", async (t) => {
+  for (const [what, request] of Object.entries(CHANGES))
+    for (const deletionFirst of [true, false])
+      for (const fail of [null, "never"])
+        for (const wait of [0, 1, 3, 8, 21]) {
+          const s = await pending(t, null, { ask: false });
+          s.fail = fail;
+          const name = JSON.stringify({ what, deletionFirst, fail, wait });
+          const both = [() => s.sam("DELETE", "/api/me"), () => s.sam(...request)];
+          if (!deletionFirst) both.reverse();
+          const first = both[0]();
+          for (let i = 0; i < wait; i++) await null;
+          const answers = await Promise.all([first, both[1]()]);
+          assert.ok(answers.every(({ status }) => [200, 401, 409, 503].includes(status)), name);
+          s.fail = null;
+          await s.days();
+          assert.deepEqual([s.traces(), s.joined(), s.inLedger()], [[], 0, ["account"]], name);
+        }
+});
 
-  // A newer try has a week of its own.
-  const again = await last(async (s, sam) => {
-    const { ask } = s.ledger;
-    s.ledger.ask = (office, name, input) => { if (name === "record") throw new Error("Lost"); return ask.call(s.ledger, office, name, input); };
-    assert.equal((await sam("DELETE", "/api/me")).status, 503);
-    s.ledger.ask = ask;
+test("signing in finishes the deletion first, and is a new start", async (t) => {
+  for (const fail of ["never", "lost"]) {
+    const s = await pending(t, fail);
+    s.fail = null;
+    const back = await s.signIn(SAM);
+    assert.equal(s.row(), undefined);
+    assert.equal((await s.sam("GET", "/api/settings")).status, 401, "the old one has ended");
+    assert.equal((await ok(back("GET", "/api/settings"))).chosen, false);
+    await s.comesBack(fail, back);
+
+    // Not if they can't join now, or if a page only asks for a new session.
+    const closed = await pending(t, fail);
+    closed.fail = null;
+    closed.env.OPEN_TO_EVERYONE = "no new people";
+    assert.equal((await tries(closed, SAM)).status, 403);
+    await closed.isGone(fail);
+    const page = await pending(t, fail);
+    page.fail = null;
+    assert.equal((await tries(page, SAM, { again: true })).status, 401);
+    await page.isGone(fail);
+
+    // Nor before it's finished.
+    const still = await pending(t, fail);
+    const before = still.db.all("SELECT * FROM sessions").length;
+    const answer = await tries(still, SAM);
+    assert.deepEqual([answer.status, answer.body.message], [503, PENDING]);
+    assert.equal(still.db.all("SELECT * FROM sessions").length, before);
+    still.fail = null;
+    await still.days();
+    await still.isGone(fail);
+  }
+});
+
+test("a sign-in that was waiting when they asked to be deleted doesn't go through", async (t) => {
+  for (const fail of ["never", "lost", null]) {
+    const s = await pending(t, null, { ask: false });
+    const { person } = s.identity;
+    s.identity.person = async (did) => {
+      s.identity.person = person;
+      const found = await person(did);
+      s.fail = fail;
+      assert.equal((await s.sam("DELETE", "/api/me")).status, fail ? 503 : 200);
+      return found;
+    };
+    const before = s.db.all("SELECT * FROM sessions").length;
+    assert.equal((await tries(s, SAM)).status, 401);
+    assert.ok(s.db.all("SELECT * FROM sessions").length <= before);
+    s.fail = null;
+    await s.days();
+    await s.isGone(`${fail}`);
+  }
+});
+
+test("once it's done, a late answer about the same deletion can't touch a new start", async (t) => {
+  const hold = (s, which) => {
+    const held = {};
+    held.started = new Promise((started) => {
+      s[which] = (name, input) => {
+        if (name !== held.name || (input[0].kind ?? "account") !== "account") return;
+        s[which] = undefined;
+        return new Promise((done) => { held.go = done; started(); });
+      };
+    });
+    return held;
+  };
+  // Waiting for the last step, after it's done here.
+  const s = await pending(t, null, { ask: false });
+  const held = hold(s, "before");
+  held.name = "confirm";
+  const first = s.sam("DELETE", "/api/me");
+  await held.started;
+  const back = await s.signIn(SAM);
+  // They can ask for another before the first one has told the ledger.
+  assert.equal((await back("PUT", "/api/dm", { on: true })).status, 409, "nobody has seen the answer yet");
+  s.fail = "never";
+  assert.equal((await back("DELETE", "/api/me")).status, 503);
+  s.fail = null;
+  const last = await s.signIn(SAM);
+  assert.equal((await ok(last("GET", "/api/settings"))).chosen, false);
+  held.go();
+  await ok(first);
+  await s.comesBack("confirm", last);
+
+  // The office starts again while the old one still waits for an answer. The new one
+  // finishes it, they come back, and then the old one hears.
+  for (const which of ["before", "after"]) {
+    const s = await pending(t, null, { ask: false });
+    const held = hold(s, which);
+    held.name = "record";
+    const first = s.sam("DELETE", "/api/me").catch(() => {});
+    await held.started;
+    await s.start();
+    const back = await s.signIn(SAM);
+    await ok(back("PUT", "/api/dm", { on: true }));
+    held.go();
+    await first;
+    assert.equal((await ok(back("GET", "/api/settings"))).dm, true, which);
+    await s.days(2);
+    assert.equal(s.joined(), 1, which);
+    await s.comesBack(which);
+  }
+});
+
+test("signing in while they're asking to be deleted waits for that, and is a new start", async (t) => {
+  const s = await pending(t, null, { ask: false });
+  let go;
+  const asking = new Promise((done) => {
+    s.before = (name, [input]) => {
+      if (name !== "record" || input.kind !== "account") return;
+      s.before = undefined;
+      return new Promise((ok) => { go = ok; done(); });
+    };
   });
-  await again.days(6);
-  assert.equal(again.leaving(), 1);
-  await again.days(1);
-  assert.deepEqual([again.leaving(), codes(again).length], [0, 1]);
+  const leaving = s.sam("DELETE", "/api/me");
+  await asking;
+  const signingIn = s.signIn(SAM);
+  await new Promise((done) => setTimeout(done, 20));
+  go();
+  await ok(leaving);
+  await s.comesBack("signed in", await signingIn);
+});
+
+test("two at once share one try, and both are told", async (t) => {
+  const s = await pending(t, null, { ask: false });
+  const [a, b] = await Promise.all([s.sam("DELETE", "/api/me"), s.sam("DELETE", "/api/me")]);
+  assert.deepEqual([a.status, b.status, s.asked.length], [200, 200, 1]);
+  await s.isGone();
+});
+
+test("what the daily job read before a deletion was done doesn't come back after it", async (t) => {
+  for (const name of ["lookAll", "look", "record"]) {
+    const s = await pending(t, null, { ask: false });
+    // Something unfinished of Sam's, so the daily job looks at everything.
+    s.fail = null;
+    s.db.run("UPDATE choices SET noted = 0, saved = 0 WHERE did = ? AND kind = 'dm'", SAM);
+    if (name === "record") s.ledgerDb.run("DELETE FROM entries WHERE kind = 'dm'");
+    s.ledgerDb.run("UPDATE entries SET confirmed = NULL");
+    let go;
+    const started = new Promise((done) => {
+      s.after = (asked, input) => {
+        if (asked !== name || (name !== "lookAll" && input[0].did !== SAM)) return;
+        s.after = undefined;
+        return new Promise((ok) => { go = ok; done(); });
+      };
+    });
+    s.now += 11 * MINUTE;
+    const daily = s.office.daily();
+    await started;
+    await ok(s.sam("DELETE", "/api/me"));
+    const back = await s.signIn(SAM);
+    assert.equal((await ok(back("GET", "/api/settings"))).chosen, false);
+    go();
+    await daily;
+    assert.deepEqual([(await ok(back("GET", "/api/settings"))).chosen, s.joined()], [false, 1], name);
+    await s.comesBack(name, back);
+  }
+});
+
+test("until a deletion is finished, the daily job asks the ledger about nothing else of theirs", async (t) => {
+  for (const change of [
+    "UPDATE choices SET noted = 0, saved = 0 WHERE did = ? AND kind = 'dm'",
+    "DELETE FROM choices WHERE did = ? AND kind = 'dm'",
+  ]) {
+    const s = await pending(t, "never");
+    s.db.run(change, SAM);
+    s.ledgerDb.run("UPDATE entries SET confirmed = NULL");
+    const about = [];
+    s.before = (name, input) => { if (JSON.stringify(input).includes(SAM)) about.push(`${name} ${input[0].kind}`); };
+    await s.days();
+    assert.deepEqual([...new Set(about)], ["record account"], change);
+    s.fail = null;
+    await s.days();
+    assert.deepEqual([s.traces(), s.joined(), s.inLedger()], [[], 0, ["account"]], change);
+  }
+});
+
+test("trying again by ourselves is the same deletion, and asking again is a newer one", async (t) => {
+  for (const fail of ["never", "lost"]) {
+    const s = await pending(t, fail);
+    const first = s.row();
+    assert.equal((await s.sam("PUT", "/api/dm", { on: true })).status, 503);
+    await s.office.daily();
+    assert.deepEqual(s.row(), first);
+    assert.ok(s.asked.length > 2 && s.asked.every(([, count]) => count === first.count));
+    assert.equal((await s.sam("DELETE", "/api/me")).status, 503);
+    assert.ok(s.row().count > first.count);
+    s.fail = null;
+    await s.days();
+    await s.isGone(fail);
+  }
+});
+
+test("a request to delete from before can't delete a new start", async (t) => {
+  const s = await pending(t, null, { ask: false });
+  const { person } = s.identity;
+  let go;
+  const started = new Promise((done) => {
+    s.identity.person = (did) => {
+      s.identity.person = person;
+      return new Promise((ok) => { go = () => ok(person(did)); done(); });
+    };
+  });
+  const old = s.sam("DELETE", "/api/me");
+  await started;
+  await ok(s.sam("DELETE", "/api/me"));
+  const back = await s.signIn(SAM);
+  await ok(back("PUT", "/api/dm", { on: true }));
+  go();
+  assert.equal((await old).status, 401);
+  assert.deepEqual([(await ok(back("GET", "/api/settings"))).dm, s.joined()], [true, 1]);
+});
+
+test("the daily job finishes each deletion by itself, and carries on with the rest", async (t) => {
+  const s = await pending(t, "never");
+  const robin = await s.signIn();
+  // Robin's can be finished, and someone else has something unfinished.
+  s.before = (name, [input]) => { if (name === "record" && input.kind === "account" && input.did === ROBIN) throw new Error("Lost"); };
+  assert.equal((await robin("DELETE", "/api/me")).status, 503);
+  assert.equal((await ok(robin("GET", "/api/admin"))).leaving, 2);
+  // An admin who's leaving can still pause everything.
+  assert.equal((await turn(robin, "sending", false)).on, false);
+  s.before = undefined;
+  await s.days();
+  assert.deepEqual(s.db.all("SELECT did FROM leaving").map(({ did }) => did), [SAM]);
+  assert.ok(s.logs.some((line) => line === "deletions: 1 not finished yet"), s.logs.join("\n"));
+  assert.equal(s.db.get("SELECT count(*) AS n FROM people WHERE did = ?", ROBIN).n, 0);
+  s.fail = null;
+  await s.days();
+  assert.equal(s.row(), undefined);
+});
+
+test("links in emails, and what the email service says, while a deletion isn't finished", async (t) => {
+  const s = await pending(t, "never");
+  const token = "u".repeat(43);
+  const unsubscribe = () => s.ask(`/unsubscribe?t=${token}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click" });
+  s.db.run("UPDATE people SET unsubscribe = ? WHERE did = ?", token, SAM);
+  const before = s.db.all("SELECT * FROM choices");
+  const page = await unsubscribe();
+  assert.equal(page.status, 503);
+  assert.match(await page.text(), /We may still email this address\. Try again in a minute\./);
+  assert.deepEqual(s.db.all("SELECT * FROM choices"), before);
+  s.fail = null;
+  assert.equal((await unsubscribe()).status, 200);
+  await s.isGone("unsubscribed");
+
+  const other = await pending(t, "never", { ask: false });
+  await ok(other.sam("PUT", "/api/email", { email: "new@example.com" }));
+  const [, link] = /#\/confirm\/([\w-]+)/.exec(other.emails.at(-1).text);
+  assert.equal((await other.sam("DELETE", "/api/me")).status, 503);
+  const answer = await other.sam("POST", "/api/confirm", { token: link });
+  assert.deepEqual([answer.status, answer.body.message], [503, PENDING]);
+  assert.equal(other.db.get("SELECT confirmed FROM people WHERE did = ?", SAM).confirmed, 0);
+});
+
+test("if we can't even save that they asked, nothing says we'll keep trying", async (t) => {
+  const s = await pending(t, null, { ask: false });
+  s.broken.ledger = true;
+  await s.start();
+  const { status, body } = await s.sam("DELETE", "/api/me");
+  assert.deepEqual([status, body.message, s.row()], [503, "That didn't work just now. Try again in a minute.", undefined]);
+});
+
+test("stopping at any question to the ledger, even with a restart, still ends in a whole deletion", async (t) => {
+  for (const how of ["before", "after"])
+    for (let stop = 0; ; stop++) {
+      const s = await pending(t, "lost");
+      s.fail = null;
+      let asked = 0;
+      s[how] = () => { if (asked++ >= stop) throw new Error("Lost"); };
+      s.now += 11 * MINUTE;
+      await s.office.daily();
+      const isOver = asked <= stop;
+      s[how] = undefined;
+      await s.start();
+      // They come back as soon as they can, and only turn something off.
+      const back = await s.signIn(SAM);
+      await ok(back("PUT", "/api/dm", { on: false }));
+      await s.days(3);
+      assert.deepEqual([s.joined(), s.row(), (await tries(s, SAM)).status], [1, undefined, 200], `${how} ${stop}`);
+      await s.comesBack(`${how} ${stop}`);
+      if (isOver) break;
+      assert.ok(stop < 40);
+    }
+});
+
+// The version before this doesn't know who's leaving. If the site goes back to it
+// for a while, things can change before the deletion is finished.
+async function wentBack(t, requests, options) {
+  const s = await pending(t, "never", options);
+  const row = s.db.get("SELECT * FROM leaving");
+  s.db.run("DELETE FROM leaving");
+  await s.start();
+  const sam = await s.signIn(SAM);
+  for (const request of requests) await sam(...request);
+  s.db.run("INSERT INTO leaving (did, restore, count, saved) VALUES (?, ?, ?, ?)", ...Object.values(row));
+  await s.start();
+  s.fail = null;
+  return s;
+}
+test("after going back a version: something turned on since then stays, and what's off stays off", async (t) => {
+  const letter = CHANGES["a letter"];
+  for (const requests of [[CHANGES["DMs on"]], [CHANGES["DMs on"], letter], [CHANGES["delivery off"], CHANGES["DMs on"]]])
+    for (const delivery of [true, false]) {
+      const s = await wentBack(t, requests, { delivery });
+      const what = JSON.stringify({ requests, delivery });
+      await s.days(3);
+      const isOn = delivery && requests[0] !== CHANGES["delivery off"];
+      const { dm, delivery: on } = s.db.get("SELECT dm, delivery FROM people WHERE did = ?", SAM);
+      assert.deepEqual([dm, on, s.joined(), s.row(), s.ledger.report().unconfirmed], [1, isOn ? 1 : 0, 1, undefined, 0], what);
+      assert.equal(new Set(s.asked.map(String)).size, 1, "never a newer one");
+      if (!isOn) await s.until(Date.parse(`${OPENS}T00:00:00Z`) + 3 * DAY);
+      if (!isOn) assert.equal(s.sent(), 0, what);
+    }
+});
+
+test("after going back a version: if they only turned things off, that goes too", async (t) => {
+  for (const what of ["DMs off", "delivery off", "no address", "a letter off", "a letter deleted"]) {
+    const s = await wentBack(t, [CHANGES[what]]);
+    await s.days();
+    await s.isGone(what);
+    await s.comesBack(what);
+    // It's tried again like the first one if that fails.
+    const again = await wentBack(t, [CHANGES[what]]);
+    const first = again.row();
+    again.after = (name, [input]) => { if (name === "record" && input.kind === "account") again.fail = "never"; };
+    await again.days();
+    assert.ok(again.row().count > first.count);
+    assert.equal((await tries(again, SAM)).status, 503);
+    again.after = undefined;
+    again.fail = null;
+    await again.days();
+    await again.isGone(what);
+  }
+});
+
+test("after going back a version: a deletion they finished there counts", async (t) => {
+  const s = await pending(t, "never");
+  const { restore, count } = s.row();
+  s.fail = null;
+  s.ledger.record({ did: SAM, kind: "account", value: "deleted", version: [restore, count + 1] });
+  await s.days();
+  assert.deepEqual([s.traces(), s.joined(), s.row()], [[], 0, undefined]);
+});
+
+test("after a restore, a deletion from before it waits, and nothing is sent or changed", async (t) => {
+  const s = await pending(t, "never");
+  s.fail = null;
+  const before = s.row();
+  s.ledgerDb.run("UPDATE state SET restore = 2");
+  s.db.run("UPDATE office SET restore = 2");
+  await s.start();
+  s.asked.length = 0;
+  for (const request of [CHANGES["DMs on"], CHANGES["DMs off"], ["DELETE", "/api/me"]]) {
+    const { status, body } = await s.sam(...request);
+    assert.deepEqual([status, body.message], [503, PENDING]);
+  }
+  assert.equal((await tries(s, SAM)).status, 503);
+  await s.until(Date.parse(`${OPENS}T00:00:00Z`) + 3 * DAY);
+  assert.deepEqual([s.row(), s.asked, s.sent()], [before, [], 0]);
 });
 
 test("DMs turned on after a deletion whose answer was lost stay on, and so does the account", async (t) => {
@@ -816,6 +1239,7 @@ test("DMs turned on after a deletion whose answer was lost stay on, and so does 
     return answer;
   };
   assert.equal((await sam("DELETE", "/api/me")).status, 503);
+  s.db.run("DELETE FROM leaving"); // From before we saved that.
   await ok(sam("PUT", "/api/dm", { on: true }));
   s.now += MINUTE;
   await s.office.daily();
@@ -823,366 +1247,6 @@ test("DMs turned on after a deletion whose answer was lost stay on, and so does 
   assert.equal(codes(s).length, before + 1);
   assert.ok((await ok(sam("GET", "/api/settings"))).dm);
   assert.ok(s.db.get("SELECT dm FROM people WHERE did = ?", SAM).dm);
-});
-
-// Someone asks to be deleted, and the ledger has it, but we never hear. What they
-// do next may not be heard either. `lose(kind)` is for the next change of that kind,
-// and `never(kind)` is for one that doesn't get there at all.
-async function unheard(t, { letters = false } = {}) {
-  const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
-  await ready(s);
-  const others = codes(s).length;
-  const sam = (s.sam = await s.signIn(SAM));
-  if (letters) {
-    await ok(sam("PUT", "/api/dm", { on: true }));
-    await ok(sam("PUT", "/api/reminder", { letter: LETTER, opensOn: "2027-03-01", timeZone: "UTC" }));
-  }
-  const fail = (kind, arrives) => {
-    const { ledger } = s;
-    const { ask } = ledger;
-    ledger.ask = (office, name, input) => {
-      if (name !== "record" || input[0].kind !== kind) return ask.call(ledger, office, name, input);
-      ledger.ask = ask;
-      if (arrives) ask.call(ledger, office, name, input);
-      throw new Error("Lost");
-    };
-  };
-  s.lose = (kind) => fail(kind, true);
-  s.never = (kind) => fail(kind, false);
-  // Waits before the next change of that kind gets to the ledger.
-  s.hold = (kind) => {
-    const held = {};
-    held.started = new Promise((started) => {
-      s.asking = (office, name, input) => {
-        if (name !== "record" || input[0].kind !== kind) return;
-        s.asking = undefined;
-        return new Promise((done) => { held.go = done; started(); });
-      };
-    });
-    return held;
-  };
-  s.days = async (n = 1) => { for (let i = 0; i < n; i++) { s.now += DAY; await s.office.daily(); } };
-  s.rows = () => ["people", "choices", "reminders", "deliveries", "sessions", "leaving"]
-    .flatMap((table) => s.db.all(`SELECT * FROM ${table} WHERE did = ?`, SAM).map(() => table));
-  s.joined = () => codes(s).length - others;
-  s.person = () => s.db.get("SELECT dm, delivery, email FROM people WHERE did = ?", SAM);
-  // Everything is gone, and stays gone. Then they come back, and it all works.
-  s.isGone = async (what) => {
-    for (let i = 0; i < 2; i++) {
-      assert.deepEqual([s.rows(), s.joined(), s.ledger.report().unconfirmed], [[], 0, 0], what);
-      await s.start();
-      await s.days();
-    }
-    s.env.OPEN_TO_EVERYONE = "no new people";
-    assert.equal((await tries(s, SAM)).status, 403, what);
-    s.env.OPEN_TO_EVERYONE = "yes";
-    const back = await s.signIn(SAM);
-    await ok(back("PUT", "/api/dm", { on: true }));
-    const day = new Date(s.now + 2 * DAY).toISOString().slice(0, 10);
-    // As the page does it: after a deletion, it reads the letter and asks again.
-    const letter = { letter: "3kabcdefghij3", opensOn: day, timeZone: "UTC" };
-    const { status, body } = await back("PUT", "/api/reminder", letter);
-    if (status !== 200) await ok(back("PUT", "/api/reminder", { ...letter, version: body.version }));
-    const before = s.internet.dms.length;
-    await s.until(s.now + 4 * DAY);
-    assert.equal(s.internet.dms.length, before + 1, `${what}: a reminder after coming back`);
-  };
-  s.lose("account");
-  assert.equal((await sam("DELETE", "/api/me")).status, 503);
-  return s;
-}
-const OFF = { dm: ["PUT", "/api/dm", { on: false }], delivery: ["PUT", "/api/delivery", { on: false }] };
-
-test("someone who turns something off after a deletion we didn't hear about is still deleted", async (t) => {
-  for (const letters of [false, true])
-    for (const kind of ["dm", "delivery"])
-      for (const lost of [false, true])
-        for (const again of [false, true]) {
-          const s = await unheard(t, { letters });
-          if (lost) s.lose(kind);
-          assert.equal((await s.sam(...OFF[kind])).status, lost ? 503 : 200);
-          if (again) { await s.start(); await s.signIn(SAM); }
-          s.now += MINUTE;
-          await s.office.daily();
-          await s.isGone(JSON.stringify({ letters, kind, lost, again }));
-        }
-});
-
-test("removing an address, or turning off or deleting a reminder, doesn't undo a deletion either", async (t) => {
-  const when = { letter: LETTER, opensOn: "2027-03-01", timeZone: "UTC" };
-  const other = { ...when, letter: "3kabcdefghij4" };
-  for (const [kind, ...request] of [
-    ["address", "DELETE", "/api/email"], ["reminder", "DELETE", "/api/reminder", { letter: LETTER }], ["reminder", "PUT", "/api/reminder/on", { ...when, on: false }],
-    ["reminder", "PUT", "/api/reminder/on", { ...other, on: false }], ["reminder", "DELETE", "/api/reminder", { letter: other.letter }]])
-    for (const lost of [false, true]) {
-      const s = await unheard(t, { letters: true });
-      if (lost) s.lose(kind);
-      assert.equal((await s.sam(...request)).status, lost ? 503 : 200);
-      await s.days();
-      // The ledger can have an "off" for a letter we never knew. The second deletion covers it.
-      await s.isGone(JSON.stringify([...request, lost]));
-    }
-});
-
-test("something turned on or added after a deletion keeps the account, and everything that's off stays off", async (t) => {
-  const day = "2027-01-20";
-  for (const lost of [false, true])
-    // The daily job can hear about them in either order, a day apart.
-    for (const hidden of [null, "account", "delivery"]) {
-      const s = await unheard(t);
-      await ok(s.sam("PUT", "/api/dm", { on: true }));
-      await ok(s.sam("PUT", "/api/reminder", { letter: LETTER, opensOn: day, timeZone: "UTC" }));
-      if (lost) s.lose("delivery");
-      assert.equal((await s.sam(...OFF.delivery)).status, lost ? 503 : 200);
-      if (hidden) {
-        const { ledger } = s;
-        const { ask } = ledger;
-        ledger.ask = async (office, name, input) => {
-          const all = await ask.call(ledger, office, name, input);
-          if (name !== "lookAll") return all;
-          return { ...all, answer: (await all.answer).map((entry, n) => (input[0][n].did === SAM && input[0][n].kind === hidden ? null : entry)) };
-        };
-        s.now += MINUTE;
-        await s.office.daily();
-        ledger.ask = ask;
-      }
-      await s.start();
-      await s.days(2);
-      const what = JSON.stringify({ lost, hidden });
-      assert.deepEqual({ ...s.person() }, { dm: 1, delivery: 0, email: null }, what);
-      assert.deepEqual([s.joined(), s.rows().includes("leaving"), s.ledger.report().unconfirmed], [1, false, 0], what);
-      const before = s.internet.dms.length;
-      await s.until(Date.parse(`${day}T00:00:00Z`) + 3 * DAY);
-      assert.equal(s.internet.dms.length, before, what);
-    }
-  // Off, and then on again.
-  for (const kind of ["dm", "delivery"]) {
-    const s = await unheard(t);
-    await ok(s.sam(...OFF[kind]));
-    await ok(s.sam("PUT", OFF[kind][1], { on: true }));
-    await s.days(2);
-    assert.deepEqual([s.person()[kind], s.joined(), s.rows().includes("leaving")], [1, 1, false]);
-  }
-});
-
-test("a deletion that never got to the ledger still didn't happen if something was turned off after it", async (t) => {
-  const s = await notHeard(t);
-  await ok((await s.signIn(SAM))(...OFF.delivery));
-  await s.days(8);
-  assert.deepEqual([s.leaving(), codes(s).length, s.db.get("SELECT delivery FROM people").delivery], [0, 1, 0]);
-});
-
-test("the second deletion: something turned off while it's being saved goes the next day", async (t) => {
-  for (const kind of ["dm", "delivery"])
-    for (const lost of [false, true]) {
-      const s = await unheard(t);
-      await ok(s.sam(...OFF.dm));
-      const held = s.hold("account");
-      s.now += MINUTE;
-      const daily = s.office.daily();
-      await held.started;
-      const back = await s.signIn(SAM);
-      if (lost) s.lose(kind);
-      assert.equal((await back(...OFF[kind])).status, lost ? 503 : 200);
-      held.go();
-      await daily;
-      await s.days(2);
-      await s.isGone(JSON.stringify({ kind, lost }));
-    }
-});
-
-test("the second deletion is tried again until it's done, unless they've turned something on", async (t) => {
-  const begin = async (fail) => {
-    const s = await unheard(t);
-    await ok(s.sam(...OFF.delivery));
-    s[fail]("account");
-    s.now += MINUTE;
-    await s.office.daily().catch(() => {});
-    assert.deepEqual(s.db.all("SELECT step FROM leaving").map(({ step }) => step), ["finishing"]);
-    s.version = () => ({ ...s.db.get("SELECT restore, count FROM leaving") });
-    await s.start();
-    return s;
-  };
-  for (const fail of ["lose", "never"]) {
-    const s = await begin(fail);
-    await s.days();
-    await s.isGone(fail);
-
-    const off = await begin(fail);
-    await ok((await off.signIn(SAM))(...OFF.dm));
-    await off.days(3);
-    await off.isGone(`${fail}, then off`);
-
-    const on = await begin(fail);
-    await ok((await on.signIn(SAM))("PUT", "/api/dm", { on: true }));
-    await on.days(2);
-    assert.deepEqual([on.person().dm, on.joined(), on.rows().includes("leaving")], [1, 1, false], fail);
-
-    // The same one again, except after a restore.
-    const same = await begin(fail);
-    const asked = [];
-    same.asking = (office, name, input) => { if (name === "record") asked.push(input[0].version); };
-    const { restore, count } = same.version();
-    await same.days();
-    assert.deepEqual(asked, [[restore, count]]);
-
-    const restored = await begin(fail);
-    restored.ledgerDb.run("UPDATE state SET restore = 2");
-    restored.db.run("UPDATE office SET restore = 2");
-    await restored.start();
-    await restored.days(2);
-    assert.deepEqual([restored.rows(), restored.joined()], [[], 0], `${fail}, then a restore`);
-  }
-  // The week we look for a first deletion doesn't end this one.
-  const s = await begin("never");
-  s.broken.ledger = true;
-  for (let i = 0; i < 9; i++) { s.now += DAY; await s.office.daily().catch(() => {}); }
-  assert.deepEqual(s.db.all("SELECT step FROM leaving").map(({ step }) => step), ["finishing"]);
-  s.broken.ledger = false;
-  await s.start();
-  await s.days();
-  await s.isGone("after nine days");
-});
-
-test("they ask to be deleted again while the second deletion is being saved", async (t) => {
-  for (const fail of [null, "lose", "never"]) {
-    const s = await unheard(t);
-    await ok(s.sam(...OFF.dm));
-    const held = s.hold("account");
-    s.now += MINUTE;
-    const daily = s.office.daily();
-    await held.started;
-    const back = await s.signIn(SAM);
-    if (fail) s[fail]("account");
-    assert.equal((await back("DELETE", "/api/me")).status, fail ? 503 : 200);
-    held.go();
-    await daily;
-    if (fail) assert.ok(s.rows().includes("leaving"), "the newer one isn't done yet");
-    await s.days(2);
-    await s.isGone(`${fail}`);
-  }
-});
-
-test("DMs turned on just before the second deletion stay on, even if the answer is lost", async (t) => {
-  for (const fail of ["lose", "never"])
-    for (const at of [1, 2]) {
-      const s = await unheard(t);
-      await ok(s.sam(...OFF.delivery));
-      let looks = 0;
-      let problem;
-      s.now += MINUTE;
-      s.asking = async (office, name) => {
-        if (name !== "lookAll" || ++looks !== at) return;
-        try {
-          const back = await s.signIn(SAM);
-          s[fail]("dm");
-          assert.equal((await back("PUT", "/api/dm", { on: true })).status, 503);
-        } catch (error) { problem = error; }
-      };
-      await s.office.daily();
-      assert.ifError(problem);
-      assert.ok(looks >= at);
-      // If the ledger never got it, it's turned off, as they were told.
-      assert.equal(s.person().dm, 1);
-      await s.days(2);
-      if (fail === "lose") assert.deepEqual([s.person().dm, s.person().delivery, s.joined(), s.rows().includes("leaving")], [1, 0, 1, false]);
-      else await s.isGone(`${at}`);
-    }
-});
-
-test("while an address is about to be refused, the second deletion waits", async (t) => {
-  const s = await refusedAddress(t, "switches", { early: true });
-  await ok(s.sam(...OFF.dm));
-  await s.office.daily();
-  assert.equal(s.db.all("SELECT 1 FROM leaving").length, 1);
-  await s.finish();
-  await s.office.daily();
-  for (const table of ["people", "choices", "sessions", "leaving"]) assert.deepEqual(s.db.all(`SELECT * FROM ${table} WHERE did = ?`, SAM), [], table);
-  assert.equal(s.joined(), 0);
-});
-
-test("an address that was refused doesn't finish a deletion that never happened", async (t) => {
-  const s = await setup(t, { env: { OPEN_TO_EVERYONE: "yes" } });
-  await ready(s);
-  const before = codes(s).length;
-  const sam = await s.signIn(SAM);
-  let go;
-  const waiting = new Promise((started) => {
-    s.asking = (office, name, input) => {
-      if (name !== "record") return;
-      if (input[0].kind === "account") throw new Error("No answer");
-      if (input[0].kind === "address") return new Promise((done) => { go = done; started(); });
-    };
-  });
-  const asked = sam("PUT", "/api/email", { email: "sam@example.com" });
-  await waiting;
-  assert.equal((await sam("DELETE", "/api/me")).status, 503);
-  s.asking = undefined;
-  go();
-  assert.equal((await asked).status, 409);
-  for (let i = 0; i < 8; i++) { s.now += DAY; await s.office.daily(); }
-  assert.deepEqual([s.db.all("SELECT 1 FROM leaving").length, codes(s).length], [0, before + 1]);
-});
-
-test("the second deletion waits if the ledger has something newer, or they've just asked to be deleted again", async (t) => {
-  // Something that's on, and that only the ledger has.
-  const s = await unheard(t);
-  await ok(s.sam(...OFF.delivery));
-  let looks = 0;
-  const version = [];
-  s.asking = (office, name) => {
-    if (name !== "lookAll" || ++looks !== 2) return;
-    const { restore, count } = s.db.get("UPDATE office SET count = count + 1 RETURNING restore, count");
-    version.push(restore, count);
-    assert.equal(s.ledger.record({ did: SAM, kind: "dm", value: "on", version }).saved, true);
-  };
-  s.now += MINUTE;
-  await s.office.daily();
-  assert.equal(version.length, 2);
-  await s.days();
-  assert.deepEqual([s.person().dm, s.person().delivery, s.rows().includes("leaving")], [1, 0, false]);
-
-  const again = await unheard(t);
-  await ok(again.sam(...OFF.dm));
-  const back = [];
-  const deletions = [];
-  looks = 0;
-  again.asking = async (office, name, input) => {
-    if (name === "record" && input[0].kind === "account") deletions.push(input[0].version);
-    if (name !== "lookAll" || ++looks !== 2) return;
-    const sam = await again.signIn(SAM);
-    again.never("account");
-    back.push((await sam("DELETE", "/api/me")).status);
-  };
-  again.now += MINUTE;
-  await again.office.daily();
-  const row = again.db.get("SELECT restore, count FROM leaving");
-  assert.deepEqual([back, deletions], [[503], [[row.restore, row.count]]], "only the one they asked for was sent");
-  await again.days(2);
-  await again.isGone("asked again");
-});
-
-test("turning something off and deleting the account at the same time leaves nothing", async (t) => {
-  // While a deletion is being saved, anything else is refused.
-  const s = await unheard(t);
-  const held = s.hold("account");
-  const deletion = s.sam("DELETE", "/api/me");
-  await held.started;
-  assert.equal((await s.sam(...OFF.dm)).status, 409);
-  held.go();
-  await ok(deletion);
-  await s.days();
-  await s.isGone("off after the deletion");
-
-  const first = await unheard(t);
-  const off = first.hold("dm");
-  const turningOff = first.sam(...OFF.dm);
-  await off.started;
-  await ok(first.sam("DELETE", "/api/me"));
-  off.go();
-  await turningOff;
-  await first.days();
-  await first.isGone("off before the deletion");
 });
 
 test("a sign-in that's waiting when the daily job finishes a deletion doesn't add them back", async (t) => {
@@ -1330,8 +1394,9 @@ test("a deletion the daily job finishes removes them too, unless they've chosen 
       return answer;
     };
     assert.equal((await sam("DELETE", "/api/me")).status, 503);
+    s.db.run("DELETE FROM leaving"); // From before we saved that.
     assert.equal(codes(s).length, 1);
-    if (back) await ok(sam("PUT", "/api/delivery", { on: true }));
+    if (back) await ok(sam("PUT", "/api/delivery", { on: false }));
     // Opened after the deletion was asked for. It ends with the rest.
     const open = await s.signIn(SAM);
     s.now += MINUTE;

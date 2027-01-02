@@ -147,9 +147,10 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
       ...(guide.online && { agentPage: true }),
     }),
     "PUT /api/delivery": (did, { on }) => reminders.setDelivery(did, on),
+    // Their sign-ins end in the same step: see `deleted` in reminders.js. Ending them
+    // here could end a new one.
     "DELETE /api/me": async (did) => {
       await reminders.forget(did);
-      signIn.forget?.(did);
       return {};
     },
     // Says only that a letter was sealed in the browser. Not which one.
@@ -210,6 +211,8 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     };
     return turnsOn[route] || [];
   };
+  // What works before a deletion is finished. Signing out does too.
+  const LEAVING_CAN = ["GET /api/settings", "GET /api/reminders", "DELETE /api/me"];
   const changedMeanwhile = () =>
     Object.assign(new Error("Your settings changed while this was on its way. Try again."), { status: 409 });
   // The switch for agents isn't connected to anything yet.
@@ -218,7 +221,7 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     "GET /api/admin": async (did) => ({
       totals: reminders.totals(), tests: reminders.tests(did), pretend: reminders.pretends,
       switches: Object.fromEntries(Object.entries(await reminders.switches()).filter(([name]) => hasSwitch(name))),
-      waits: reminders.waits(), unfinished: reminders.unfinished(),
+      waits: reminders.waits(), unfinished: reminders.unfinished(), leaving: reminders.leaving(),
       ...(opening && { opening: opening() }),
       ...(dmAccount && { dmAccount: { did: dmAccount.did, ...dmAccount.status() } }),
     }),
@@ -308,9 +311,15 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
         if (route !== "GET /api/settings" && !turnsOff(request.method, path, input)) signIn.mayUse?.(did);
         // Before checking a proof, because that asks another server.
         await limits?.account(did, request.method, path, input);
-        await signIn.prove?.(request, did, path, input);
-        if (route !== "DELETE /api/me" && undone(...undoneBy(route, input)))
+        // Someone who asked to be deleted, and it isn't done yet. That comes first.
+        const isFine = LEAVING_CAN.includes(route);
+        if (!isFine && (await reminders.finishLeaving(did))) {
+          signIn.caller(request, true); // They're signed out now.
           throw changedMeanwhile();
+        }
+        await signIn.prove?.(request, did, path, input);
+        if (isFine) signIn.caller(request, true); // Maybe deleted meanwhile.
+        else if (undone(...undoneBy(route, input))) throw changedMeanwhile();
         return routes[route](did, input);
       }));
     }

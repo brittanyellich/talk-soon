@@ -404,13 +404,13 @@ test("a deletion the daily job finishes counts after every later wait too", asyn
     await s.write();
     await s.api("PUT", "/api/email", { email: "old@example.com" });
     s.db.run("UPDATE people SET confirmed = 1, token = NULL, token_ends = NULL");
-    s.loses = "record";
-    await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
-    s.loses = undefined;
     const before = s.senders.outbox().length;
     const { asking, go } = await begin(s);
     const told = s.senders.outbox().length - before;
-    assert.equal(told, what.startsWith("sending the link") ? 1 : 0, what); // The old address, before the deletion was done.
+    assert.equal(told, what.startsWith("sending the link") ? 1 : 0, what); // The old address, before they asked to be deleted.
+    s.loses = "record";
+    await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
+    s.loses = undefined;
     await s.reminders.settleChanges();
     assert.deepEqual(s.db.all("SELECT * FROM reminders"), [], what);
     // The agent's letter is in their own account by now, so it isn't refused. They
@@ -444,6 +444,7 @@ test("what someone chooses after an address is refused like that stays", async (
     s.loses = "record";
     await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
     s.loses = undefined;
+    s.db.run("DELETE FROM leaving"); // From before we saved that.
     const held = hold(s, ({ kind }) => kind === "address");
     const asking = s.api("PUT", "/api/email", { email: "robin@example.com" });
     asking.catch(() => {});
@@ -493,6 +494,7 @@ test("what someone chooses while the daily job is busy with someone else stays",
     s.loses = "record";
     for (const did of people) await assert.rejects(as(did)("DELETE", "/api/me"), { status: 503 });
     s.loses = undefined;
+    s.db.run("DELETE FROM leaving"); // From before we saved that.
     const held = [];
     for (const did of people) {
       const one = hold(s, (change) => change.kind === "address");
@@ -530,6 +532,7 @@ test("turning DMs on after a deletion that failed stays, even if it's finished m
   s.loses = "record";
   await assert.rejects(s.api("DELETE", "/api/me"), { status: 503 });
   s.loses = undefined;
+  s.db.run("DELETE FROM leaving"); // From before we saved that.
   const held = hold(s, ({ kind }) => kind === "dm");
   const asking = s.api("PUT", "/api/dm", { on: true });
   await held.started;
@@ -547,10 +550,10 @@ test("two deletions at once: nothing gets in until both are done", async (t) => 
   const first = s.api("DELETE", "/api/me");
   await held.started;
   s.hold = undefined;
-  await s.api("DELETE", "/api/me");
+  const second = s.api("DELETE", "/api/me"); // It waits for the first.
   await assert.rejects(s.api("PUT", "/api/dm", { on: true }), { status: 409 });
   held.go();
-  await first;
+  await Promise.all([first, second]);
   assert.equal((await s.api("PUT", "/api/dm", { on: true })).dm, true);
 });
 
@@ -675,34 +678,23 @@ test("a date that's about to be saved, after turning a reminder on, counts too",
   assert.deepEqual(await s.have(), [july]);
 });
 
-test("a move from before an account was deleted can't win after they come back", async (t) => {
-  for (const heard of [true, false]) {
-    const s = await start(t);
-    const letter = await s.write();
-    const leaving = hold(s, ({ kind }) => kind === "account");
-    const left = s.api("DELETE", "/api/me");
-    await leaving.started;
-    // Asked for after the deletion, so the deletion doesn't end it. The site
-    // refuses that by now, so this goes around it.
-    const held = hold(s, isJuly);
-    if (!heard) s.hold = undefined, s.loses = "record";
-    const moved = await s.letters.changeDate(letter.key, { opensOn: july, timeZone: zone, now: s.now });
-    const moving = askForReminder(moved, {
-      ask: ({ version = null, ...when }) => s.reminders.set(robin, letter.key, when, version), read: () => s.letters.envelope(letter.key) });
-    if (heard) await held.started;
-    else await assert.rejects(moving, { status: 503 });
-    s.loses = undefined;
-    leaving.go();
-    await left;
-    s.hold = undefined;
-    await s.api("PUT", "/api/dm", { on: true });
-    await s.move(letter, august);
-    held.go();
-    if (heard) await moving;
-    s.now += 24 * HOUR;
-    await s.reminders.settleChanges();
-    assert.deepEqual(await s.have(), [august], `${heard}`);
-  }
+test("a move asked for while an account is being deleted is refused, and the letter can move after they come back", async (t) => {
+  const s = await start(t);
+  const letter = await s.write();
+  const leaving = hold(s, ({ kind }) => kind === "account");
+  const left = s.api("DELETE", "/api/me");
+  await leaving.started;
+  const moved = await s.letters.changeDate(letter.key, { opensOn: july, timeZone: zone, now: s.now });
+  // The site refuses this anyway, so it goes around it.
+  await assert.rejects(s.reminders.set(robin, letter.key, { opensOn: moved.opensOn, timeZone: zone }, null), { status: 409 });
+  leaving.go();
+  await left;
+  s.hold = undefined;
+  await s.api("PUT", "/api/dm", { on: true });
+  await s.move(letter, august);
+  s.now += 24 * HOUR;
+  await s.reminders.settleChanges();
+  assert.deepEqual(await s.have(), [august]);
 });
 
 test("an account ID is only kept until the ledger has answered about its deletion", async (t) => {
