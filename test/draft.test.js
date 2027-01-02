@@ -276,6 +276,31 @@ test("a letter that can't be read for a moment isn't deleted", () => {
   assert.equal(b.saved().text, "Dear me, and more");
 });
 
+test("a tab that can't look never saves over what may be there", () => {
+  for (const kind of [undefined, PAST]) {
+    const b = browser();
+    const open = () => createDrafts({ now: () => b.now, storage: () => b.storage, kind });
+    const [one, two] = [open(), open()];
+    const first = { ...newDraft(kind), text: "original" };
+    const second = { ...newDraft(kind), text: "replacement" };
+    one.save(robin, first);
+    const { getItem, setItem } = b.storage;
+    let writes = 0;
+    b.storage.getItem = () => { throw new Error("Busy"); };
+    b.storage.setItem = (...args) => { writes++; setItem(...args); };
+    two.save(robin, second);
+    assert.equal(two.isSaved(robin, second), false);
+    assert.equal(writes, 0);
+    b.storage.getItem = getItem;
+    assert.equal(two.isSaved(robin, second), false);
+    assert.equal(open().find(robin).text, "original");
+    // With nothing there, the next thing they type is saved.
+    one.removeLetter(first.id);
+    two.save(robin, second);
+    assert.ok(two.isSaved(robin, second));
+  }
+});
+
 test("any part that isn't saved counts", () => {
   const b = browser();
   const tab = b.tab();
@@ -337,7 +362,7 @@ test("the page deletes it at the right moment", () => {
   inOrder(write, "const sealing = seal();", "person.sealing = sealing.catch(", "await sealing;", "askForReminder(");
   // Coming back to Write while it's being sealed waits to hear how that went.
   inOrder(write, "await person.sealing;", "drafts.find(", 'await api("GET", "/api/settings");', "await person.sealing;", "const draft = person.draft;");
-  inOrder(part("function deletePage(", "\n}\n"), 'await api("DELETE", "/api/me")', "drafts.remove();", "pastDrafts.remove();", "await");
+  inOrder(part("function deletePage(", "\n}\n"), 'await api("DELETE", "/api/me")', "person.draft = newDraft();", "person.pastDraft = newDraft(PAST);", "drafts.remove();", "pastDrafts.remove();", "await");
   // A past letter goes once it's in their account, and stays if it couldn't be added.
   const addPast = part("  const add = async", "\n  };\n");
   inOrder(addPast, "lock(true);", "await letters.addPast(words);", "pastDrafts.removeLetter(draft.id);", "newDraft(PAST)", "catch", "lock(false);", "throw error;");

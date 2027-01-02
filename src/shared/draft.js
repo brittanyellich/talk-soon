@@ -44,13 +44,14 @@ export function createDrafts({ storage, now, kind = NEW }) {
     // Tabs can disagree by a moment, and clocks get corrected.
     kept.at - now() <= DAY;
   // Deletes anything too old, dated far ahead or unreadable. `saved` is exactly
-  // what was read. Reading it again could find another tab's newer words.
+  // what was read. Reading it again could find another tab's newer words. Null
+  // means there's nothing there, and undefined means we couldn't look.
   function read() {
     let saved, kept;
     try {
       saved = storage().getItem(kind.key);
     } catch {
-      return null; // Blocked. If there's a letter there, it stays.
+      return undefined; // Blocked. There may be a letter there, so it stays.
     }
     if (saved == null) return null;
     try {
@@ -95,6 +96,7 @@ export function createDrafts({ storage, now, kind = NEW }) {
     save(did, draft) {
       const { id } = draft;
       const kept = read();
+      if (kept === undefined) return;
       if (kept ? kept.id !== id || kept.did !== did || !isLatest(kept) : seen.has(id)) return;
       try {
         const saving = JSON.stringify({ did, ...parts(draft), at: now() });

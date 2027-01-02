@@ -1143,6 +1143,7 @@ function deletePage(person) {
         throw problem;
       });
       person.draft = newDraft();
+      person.pastDraft = newDraft(PAST);
       drafts.remove();
       pastDrafts.remove();
       if (!too.checked)
