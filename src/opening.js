@@ -74,15 +74,19 @@ export function createOpening({ db, now, people, emails, setting = () => undefin
     canReach: (channel, to, did) =>
       listed(channel, to) || (["dm", "email"].includes(channel) && typeof to === "string" && isLetIn(did)),
     // Follows one sign-in while it waits. `gone` is set if that account is deleted
-    // meanwhile, because then it mustn't be added back.
+    // meanwhile, and `asked` if they ask for it, because then it mustn't be added back.
     async arrive(work) {
-      const one = { did: null, gone: false };
+      const one = { did: null, gone: false, asked: false };
       arriving.add(one);
       try {
         return await work(one);
       } finally {
         arriving.delete(one);
       }
+    },
+    // They've asked for that, and it may take a while.
+    leaves(did) {
+      for (const one of arriving) if (one.did === did) one.asked = true;
     },
     leave(did) {
       for (const one of arriving) if (one.did === did) one.gone = true;

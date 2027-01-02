@@ -33,7 +33,7 @@ async function setup(t, { ledger } = {}) {
   };
   const db = openDatabase();
   const clock = { now: () => now };
-  const reminders = createReminders({ startOn: true, ledger: ledger ?? openLocalLedger({ now: clock.now }).ledger, db, now: clock.now, senders: createFakeSenders({ people: [], now: clock.now }), appUrl: "http://127.0.0.1:1" });
+  const reminders = createReminders({ startOn: true, deleted: (did) => sessions.closeAll(did), ledger: ledger ?? openLocalLedger({ now: clock.now }).ledger, db, now: clock.now, senders: createFakeSenders({ people: [], now: clock.now }), appUrl: "http://127.0.0.1:1" });
   const sessions = createSessions({ db, now: clock.now, service: SERVICE, identity });
   let id = 0;
   const token = (did = ROBIN, change = {}, { key = keys[did], head } = {}) => {

@@ -143,13 +143,13 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
   return {
     ask,
     ready,
+    // For a change that has to be saved here in the same step. Only after ready().
+    next,
     get,
     change,
     // The versions of changes to one letter that are still on their way. Deleting
     // the account changes them all.
     onTheirWay: (did, item) => [...going].filter((other) => other.did === did && (other.item === item || other.kind === "account")).map(({ version }) => version),
-    // Whether someone has a change on its way that's newer than this.
-    isChanging: (did, version) => [...going].some((other) => other.did === did && compareVersions(other.version, version) > 0),
     // Notes that a letter changed in a way the ledger doesn't have, or may not. It
     // isn't anyone's choice: it only makes an older request read the letter again.
     // The ledger never hears of it, and it's forgotten like a deletion. With no
@@ -201,29 +201,35 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     // `things` lists everything here the ledger could know about. `missing`
     // lists what's on without a version, which only an older database has.
     // `settle` makes one of those changes.
-    async repair({ things, missing, settle }) {
+    // Someone whose account is being deleted is left out: `isLeaving(did)`. What we
+    // read before a deletion was done doesn't count any more: `deletionsOf(did)` is
+    // different then. Nor does anything older than one: `isDeleted(did, version)`.
+    async repair({ things, missing, settle, isLeaving = () => false, deletionsOf = () => 0, isDeleted = () => false }) {
       await ready();
       await confirm();
       for (const row of db.all("SELECT * FROM choices WHERE noted = 0 AND saved <= ?", now() - UNFINISHED_AFTER)) {
+        if (isLeaving(row.did)) continue;
         const item = row.item || undefined;
         // Maybe only the answer was lost.
         const entry = await ask("look", about({ ...row, item }));
         // The person may have changed it while we were asking.
         const still = get(row.did, item, row.kind);
-        if (!still || still.noted || compareVersions(versionOf(still), versionOf(row)) !== 0) continue;
+        if (!still || still.noted || isLeaving(row.did) || compareVersions(versionOf(still), versionOf(row)) !== 0) continue;
         if (entry && compareVersions(entry.version, versionOf(row)) === 0) note({ ...row, item, version: versionOf(row) });
         else await change({ ...about({ ...row, item }), value: "off", version: next(), apply: settle({ did: row.did, item, kind: row.kind, value: "off" }) });
       }
-      for (const thing of missing()) if (!get(thing.did, thing.item, thing.kind)) await change({ ...thing, version: next(), apply: settle(thing) });
+      for (const thing of missing()) if (!isLeaving(thing.did) && !get(thing.did, thing.item, thing.kind)) await change({ ...thing, version: next(), apply: settle(thing) });
       // Once everything is confirmed, they agree.
       if ((await ask("report")).unconfirmed) {
-        const list = things();
+        const list = things().filter(({ did }) => !isLeaving(did));
         for (let i = 0; i < list.length; i += AT_ONCE) {
           const some = list.slice(i, i + AT_ONCE);
+          const before = some.map(({ did }) => deletionsOf(did));
           const entries = await ask("lookAll", some.map(about));
           some.forEach(({ did, item, kind }, n) => {
             const entry = entries[n];
             const here = get(did, item, kind);
+            if (isLeaving(did) || deletionsOf(did) !== before[n] || (entry && isDeleted(did, entry.version))) return;
             if (!entry || entry.version[0] !== db.get("SELECT restore FROM office").restore || (here && compareVersions(versionOf(here), entry.version) >= 0)) return;
             const { value, version } = entry;
             save({ did, item, kind, value, version, apply: settle({ did, item, kind, value }) }, true);
