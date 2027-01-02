@@ -686,7 +686,7 @@ async function writePage(person, choice) {
   // Finds out now, not after writing, if Spaces won't work.
   const already = await letters.list();
   const settings = await api("GET", "/api/settings");
-  const text = letterBox(person.draft.text, (value) => (person.draft.text = value), { placeholder: "Dear future me…" });
+  const text = letterBox(person.draft.text, (value) => (person.draft.text = value), { placeholder: "Dear future me…", "aria-describedby": "not-saved" });
   const date = datePicker({ ...person.draft, onchange: (picked) => Object.assign(person.draft, picked) });
   // Suggest a DM for a first letter. Someone coming back after deleting their
   // account has letters but no choices, so theirs stay off until they choose.
@@ -726,6 +726,7 @@ async function writePage(person, choice) {
         // What they've written so far is still here when they come back.
         el("a", { href: "#/about/privacy" }, "Who can read my letters?")),
       text,
+      el("p", { class: "soft", id: "not-saved" }, "Not saved until you seal it."),
       date.node, how.node,
       canRemind && settings.delivery && el("p", { class: "soft" }, "This applies to all your letters. Reminders never include what you wrote."),
       error,
