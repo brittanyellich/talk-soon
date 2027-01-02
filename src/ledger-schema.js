@@ -39,4 +39,27 @@ export const LEDGER_STEPS = [
    ALTER TABLE state ADD COLUMN office TEXT;`,
   `-- Goes up with every change, so an older one that arrives late is ignored.
    ALTER TABLE switches ADD COLUMN number INTEGER NOT NULL DEFAULT 0;`,
+  `-- One row for each restore of the office. Nothing here is about a person, apart
+   -- from \`pending\`, which is emptied before the office is replaced.
+   --   restore      the restore number it gives out
+   --   id           the one-time ID it was started with
+   --   back_to      the time to go back to, or blank to undo the one in \`undoes\`
+   --   phase        how far it is. See restore.js
+   --   target       the recovery point to go back to
+   --   way_back     the one to go to if this has to be undone
+   --   just_before  the one Cloudflare gives for the same thing, if we heard it
+   --   asked_by     which running copy of the office is about to ask for it
+   --   back_since   when the restored office was first seen
+   --   done_to      the last person whose choices were put back or checked
+   CREATE TABLE restores (
+     restore INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, back_to INTEGER,
+     undoes INTEGER, phase TEXT NOT NULL, started INTEGER NOT NULL,
+     pending TEXT, target TEXT, way_back TEXT, way_back_since INTEGER,
+     just_before TEXT, asked_by TEXT, back_since INTEGER, done_to TEXT,
+     finished INTEGER) STRICT;
+   -- For a letter that was turned off or deleted, when a restored office doesn't
+   -- know that letter. It's kept until then, or until it's been put back.
+   ALTER TABLE entries ADD COLUMN keep_until INTEGER;
+   -- Nothing can be sent before this. It's a day after a restore.
+   ALTER TABLE state ADD COLUMN sending_from INTEGER NOT NULL DEFAULT 0;`,
 ];

@@ -4,6 +4,7 @@ import { createChoices } from "./choices.js";
 import * as emails from "./emails.js";
 import { compareVersions, SWITCHES } from "./ledger.js";
 import { MOST_WAITING, countConfirmation, countNote, countedNow, createSendLimits, tidyConfirmations } from "./limits.js";
+import { createPutBack } from "./put-back.js";
 import { prepareSchema } from "./schema.js";
 import { isDate, isTimeZone, localDate, nudgeAt } from "./shared/dates.js";
 import { createSwitches } from "./switches.js";
@@ -231,6 +232,7 @@ export function createReminders({
   // request. Without this, one from before could get a newer version than the
   // deletion, and leave something behind.
   const versionsFor = async (did, get = choices.versions) => {
+    if (putBack.wasRestored()) await putBack.comeBack(did);
     const before = deletionsOf(did);
     checkLeaving(did);
     const versions = await get();
@@ -914,6 +916,11 @@ export function createReminders({
     q("UPDATE reminders SET moving = NULL WHERE did = ? AND letter = ? AND moving = ?").run(did, letter, version[1]);
     if (refused) throw full();
   };
+  const putBack = createPutBack({
+    q, together, now, choices,
+    inside: { makes, save, deleteOlder, notedDeletions, leavingAs, addressOf, wanted, wentOut, endOldDay, fits, countDeletion, done: DONE,
+      markDeleted: (did, version) => choices.mark(deletedAs(did), "", version) },
+  });
   // Straight away, before the ledger knows: whatever is on its way out isn't
   // tried again, even if the same thing is turned back on a moment later.
   const stopSending = (did, channels) => {
@@ -1005,6 +1012,8 @@ export function createReminders({
     // done now. Throws if it can't be done yet. A change doesn't wait for someone who
     // is asking to be deleted right now: that refuses it. Signing in does.
     async finishLeaving(did, wait = false) {
+      // Before they see their settings. `wait` is for signing in.
+      if (wait && putBack.wasRestored()) await putBack.comeBack(did);
       if (!isLeaving(did) || (!wait && deleting.has(did))) return false;
       if (!(await finishDeletion(did))) throw stillLeaving();
       return true;
@@ -1342,6 +1351,7 @@ export function createReminders({
       checkLetter(letter);
       if (!isDate(opensOn) || !isTimeZone(timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
+      if (putBack.wasRestored()) await putBack.comeBack(did, letter);
       const [version, dateVersion] = await versionsFor(did);
       const when = { opensOn, timeZone };
       const old = q("SELECT * FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
@@ -1376,6 +1386,7 @@ export function createReminders({
       if (!isDate(when.opensOn) || !isTimeZone(when.timeZone))
         throw new ReminderError(400, "That date or time zone isn't valid.");
       if (!on) stopped(did, letter);
+      if (putBack.wasRestored()) await putBack.comeBack(did, letter);
       const [version, dateVersion] = await versionsFor(did);
       const old = q("SELECT test FROM reminders WHERE did = ? AND letter = ?").get(did, letter);
       if (old?.test || ((on || !old) && (!wanted(did) || nudgeAt(when) <= now()))) return;
@@ -1476,6 +1487,8 @@ export function createReminders({
            UNION ALL SELECT min(due) FROM deliveries WHERE NOT ${LEAVING} AND (status IN ('pending', 'sending')
              OR (status = 'reporting' AND outcome = 'pending')))`).get().at,
     isRestoring: choices.isRestoring,
+    // Only while the office is being restored: see restore.js.
+    restoring: { personAfter: putBack.personAfter, put: putBack.put, check: putBack.check, confirm: choices.confirm },
     start: async () => {
       await choices.ready();
       await settle();
