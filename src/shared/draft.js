@@ -12,10 +12,10 @@ export const newDraft = () => ({ id: crypto.randomUUID(), text: "", choice: "1y"
 export function createDrafts({ storage, now }) {
   // Letters this tab has seen saved, and exactly what it last saw of each. If one
   // is gone, it was sealed, cleared or deleted, maybe in another tab, so it's
-  // never saved again. If it's different, another tab has newer words.
+  // never saved again. If it's different, another tab has newer words. Null means
+  // this tab is done with it, so its words aren't kept here either.
   const seen = new Map();
-  const raw = () => storage().getItem(DRAFT);
-  const isLatest = (id) => seen.get(id) === raw();
+  const isLatest = (kept) => seen.get(kept.id) === kept.saved;
   function remove() {
     try {
       storage().removeItem(DRAFT);
@@ -28,47 +28,55 @@ export function createDrafts({ storage, now }) {
     !!kept.text.trim() && Number.isFinite(kept.at) &&
     // Tabs can disagree by a moment, and clocks get corrected.
     kept.at - now() <= DAY;
-  // Deletes anything too old, dated far ahead or unreadable.
+  // Deletes anything too old, dated far ahead or unreadable. `saved` is exactly
+  // what was read. Reading it again could find another tab's newer words.
   function read() {
-    let kept;
+    let saved, kept;
     try {
-      const saved = raw();
+      saved = storage().getItem(DRAFT);
       if (saved == null) return null;
       kept = JSON.parse(saved);
     } catch {
       // Blocked or unreadable.
     }
     if (good(kept)) {
-      if (now() - kept.at <= WEEK) return kept;
+      if (now() - kept.at <= WEEK) return { ...kept, saved };
       seen.delete(kept.id); // Only old, so it can be saved again.
     }
     remove();
     return null;
   }
 
+  // For signing out, or someone else signing in.
+  function removeAll() {
+    remove();
+    for (const id of seen.keys()) seen.set(id, null);
+  }
+
   return {
     tidy: () => void read(),
-    remove,
+    remove: removeAll,
     // For a letter that's sealed or cleared. Leaves a different letter, or newer
     // words in this one, because another tab wrote those.
     removeLetter(id) {
-      if (read()?.id === id && isLatest(id)) remove();
-      if (!seen.has(id)) seen.set(id, null);
+      const kept = read();
+      if (kept?.id === id && isLatest(kept)) remove();
+      seen.set(id, null);
     },
     // For someone who's just signed in. Another person's is deleted, not shown.
     find(did) {
       const kept = read();
       if (!kept) return null;
-      if (kept.did !== did) return remove(), null;
+      if (kept.did !== did) return removeAll(), null;
       const { id, text, choice, custom } = kept;
-      seen.set(id, raw());
+      seen.set(id, kept.saved);
       return { id, text, choice, custom };
     },
     // Only for something they just typed or picked. It never replaces another
     // letter, or newer words in this one.
     save(did, { id, text, choice, custom }) {
       const kept = read();
-      if (kept ? kept.id !== id || kept.did !== did || !isLatest(id) : seen.has(id)) return;
+      if (kept ? kept.id !== id || kept.did !== did || !isLatest(kept) : seen.has(id)) return;
       try {
         const saving = JSON.stringify({ did, id, text, choice, custom, at: now() });
         storage().setItem(DRAFT, saving);
@@ -82,7 +90,7 @@ export function createDrafts({ storage, now }) {
     isSaved(did, { id, text, choice, custom }) {
       const kept = read();
       const same = kept?.did === did && kept.id === id && kept.text === text && kept.choice === choice && (choice !== "custom" || kept.custom === custom);
-      if (same) seen.set(id, raw()); // Whichever tab saved it, this one has it all.
+      if (same) seen.set(id, kept.saved); // Whichever tab saved it, this one has it all.
       return same;
     },
   };

@@ -173,6 +173,29 @@ test("an old tab can't replace or clear newer words in the same letter", () => {
   assert.equal(b.saved().text, "Same, and more");
 });
 
+test("newer words saved by another tab during a read aren't taken for this tab's", () => {
+  const ways = [["find", (tab) => tab.find(robin)], ["isSaved", (tab, draft) => assert.ok(tab.isSaved(robin, draft))]];
+  for (const [what, look] of ways) for (const then of ["save", "removeLetter"]) {
+    const b = browser();
+    const [old, newer] = [b.tab(), b.tab()];
+    const draft = write("Hello");
+    old.save(robin, draft);
+    const more = { ...newer.find(robin), text: "Hello, and an hour more" };
+    const { getItem } = b.storage;
+    b.storage.getItem = (key) => {
+      const before = getItem(key);
+      b.storage.getItem = getItem;
+      newer.save(robin, more);
+      return before;
+    };
+    look(old, draft);
+    assert.equal(b.saved().text, more.text);
+    if (then === "save") old.save(robin, { ...draft, text: "Hello!" });
+    else old.removeLetter(draft.id);
+    assert.equal(b.saved()?.text, more.text, `${what}, then ${then}`);
+  }
+});
+
 test("a clock that's a little behind doesn't delete it", () => {
   const b = browser();
   const [one, two] = [b.tab(), b.tab()];
