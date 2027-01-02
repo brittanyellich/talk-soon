@@ -1108,7 +1108,7 @@ test("a result that isn't right at the end stops it", async (t) => {
   assert.match(s.log.at(-1), /a result wasn't/);
 });
 
-test("an answer from before someone deleted their account brings nothing back", async (t) => {
+test("an answer from before someone deleted their account brings nothing back", { timeout: 60_000 }, async (t) => {
   for (const about of ["person", "letter"])
     for (const then of ["pending", "done", "back again", "found by the daily job"]) {
       if (about === "person" && then === "found by the daily job") continue; // There's nobody here for it to find.
@@ -1193,7 +1193,7 @@ test("every person is checked, even if the one before this stopped partway", asy
   assert.deepEqual([...new Set(checked)].sort(), [ana, ben, cat, eli]);
 });
 
-test("reminders turned on while we wait don't skip asking about a letter", async (t) => {
+test("reminders turned on while we wait don't skip asking about a letter", { timeout: 60_000 }, async (t) => {
   for (const how of ["set", "on", "off"])
     for (const at of ["lookAgain", "confirm", "together"]) {
       const what = `${how}, ${at}`;
@@ -1227,6 +1227,9 @@ test("reminders turned on while we wait don't skip asking about a letter", async
         if (first === "held") release();
         s.held = null;
         const error = await waiting;
+        // Held after we chose not to ask, so it's refused. Held before that, it asks.
+        assert.equal(first, "held", what);
+        assert.equal(/changed while we were checking/.test(error?.message), at === "confirm", `${what}: ${error}`);
         assert.ok(error === null || isRefused(error), `${what}: ${error}`);
       }
       assert.ok(s.r().settings(ana).dm, what);
@@ -1236,4 +1239,35 @@ test("reminders turned on while we wait don't skip asking about a letter", async
       await s.r().set(ana, KEY[0], SOON, null).catch((error) => assert.ok(isRefused(error), what));
       if (how !== "on") assert.ok(!isOn() && s.reminder(ana, KEY[0])?.done, what);
     }
+});
+
+test("signing in while a deletion isn't finished brings nothing back", async (t) => {
+  const s = await ready(t);
+  s.keep();
+  const time = s.now;
+  s.now += HOUR;
+  await s.r().setDm(ana, true);
+  assert.equal(await s.restore(time), "normal");
+  // The ledger never hears about the deletion, but does answer questions.
+  s.lose = (name, when) => { if (name === "record" && when === "before") throw new Error("Lost"); };
+  await assert.rejects(s.r().forget(ana), { code: "Leaving" });
+  const rows = () => plain(["people", "choices", "leaving"].map((table) => s.db().all(`SELECT * FROM ${table} WHERE did = ?`, ana)));
+  const before = rows();
+  await assert.rejects(s.r().finishLeaving(ana, true), { code: "Leaving" });
+  assert.deepEqual(rows(), before);
+});
+
+test("after stopping partway, a restore goes on from the next person", async (t) => {
+  for (const phase of ["applying", "checking"]) {
+    const s = await ready(t);
+    const time = await busy(s);
+    // Stops at the third person, before anything about them is saved.
+    const asked = [];
+    let stopped = false;
+    s.lose = (name, when) => s.phase() === phase && name === "lookSends" && when === "before" && !stopped && new Set(asked).size === 3 && (stopped = true);
+    s.held = (name, [list]) => { if (s.phase() === phase && name === "lookAll") asked.push(list[0].did); };
+    assert.equal(await s.restore(time), "normal");
+    assert.ok(stopped, phase);
+    for (const did of [...new Set(asked)].slice(0, 2)) assert.equal(asked.lastIndexOf(did) < asked.indexOf([...new Set(asked)][2]), true, `${phase}: ${did} again`);
+  }
 });

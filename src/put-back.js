@@ -175,7 +175,6 @@ export function createPutBack({ q, together, now, choices, inside }) {
       const before = deletionsOf(did);
       const isOld = () => !!leavingAs(did) || deletionsOf(did) !== before;
       await choices.ready();
-      if (isOld()) return false;
       if (!q("SELECT 1 FROM people WHERE did = ?").get(did) && !["delivery", "dm"].some((kind) => choices.get(did, undefined, kind))) {
         const { entries } = await choices.ask("lookAgain", { did });
         together(() => {
@@ -184,7 +183,6 @@ export function createPutBack({ q, together, now, choices, inside }) {
             // Anything else the ledger has is newer than this. It's noted, so a page
             // from before it can't bring anything back.
             if (entry.kind === "account") choices.takeOver({ did, ...entry, apply: (version) => markDeleted(did, version) });
-            if (isDeletedSince(did, entry.version)) continue;
             // We don't have the address, and neither does the ledger.
             if (["account", "address"].includes(entry.kind)) continue;
             choices.takeOver({ did, ...entry, apply: makes[entry.kind]({ did, ...entry }) });
@@ -192,7 +190,7 @@ export function createPutBack({ q, together, now, choices, inside }) {
         });
       }
       // Without a way to be reminded, we don't keep which letters they have.
-      if (item === undefined || isOld() || !isNew(did, item) || !wanted(did)) {
+      if (item === undefined || !isNew(did, item) || !wanted(did)) {
         await choices.confirm();
         return false;
       }
