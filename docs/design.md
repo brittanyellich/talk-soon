@@ -36,7 +36,7 @@ The home page is at `#/`, and the logo opens it. Someone who's signed in and vis
 
 ## Records
 
-The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. Nothing is published under it and its DNS isn't set up. `src/shared/lexicons.js` builds these from it. Every letter has an opening date. Once people have letters, only optional fields can be added. `test/records.test.js` keeps a copy of the format and fails if it changes.
+The record prefix is `at.talksoon`, set only in `src/shared/names.js`. The domain is talksoon.at. `src/shared/lexicons.js` builds these from it, and they're published as records on the talksoon.at account. Its `_lexicon` DNS record says where to look. Every letter has an opening date. Only optional fields can be added. `test/records.test.js` keeps a copy of the format and fails if it changes.
 
 | Name | Kind | Contents |
 |---|---|---|
@@ -308,7 +308,7 @@ Until agents can connect online, the server refuses them: `/mcp` and `/api/agent
 
 `npm run real` runs the app with real sign-in in place of the pretend one, and without the test controls. Only people listed in `INVITED` can sign in. Reminders still go to a pretend outbox.
 
-**What we ask for.** Collections are listed because the Space type isn't published. Nothing can change a letter's words once it's sealed.
+**What we ask for.** Collections are listed so each one gets only the actions it needs. Nothing can change a letter's words once it's sealed.
 
 ```
 atproto
@@ -383,8 +383,9 @@ Nobody has signed in or created a Space to test this. A host can show it has no 
 ## Before anything goes online
 
 - [x] Buy talksoon.at (2026-12-31)
-- [ ] Set up its DNS
+- [x] Set up its DNS
+- [x] Publish the record types (2027-01-02)
 
-Still needed: publishing the record types, reviewing sign-in and the service token, the DM account, an email provider, and deciding how long backups keep deleted data, then saying so in the app.
+Still needed: reviewing sign-in and the service token, the DM account, an email provider, and deciding how long backups keep deleted data, then saying so in the app.
 
 A shutdown plan, because letters can wait years: tell everyone with a waiting letter first, through the reminders they chose and in the app, with time to download their letters. The letters stay in their own accounts either way. People who chose no reminders would only see it in the app, so the app says this when both are off.

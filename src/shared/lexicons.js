@@ -1,7 +1,8 @@
 import { ENVELOPE, LETTER, MAX_LETTER_BYTES, SPACE_TYPE } from "./names.js";
 
-// Nothing is published yet. Once people have letters, only new optional fields
-// can be added. Required fields, types, names, keys and lengths stay as they are.
+// These are published from the talksoon.at account, and people have letters that
+// use them. Only new optional fields can be added. Required fields, types, names,
+// keys and lengths stay as they are. A change here isn't published by itself.
 export const lexicons = [
   {
     lexicon: 1,
