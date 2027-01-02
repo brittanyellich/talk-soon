@@ -75,6 +75,9 @@ const steps = {
   async starts() {
     const page = await ask("GET", "/");
     check("the page is the one we built", page.status === 200 && page.text === readFileSync("public/index.html", "utf8"), `${page.status} ${page.text}`);
+    const plain = await ask("GET", "/privacy/?next=https://example.com");
+    check("a page's plain address goes to it", plain.status === 302 && plain.headers.location === "/#/privacy", `${plain.status} ${plain.headers.location}`);
+    for (const path of ["//example.com", "/privacy//example.com", "/%70rivacy"]) check(`${path} is nothing`, (await ask("GET", path)).status === 404);
     check("the sign-in details", (await ask("GET", "/api/sign-in")).body?.service, "missing");
     check("anyone can sign in", (await ask("POST", "/api/sign-in", { who: SAM })).status === 200);
     // The deploy looks for these two as well.
