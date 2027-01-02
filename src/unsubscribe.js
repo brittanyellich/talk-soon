@@ -12,10 +12,10 @@ const MAX_BODY = 10_000;
 // Inside the page, so that nothing else has to load. The colors match style.css.
 const STYLE = `
 :root { color-scheme: light dark; }
-body { margin: 0 auto; padding: 2rem 0; width: min(34rem, 90%); background: light-dark(#f8f4eb, #1d1b18); color: light-dark(#302920, #f0e9dc); font: 1.0625rem/1.55 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 2rem 0; width: min(34rem, 90%); background: light-dark(#f8f4eb, #1d1b18); color: light-dark(#302920, #f0e9dc); font: 1rem/1.55 system-ui, sans-serif; }
 h1, .name { font-family: Georgia, "Iowan Old Style", serif; font-weight: 600; }
 .name { color: light-dark(#99372a, #f0998c); font-size: 1.5rem; }
-h1 { font-size: 1.8rem; line-height: 1.25; margin: 2rem 0 0.75rem; }
+h1 { font-size: 1.5rem; line-height: 1.25; margin: 2rem 0 0.75rem; overflow-wrap: anywhere; }
 button { min-height: 2.75rem; padding: 0.55rem 1.1rem; border: 1px solid light-dark(#99372a, #f0998c); border-radius: 0.5rem; background: light-dark(#99372a, #f0998c); color: light-dark(#ffffff, #2a100c); font: inherit; cursor: pointer; }
 :focus-visible { outline: 3px solid light-dark(#99372a, #f0998c); outline-offset: 2px; }
 `;
