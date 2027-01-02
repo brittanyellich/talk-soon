@@ -101,7 +101,7 @@ npx workerd serve --experimental test/cloudflare/redirects.capnp
 
 - `wrangler.live.jsonc`: settings for Cloudflare. `npm run build:site` builds what's uploaded. `scripts/check-configs.js` has the rules for it and for `release-kind`
 - `scripts/deploy.js`: how a person deploys the live site. `--check` tries everything except the upload, and `--again` is for every deploy after the first
-- `scripts/deploy-action.js`: the same deploy, run by `.github/workflows/deploy.yml`. It's started by hand, and only for deploys after the first
+- `scripts/deploy-action.js`: the same deploy, run by `.github/workflows/deploy.yml`. Choosing Run workflow in GitHub deploys the newest commit on `main`. Only for deploys after the first
 - `scripts/check-token.js`: finds out whether a Cloudflare token can read the live Worker. It only reads
 
 ## Artwork and design
