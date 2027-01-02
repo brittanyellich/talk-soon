@@ -65,6 +65,8 @@ legend { padding: 0; font-weight: 600; margin-bottom: 0.5rem; }
 .check { display: flex; gap: 0.6rem; align-items: flex-start; font-weight: 400; margin: 0.6rem 0; }
 .check input { width: 1.2rem; height: 1.2rem; margin: 0.15rem 0 0; accent-color: var(--accent); flex: none; }
 .error { color: var(--accent); font-weight: 600; }
+/* Far enough below to clear the outline around the handle box. */
+#who + .soft { margin-top: .75rem; }
 /* One letter's own page, where everything lines up with its envelope. */
 .big { max-width: 24rem; margin: 0 auto 1.5rem; }
 h1:has(+ .big), .big ~ .error, .big ~ details > summary { text-align: center; }

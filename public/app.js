@@ -660,7 +660,8 @@ function signInPage() {
   const error = errorLine();
   return [
     el("h1", {}, "Sign in"),
-    el("p", {}, "Sign in with Bluesky or another atproto account. Your account host needs to support private Spaces."),
+    el("p", {}, "Sign in with Bluesky or another Atmosphere account. ",
+      el("a", { href: "https://atproto.com" }, "Learn about what the Atmosphere is here.")),
     el("p", {}, el("a", { href: "#/privacy" }, "What we keep, and how to reach us")),
     el("form", { onsubmit: act(error, async () => {
       await submit();
