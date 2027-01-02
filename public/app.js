@@ -1372,7 +1372,7 @@ async function render() {
         el("label", { for: "text" }, "Your letter isn't saved. Copy it somewhere safe before you close this page."),
         letterBox(unsaved, () => {}, { readOnly: true }),
       ] : []),
-      // Admin is closed online on most days. Loading it again shows if it is.
+      // Loading Admin again also shows if it has closed.
       el("div", { class: "actions" },
         el("button", { type: "button", onclick: onAdmin ? () => location.reload() : render }, "Try again")),
     ];

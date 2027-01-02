@@ -12,7 +12,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORKFLOW = readFileSync(join(ROOT, ".github/workflows/deploy.yml"), "utf8");
 const COMMIT = "c".repeat(40);
 const TOKEN = "made-up-token-1234";
-const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"];
+const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"];
 const good = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 
 function setup(t, { keys = KEYS, ...input } = {}) {

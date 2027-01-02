@@ -22,7 +22,7 @@ const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const EMAILS = "First@example.com, second@example.com";
 const COMMIT = "c".repeat(40);
 const VERSION = "01234567-89ab-cdef-0123-456789abcdef";
-const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"];
+const KEYS = ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"];
 const listOf = (names) => JSON.stringify(names.map((name) => ({ name, type: "secret_text" })));
 const HAS_KEYS = listOf(KEYS);
 const good = (stdout = "") => ({ code: 0, stdout, stderr: "" });
@@ -257,7 +257,7 @@ test("if the upload doesn't finish, it says so, and hides what Wrangler repeats"
   }
 });
 
-test("--again uploads the code and leaves the keys and lists alone", async (t) => {
+test("--again uploads the code and leaves the keys alone", async (t) => {
   const s = setup(t, { again: true });
   await s.deploy();
   assert.deepEqual(s.names(), ALL);
@@ -268,8 +268,8 @@ test("--again uploads the code and leaves the keys and lists alone", async (t) =
   assert.equal(input, undefined);
   assert.equal(settings.CLOUDFLARE_API_TOKEN, TOKEN);
   const text = s.shown.join("\n");
-  for (const part of [COMMIT, fingerprint(s.root), "they stay as they are", "Admin closes, because a deploy removes ADMIN_OPEN_ON"]) assert.ok(text.includes(part), part);
-  assert.ok(!/Who can sign in|Email addresses|email addresses/.test(text));
+  for (const part of [COMMIT, fingerprint(s.root), "they stay as they are", "Anyone can sign in. Admin is open, only to the account in ADMIN_DIDS."]) assert.ok(text.includes(part), part);
+  assert.ok(!/Who can sign in:|Email addresses|email addresses/.test(text));
   assert.ok(!text.includes(TOKEN));
   assert.match(s.shown.at(-1), new RegExp(`Version ID: ${VERSION}$`));
 });
@@ -449,28 +449,19 @@ test("what's uploaded is what was checked, even if something changes during the 
   }
 });
 
-test("--again leaves OPEN_TO_EVERYONE alone, and says if it's set", async (t) => {
-  const plain = { name: "ADMIN_OPEN_ON", type: "plain_text" };
-  const secret = { name: "OPEN_TO_EVERYONE", type: "secret_text" };
-  for (const [isSet, bindings, note] of [
-    [true, [plain, secret], /^OPEN_TO_EVERYONE is set\. It stays set\./m],
-    [true, undefined, /^OPEN_TO_EVERYONE is set\. It stays set\./m],
-    [false, [plain], /^OPEN_TO_EVERYONE isn't set, so only people on the invite list can sign in\.$/m],
-    [false, [], /^OPEN_TO_EVERYONE isn't set, so/m],
-    [false, undefined, /^OPEN_TO_EVERYONE isn't set as a secret\. We couldn't check if it's there as plain text\./m],
+// Nothing reads these any more. They stay, because going back a version needs some of them.
+test("--again works whether or not old settings are left over, and leaves them alone", async (t) => {
+  const old = ["INVITED_DIDS", "ALLOWED_EMAILS", "OPEN_TO_EVERYONE", "ADMIN_OPEN_ON"];
+  for (const [names, bindings] of [
+    [[], []], [[], undefined], [old, old.map((name) => ({ name, type: "secret_text" }))], [old.slice(0, 2), undefined],
+    [[], old.map((name) => ({ name, type: "plain_text" }))],
   ]) {
-    const s = setup(t, { again: true, bindings, says: { list: good(listOf(isSet ? [...KEYS, "OPEN_TO_EVERYONE"] : KEYS)) } });
+    const s = setup(t, { again: true, bindings, says: { list: good(listOf([...KEYS, ...names])) } });
     await s.deploy();
-    assert.match(s.shown.find((text) => text.includes("Ready to upload")), note);
-    assert.equal(s.shown.join("\n").match(/^.*OPEN_TO_EVERYONE/gm).length, 1);
-    assert.ok(!s.upload().args.some((arg) => /OPEN|keep/.test(arg)) && s.upload().input === undefined);
-  }
-});
-
-test("--again stops if OPEN_TO_EVERYONE would be removed", async (t) => {
-  for (const type of ["plain_text", "json"]) {
-    const { after, questions } = await refuses(t, { again: true, bindings: [{ name: "OPEN_TO_EVERYONE", type }] }, /^OPEN_TO_EVERYONE isn't saved as a Secret.*add it again as a Secret/);
-    assert.deepEqual([after, questions], [ALL.slice(0, 5), ["token hidden", "account"]]);
+    assert.deepEqual(s.names(), ALL);
+    assert.deepEqual(s.upload().args.slice(1), ["deploy", "--config", "wrangler.live.jsonc", "--no-autoconfig"]);
+    assert.equal(s.upload().input, undefined);
+    for (const name of old) assert.ok(!s.shown.join("\n").includes(name));
   }
 });
 
@@ -485,14 +476,6 @@ test("looking at the settings keeps only names and types, and only if they're cl
   for (const odd of [undefined, null, {}, [], { bindings: null }, { bindings: { a: 1 } }, { bindings: [null] }, { bindings: [...list, { name: "A" }] }, { bindings: [{ type: "plain_text" }] }, { bindings: "made-up value" }]) {
     result = odd;
     assert.deepEqual(await settings(), { status: 200, codes: [] }, JSON.stringify(odd));
-  }
-});
-
-test("--again stops if a deploy wouldn't close Admin", async (t) => {
-  for (const more of [["ADMIN_OPEN_ON"], ["FORCE_OFF", "ADMIN_OPEN_ON"]]) {
-    const { after, text } = await refuses(t, { again: true, says: { list: good(listOf([...KEYS, ...more])) } }, /^ADMIN_OPEN_ON is saved as a secret.*Delete it in Cloudflare/);
-    assert.deepEqual(after, ALL.slice(0, 5));
-    assert.ok(!text.includes("Admin closes"));
   }
 });
 

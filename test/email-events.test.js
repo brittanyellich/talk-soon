@@ -20,7 +20,7 @@ const ENV = {
   ORIGIN: "https://talksoon.at", SERVICE_DID: "did:web:talksoon.at", ADMIN_DIDS: ROBIN, DM_ACCOUNT_DID: US,
   LEDGER_KEY: "made-up key ".repeat(4), DM_SESSION_KEY: randomBytes(32).toString("base64url"),
   DM_CLIENT_KEY: JSON.stringify((await JoseKey.generate(["ES256"], "made-up")).privateJwk),
-  INVITED_DIDS: ROBIN, ALLOWED_EMAILS: ADDRESS, EMAILS_PER_DAY: "200",
+  EMAILS_PER_DAY: "200",
 };
 const complaint = (at, domain = SENDING_DOMAIN) => ({
   type: "cf.email.sending.message.complained", source: { type: "email.sending", domain },

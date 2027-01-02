@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { onlyPlain } from "../src/addresses.js";
-import { isAdminDay } from "../src/admin-day.js";
 import { createApp } from "../src/handler.js";
 import { createLimits, memoryCounters } from "../src/limits.js";
 import { openLocalLedger } from "../src/local-ledger.js";
@@ -16,11 +15,10 @@ import { createFakeSenders } from "../src/senders.js";
 const ROBIN = PEOPLE[0].did;
 const [LETTER, OTHER] = ["3kabcdefghij2", "3kabcdefghij3"];
 const NOON = Date.parse("2027-01-31T20:00:00Z");
-const DAY = "2027-01-31";
 
-// The app as it is online: closed unless today is the day in `s.openOn`.
+// The app as it is online. `s.open` can close Admin.
 async function setup(t, { senders, admins = new Set([ADMIN]), ...options } = {}) {
-  const s = { now: NOON, openOn: DAY, forceOff: undefined, db: openDatabase(), admins };
+  const s = { now: NOON, open: true, forceOff: undefined, db: openDatabase(), admins };
   const now = () => s.now;
   const { ledger } = openLocalLedger({ now });
   s.reminders = createReminders({ startOn: true, db: s.db, ledger, now, appUrl: "https://talksoon.at", canReach: () => true, keyed: (label, value) => `${label} ${value}`,
@@ -29,7 +27,7 @@ async function setup(t, { senders, admins = new Set([ADMIN]), ...options } = {})
   const answer = createApp({
     reminders: s.reminders, signIn: createPretendSignIn(PEOPLE), admins, clock: { now }, hostUrl: "https://host.example",
     read: (file) => readFile(new URL(`../${file}`, import.meta.url)), log: () => {},
-    allows: onlyPlain, adminOpen: () => isAdminDay(s.openOn, now()), ...options });
+    allows: onlyPlain, adminOpen: () => s.open, ...options });
   s.send = async (method, path, { did = ADMIN, input = {}, host = "talksoon.at", origin, body = method === "GET" ? undefined : JSON.stringify(input) } = {}) => {
     const headers = { host, ...(did && { authorization: `Pretend ${did}` }), ...(origin && { origin }) };
     const res = await answer(new Request(`https://${host}${path}`, { method, headers, body, duplex: "half" }), [host]);
@@ -45,42 +43,24 @@ async function setup(t, { senders, admins = new Set([ADMIN]), ...options } = {})
 const NOWHERE = { error: "NotFound", message: "Not found." };
 const ROUTES = [["GET", "/api/admin"], ["PUT", "/api/admin/switch"], ["POST", "/api/admin/test"], ["DELETE", "/api/admin/test"]];
 
-test("Admin's day is one exact date, in Pacific time", () => {
-  assert.equal(isAdminDay(DAY, NOON), true);
-  for (const bad of [undefined, null, "", " ", "yes", "*", "today", "2027-01-30", "2027-02-01", "2027-02-31", "2027-1-31", "01/31/2027", "20270131",
-    ` ${DAY}`, `${DAY} `, `${DAY}\n`, `${DAY},2027-02-01`, `2027-01-30,${DAY}`, `${DAY}T00:00:00Z`, `"${DAY}"`, [DAY], [DAY, DAY], { toString: () => DAY }, 20270131, NOON, true, new Date(NOON)])
-    assert.equal(isAdminDay(bad, NOON), false, JSON.stringify(bad));
-  for (const [day, from, to] of [
-    ["2027-01-31", "2027-01-31T08:00:00Z", "2027-02-01T08:00:00Z"],
-    ["2027-07-04", "2027-07-04T07:00:00Z", "2027-07-05T07:00:00Z"],
-    // The clocks change on these two, so they're 23 and 25 hours long.
-    ["2027-03-14", "2027-03-14T08:00:00Z", "2027-03-15T07:00:00Z"],
-    ["2027-11-07", "2027-11-07T07:00:00Z", "2027-11-08T08:00:00Z"],
-    ["2027-12-31", "2027-12-31T08:00:00Z", "2028-01-01T08:00:00Z"],
-  ]) {
-    const [start, end] = [Date.parse(from), Date.parse(to)];
-    assert.deepEqual([start - 1, start, end - 1, end].map((at) => isAdminDay(day, at)), [false, true, true, false], day);
-  }
-});
-
-test("on any other day, Admin looks like an address that doesn't exist", async (t) => {
+test("while it's closed, Admin looks like an address that doesn't exist", async (t) => {
   const s = await setup(t);
   const nowhere = await s.send("GET", "/api/nothing");
   assert.deepEqual([nowhere.status, nowhere.body], [404, NOWHERE]);
-  for (const openOn of [undefined, "", "2027-01-30", `${DAY},2027-02-01`]) {
-    s.openOn = openOn;
-    for (const [method, path] of [["GET", "/admin"], ...ROUTES]) assert.deepEqual(await s.send(method, path), nowhere, `${method} ${path} ${openOn}`);
+  for (const open of [undefined, false, "yes"]) {
+    s.open = open;
+    for (const [method, path] of [["GET", "/admin"], ...ROUTES]) assert.deepEqual(await s.send(method, path), nowhere, `${method} ${path} ${open}`);
     assert.equal((await s.send("GET", "/api/settings")).body.admin, undefined);
     // Nothing else depends on it.
     for (const path of ["/", "/app.js", "/api/reminders"]) assert.equal((await s.send("GET", path)).status, 200, path);
   }
-  s.openOn = DAY;
+  s.open = true;
   assert.match((await s.send("GET", "/admin")).body, /<title>Talk Soon/);
   assert.equal((await s.send("GET", "/api/admin")).status, 200);
   assert.equal((await s.send("GET", "/api/settings")).body.admin, true);
 });
 
-test("the day never stands in for the sign-in, the list or our own page", async (t) => {
+test("Admin being open never stands in for the sign-in, the list or our own page", async (t) => {
   const s = await setup(t);
   for (const [method, path] of ROUTES) {
     for (const did of [null, ROBIN, "did:example:nobody"]) assert.deepEqual((await s.send(method, path, { did })).body, NOWHERE, `${method} ${path} ${did}`);
@@ -107,18 +87,17 @@ const slowly = (input, meanwhile) => {
   })());
 };
 
-test("a request that arrives before midnight and finishes after does nothing", async (t) => {
+test("a request that arrives while they can use Admin and finishes after does nothing", async (t) => {
   const s = await setup(t);
   await s.reminders.setDm(ADMIN, true);
   await s.send("POST", "/api/admin/test", { input: { letter: LETTER, timeZone: "UTC" } });
-  const before = Date.parse("2027-02-01T07:59:59Z");
   for (const [method, path, input] of [
     ["PUT", "/api/admin/switch", { name: "sending", on: false }],
     ["POST", "/api/admin/test", { letter: OTHER, timeZone: "UTC" }],
     ["DELETE", "/api/admin/test", { letter: LETTER }],
   ])
-    for (const meanwhile of [() => { s.now += 1000; }, () => { s.openOn = undefined; }, () => { s.admins.clear(); }]) {
-      Object.assign(s, { now: before, openOn: DAY });
+    for (const meanwhile of [() => { s.open = false; }, () => { s.admins.clear(); }]) {
+      s.open = true;
       s.admins.add(ADMIN);
       assert.deepEqual((await s.send(method, path, { body: slowly(input, meanwhile) })).body, NOWHERE, `${method} ${path}`);
     }
@@ -166,7 +145,7 @@ test("an admin can pause and start sending, and sees what's really on", async (t
   s.forceOff = "";
   assert.equal((await set("sending", true)).body.on, false);
   assert.deepEqual([(await all()).sending.on, (await all()).sending.forced], [false, true]);
-  s.openOn = undefined;
+  s.open = false;
   assert.deepEqual([(await set("sending", true)).status, s.reminders.isOn("email"), s.reminders.isOn("dm")], [404, false, false]);
 });
 
@@ -205,11 +184,11 @@ test("turning a switch on can't undo a newer pause, whatever it was waiting for"
       const older = s.send("PUT", PATH, { body });
       await started.promise;
       assert.deepEqual((await turn(name, false)).body, { on: false, saved: true }, where);
-      if (closes) s.openOn = undefined;
+      if (closes) s.open = false;
       finish.resolve();
       // Once Admin is closed, it still looks like an address that doesn't exist.
       assert.equal((await older).status, closes ? 404 : 409, where);
-      s.openOn = DAY;
+      s.open = true;
       assert.equal((await seen(name)).on, false, where);
       assert.equal((await seen(other)).on, true, where);
       // A new one works.
@@ -290,7 +269,7 @@ test("no other way of writing Admin's address reaches it", async (t) => {
   for (const path of spellings) assert.equal(onlyPlain(new Request(`https://talksoon.at${path}`)), ["/admin.", "/admin.html"].includes(path), path);
   for (const path of spellings) assert.deepEqual((await s.send("GET", path)).body, NOWHERE, path);
   // These are Admin's address by the time anything reads them, so its day counts.
-  s.openOn = undefined;
+  s.open = false;
   for (const path of ["/x/../admin", "/./admin", "/%2e/admin", "/x/%2e%2e/admin", "/x\\..\\admin", "\\admin", "/ad\tmin", "/admin?x", "/admin?/../", "/admin#x",
     "/x/../api/admin", "/api/x/%2E%2E/admin", "/api/./admin?a=/b"])
     assert.deepEqual((await s.send("GET", path)).body, NOWHERE, path);
