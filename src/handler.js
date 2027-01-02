@@ -119,8 +119,8 @@ export function createHost({ host, signIn, origin }) {
 }
 
 // `read` gives what's in one of our own files. `allows` says whether we answer a
-// request at all. `adminOpen` says whether Admin is open now: online it's closed
-// on most days, and if this isn't given, it's always closed.
+// request at all. `adminOpen` says whether Admin is open at all. If it
+// isn't given, it's closed. It's only ever open to `admins`.
 // `opening` gives who can use the site, for Admin: see opening.js.
 // `dmAccount` is our own account, if this site sends DMs. `limits` counts
 // requests by account.

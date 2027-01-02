@@ -88,7 +88,7 @@ jobs:
           for attempt in 1 2 3 4 5 6; do
             now="home $(status /), health $(status /health), admin $(status /admin) $(status /api/admin)"
             echo "$now"
-            if [ "$now" = "home 200, health 200, admin 404 404" ]; then exit 0; fi
+            if [ "$now" = "home 200, health 200, admin 200 404" ]; then exit 0; fi
             if [ "$attempt" -lt 6 ]; then sleep 20; fi
           done
           echo "::error::The new version is live, but it didn't pass these checks. Don't deploy an older version. Ask for help first."

@@ -2,7 +2,7 @@
 
 Write a letter to your future self, seal it, and get a nudge when it's time to open it.
 
-**Use it at [talksoon.at](https://talksoon.at).** You sign in with Bluesky or another atproto account. Your account host (whoever keeps your account) needs to support private Spaces. Sign-in has worked with real accounts on more than one kind of host. If it isn't open to your account yet, or your host doesn't work with it, the site tells you.
+**Use it at [talksoon.at](https://talksoon.at).** You sign in with Bluesky or another atproto account. Your account host (whoever keeps your account) needs to support private Spaces. Sign-in has worked with real accounts on more than one kind of host. If your host doesn't work with it, the site tells you.
 
 Your letters go straight from your browser to your own account. Our server never receives the words. It keeps things like your account ID, your reminder choices, your email address if you add one, and the dates of letters waiting for a reminder. Your account host could technically read your letters, since that's where they're saved.
 
@@ -46,7 +46,7 @@ The live site runs on Cloudflare. The local copy runs on Node, with stand-ins fo
 - `src/handler.js`: every request our server answers, using only web standards. `src/server.js` connects it to Node
 - `src/addresses.js`, `src/limits.js` and `src/front.js`: which requests get an answer, and how many
 - `public/real-session.js`, `src/real-sign-in.js`, `src/sessions.js` and `src/identity.js`: real sign-in
-- `src/admins.js` and `src/admin-day.js`: who can use Admin. Online, it's closed except on one day
+- `src/admins.js`: who can use Admin
 
 **Reminders**
 
