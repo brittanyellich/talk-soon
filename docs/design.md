@@ -68,7 +68,7 @@ It stores:
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
 | joined | a keyed hash of each account that has signed in and hasn't been deleted, and which key made it |
-| leaving | DID of someone who has asked to delete their account, until it's done or we've stopped looking for it, and the change's number and time |
+| leaving | DID of someone who has asked to delete their account, until it's done, and the change's number and time |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -101,7 +101,7 @@ While it's paused, reminders wait and don't use up a try. New email addresses ca
 
 It has to match exactly, so a typing mistake never opens it. Everyone else's reminders wait, and go out if the setting is put right. It only says who can be reached. It can't turn sending on. Unsubscribing works whatever it says. Nobody can read a Secret back, so Admin is the only place that shows which of these counts now. If it's there as plain text, a deploy would remove it, so `deploy.js --again` stops. If it can't tell, it says so and carries on.
 
-**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing, and the page ends that sign-in at the person's host. Deleting the account removes it in the same step, along with every session. So does the daily job when it finishes a deletion, unless they've chosen something newer. Tidying up what a deletion left behind never does, because they may have signed in again. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
+**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing, and the page ends that sign-in at the person's host. Deleting the account removes it in the same step, along with every session. So does finishing a deletion later. Tidying up after one that was already done never does, because they may have signed in again. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
 
 The list was filled once, from everyone we already kept something for. A saved change of address isn't enough by itself, because one that was refused can be left after a deletion. If that fails, nothing is saved and the site stays closed until it works.
 
@@ -150,13 +150,28 @@ The newest choice wins. If a request to turn something on is still arriving when
 
 This deletes everything the server holds about the person, apart from what the limits on sending and the ledger keep, and a note that the account was deleted. The note is kept for 62 days, under a keyed hash of who it was. Without it, a tab left open from before could add a deleted letter's reminder again if the person comes back. A request that was already in progress can't add them back. If it was changing their email address, the address is never kept, and the daily job removes the rest: the account ID and the change's number. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
 
-**If the ledger doesn't answer,** the person is told it didn't work, but the ledger may have it, or get it late. So the office keeps their account ID and the change's number before it asks, and the daily job looks for that deletion. If it's there, it's finished here, even if they've signed out. It's never asked for again by itself. If it isn't there after a week, it didn't happen: the account stays, and the note goes. So the account ID is kept for about a week at most, or longer if the ledger can't be asked. If they try again and it works, the note goes straight away.
+**Once someone asks, it's finished before anything else.** The office saves their account ID and the change's number before it asks the ledger. If the ledger doesn't answer, the person is told that it isn't finished and that we'll keep trying. There's no time limit, so their details stay until it's done. Until then:
 
-If the ledger got it even later than that, someone who had only signed in would still count as joined. They could still sign in under `no new people`, until they delete their account again.
+- **Nothing is sent to them:** no reminders and no confirmation emails. This is checked again right before each one leaves.
+- **Any change tries the deletion first.** If that works, they're signed out and the change isn't made. If it doesn't, the change is refused. They can still read their settings and sign out.
+- **Signing in tries it first too,** and is refused if it can't be finished. Once it's done, signing in is a new start, and who can use the site is checked again. A page that only renews its session is signed out instead.
+- **The daily job tries each one,** before its other work. One that fails doesn't hold up the others.
+
+Every try sends the same number, so it doesn't matter if the ledger already had it. Only when the person asks again themselves is it a newer deletion. Only the deletion we're waiting for can remove anything here, so a late answer can't touch someone who has come back. Nothing older than a finished deletion is saved again. If the ledger was restored in between, nothing is sent or changed for that person until the restore is settled.
+
+**Going back to the first release:** it doesn't know about unfinished deletions, and would send to those people and let them change things. So turn sending off with `FORCE_OFF` first. If Admin shows any unfinished deletions, don't go back: fix it in a new version. If it happened anyway, the next version finishes the deletion like this:
+
+- If they turned something on or added something since, that stays, along with whatever they turned off since. Everything older goes.
+- If they only turned things off, those are deleted too. The deletion gets a new number in the same step, so it's never forgotten in between.
+- Something they turned off that only reached the ledger stays there, under a keyed hash, like its other entries.
+
+Someone who deletes their account while the first release is back still counts as joined, because it doesn't know about that list. They could still sign in under `no new people`, until they delete their account again.
+
+**Putting back an older copy of the office** could bring back someone who was deleted after it was made. So nobody restores one until that has been worked out.
 
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It also says who can use the site now, and how many sends are unfinished: ones we've started and don't know the end of yet. Ones that are only waiting aren't counted. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It also says who can use the site now, how many sends are unfinished: ones we've started and don't know the end of yet. Ones that are only waiting aren't counted. It shows how many account deletions are unfinished too. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 

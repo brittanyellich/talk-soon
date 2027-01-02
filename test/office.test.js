@@ -71,6 +71,7 @@ function setup(t) {
   return s;
 }
 const TRY_LATER = { status: 503, code: "TryLater" };
+const LEAVING = { status: 503, code: "Leaving" };
 
 // Without the note that an account was deleted, which has only a hash.
 const CHOICES = "choices WHERE NOT (kind = 'reread' AND item = '')";
@@ -110,7 +111,8 @@ test("half a change: the person is told, nothing is sent, and the daily job sett
     const s = setup(t);
     await s.ready();
     s.lose.record = "answer";
-    await assert.rejects(change(s.reminders), TRY_LATER, name);
+    // Once a deletion is saved here, they're told we'll finish it.
+    await assert.rejects(change(s.reminders), name === "the account deleted" ? LEAVING : TRY_LATER, name);
     s.fine();
     s.restart();
     s.now = NINE;
@@ -127,7 +129,7 @@ test("half a change: the person is told, nothing is sent, and the daily job sett
     const other = setup(t);
     await other.ready();
     other.lose.record = "question";
-    await assert.rejects(change(other.reminders), TRY_LATER, name);
+    await assert.rejects(change(other.reminders), name === "the account deleted" ? LEAVING : TRY_LATER, name);
     other.fine();
     assert.deepEqual([other.reminders.settings(robin).dm, other.reminders.list(robin)[0].opensOn], [true, when.opensOn], name);
     await change(other.reminders);
@@ -193,12 +195,13 @@ test("half a new email address: the old one isn't used, and the person is asked 
   assert.equal(s.sent(), 0);
 });
 
-test("a deletion that's settled late leaves what they chose since", async (t) => {
+test("a deletion from before we saved who was leaving, settled late, leaves what they chose since", async (t) => {
   const s = setup(t);
   await s.ready();
   s.lose.record = "answer";
-  await assert.rejects(s.reminders.forget(robin), TRY_LATER);
+  await assert.rejects(s.reminders.forget(robin), LEAVING);
   s.fine();
+  s.office("DELETE FROM leaving");
   await s.reminders.setDm(robin, true);
   await s.reminders.set(robin, "3kabcdefghij3", when);
   await s.reminders.settleChanges();
