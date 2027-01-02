@@ -1,4 +1,4 @@
-// The home page's welcome letter, and the link to one of its answers.
+// The home page's welcome letter, and links to one of its answers.
 const welcome = document.getElementById("welcome");
 for (const button of document.querySelectorAll('[data-opens="welcome"]'))
   button.addEventListener("click", () => welcome.showModal());
@@ -17,16 +17,10 @@ if (reminders != null) {
     : "We can't send reminders yet, so your letter will wait here until you wander back.";
 }
 
-const answer = document.getElementById("who-can-read");
-const showAnswer = () => {
+// A link can go straight to this answer.
+if (location.hash === "#who-can-read") {
+  const answer = document.getElementById("who-can-read");
   answer.open = true;
   answer.scrollIntoView({ block: "center" });
   answer.querySelector("summary").focus({ preventScroll: true });
-};
-document.getElementById("who-link").addEventListener("click", (event) => {
-  // Leave "open in a new tab" alone. It works from the address, below.
-  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-  event.preventDefault();
-  showAnswer();
-});
-if (location.hash === "#who-can-read") showAnswer();
+}
