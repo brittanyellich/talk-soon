@@ -751,16 +751,15 @@ async function letterPage(person, key, chosen) {
   }
   const error = errorLine();
   const ready = isReady(letter);
-  // For a letter opened early: it still gets its nudge unless turned off here.
+  // A letter gets its nudge, even if it was opened early, unless it's turned off here.
   const stillRemind = async () => {
     if (ready || !letter.opensOn) return null;
     const { reminders, reachable } = await api("GET", "/api/reminders");
     if (!reachable) return null;
     const box = el("input", {
       type: "checkbox",
-      checked: !reminders.find((r) => r.letter === key)?.done,
-      onchange: async () => {
-        error.textContent = "";
+      checked: reminders.some((r) => r.letter === key && !r.done),
+      onchange: act(error, async () => {
         try {
           const newest = await askForReminder(letter, {
             ask: (when) => api("PUT", "/api/reminder/on", { letter: key, on: box.checked, ...when }),
@@ -771,9 +770,9 @@ async function letterPage(person, key, chosen) {
           if (newest.opensOn !== letter.opensOn || newest.timeZone !== letter.timeZone) await render();
         } catch (problem) {
           box.checked = !box.checked;
-          error.textContent = problem.message;
+          throw problem;
         }
-      },
+      }),
     });
     return el("label", { class: "check" }, box, `Still remind me on ${showDate(letter.opensOn)}`);
   };
@@ -819,6 +818,9 @@ async function letterPage(person, key, chosen) {
     ];
 
   const date = datePicker({ choice: "custom", custom: letter.opensOn });
+  // Added when our server answers, so the page doesn't wait for it.
+  const reminder = el("div");
+  stillRemind().then((box) => box && reminder.append(box)).catch(() => {});
   return [
     el("h1", {}, "Still sealed"),
     el("div", { class: "big" }, envelope(letter, "div")),
@@ -837,6 +839,7 @@ async function letterPage(person, key, chosen) {
         }
         go("#/letters", note);
       }) }, date.node, el("div", { class: "actions" }, el("button", {}, "Save date")))),
+    reminder,
     error,
     el("div", { class: "actions" },
       el("button", { class: "quiet", type: "button", onclick: act(error, async () => {
