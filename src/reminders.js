@@ -190,10 +190,19 @@ export function createReminders({
     q(`UPDATE people SET email = NULL, token = NULL, token_ends = NULL, unsubscribe = NULL, email_since = NULL
        WHERE confirmed = 0 AND token_ends <= ?`).run(now());
 
-  // Databases from before finished reminders lost their dates.
+  // What's in the unsubscribe link of every email to an address. Made when it's
+  // confirmed, and the same until it goes. Saved as it is, because each email needs
+  // it. All it can do is remove the address.
+  const unsubscribeToken = (did) =>
+    q("UPDATE people SET unsubscribe = coalesce(unsubscribe, ?) WHERE did = ? AND confirmed = 1 RETURNING unsubscribe")
+      .get(randomBytes(32).toString("base64url"), did).unsubscribe;
+
+  // Databases from before finished reminders lost their dates, or from when an
+  // address only got its unsubscribe link with its first reminder.
   together(() => {
     q(`UPDATE reminders SET ${DONE} WHERE done = 1`).run();
     dropUnconfirmed();
+    for (const { did } of q("SELECT did FROM people WHERE confirmed = 1 AND unsubscribe IS NULL").all()) unsubscribeToken(did);
     for (const { did } of q("SELECT did FROM people").all()) tidy(did);
   });
 
@@ -574,11 +583,6 @@ export function createReminders({
   const UNRESOLVED = `EXISTS (SELECT 1 FROM deliveries d WHERE d.did = reminders.did
     AND d.letter = reminders.letter AND d.status IN ('sending', 'stopping', 'reporting'))`;
   const LEAVING = "did IN (SELECT did FROM leaving)";
-  // The same one in every email to an address, made for the first. Saved as it
-  // is, because each email needs it. All it can do is remove the address.
-  const unsubscribeToken = (did) =>
-    q("UPDATE people SET unsubscribe = coalesce(unsubscribe, ?) WHERE did = ? AND confirmed = 1 RETURNING unsubscribe")
-      .get(randomBytes(32).toString("base64url"), did).unsubscribe;
   async function sendDue() {
     await choices.ready();
     // Everything due becomes one row per letter and channel. The primary key
@@ -1260,10 +1264,12 @@ export function createReminders({
       if (!email) throw new ReminderError(409, "Talk Soon can't send emails yet.");
       const owner = typeof token === "string" && q("SELECT did FROM people WHERE token = ?").get(hash(token));
       if (owner && isLeaving(owner.did)) throw stillLeaving();
-      const done =
-        typeof token === "string" &&
-        q(`UPDATE people SET confirmed = 1, token = NULL, token_ends = NULL
-           WHERE token = ? AND token_ends > ? RETURNING 1`).get(hash(token), now());
+      const done = typeof token === "string" && together(() => {
+        const one = q(`UPDATE people SET confirmed = 1, token = NULL, token_ends = NULL
+          WHERE token = ? AND token_ends > ? RETURNING did`).get(hash(token), now());
+        if (one) unsubscribeToken(one.did);
+        return !!one;
+      });
       if (!done)
         throw new ReminderError(400, "This link has expired or was already used.");
     },
