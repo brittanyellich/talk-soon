@@ -148,6 +148,8 @@ export function createChoices({ db, now, ledger, opened = async () => {} }) {
     // The versions of changes to one letter that are still on their way. Deleting
     // the account changes them all.
     onTheirWay: (did, item) => [...going].filter((other) => other.did === did && (other.item === item || other.kind === "account")).map(({ version }) => version),
+    // Whether someone has a change on its way that's newer than this.
+    isChanging: (did, version) => [...going].some((other) => other.did === did && compareVersions(other.version, version) > 0),
     // Notes that a letter changed in a way the ledger doesn't have, or may not. It
     // isn't anyone's choice: it only makes an older request read the letter again.
     // The ledger never hears of it, and it's forgotten like a deletion. With no

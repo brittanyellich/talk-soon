@@ -120,10 +120,13 @@ export const STEPS = [
   `-- Who has signed in and hasn't deleted their account, for when no new people can
    -- join. Only a keyed hash of each account, and which key made it.
    CREATE TABLE joined (person TEXT PRIMARY KEY, made_with TEXT NOT NULL) STRICT;
-   -- Who has asked to delete their account, until that's done. If we never hear if
-   -- the ledger has it, the daily job looks for a week. Someone who only signed in has nothing
-   -- else here to look for.
-   CREATE TABLE leaving (did TEXT PRIMARY KEY, restore INTEGER NOT NULL, count INTEGER NOT NULL, saved INTEGER NOT NULL) STRICT;`,
+   -- Who has asked to delete their account, until that's done. Someone who only
+   -- signed in has nothing else here to look for. The steps are:
+   --   asked      we don't know if the ledger has it. The daily job looks for a week
+   --   happened   it does. What they turned off since then still has to go
+   --   finishing  a second deletion covers that, and this is its version
+   CREATE TABLE leaving (did TEXT PRIMARY KEY, restore INTEGER NOT NULL, count INTEGER NOT NULL, saved INTEGER NOT NULL,
+     step TEXT NOT NULL DEFAULT 'asked') STRICT;`,
 ];
 
 // A newer number than ours is fine: it means we've gone back a version.
