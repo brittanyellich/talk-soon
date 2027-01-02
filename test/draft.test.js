@@ -31,7 +31,7 @@ const write = (text, more) => ({ ...newDraft(), text, ...more });
 test("a letter comes back with its date after a reload", () => {
   const b = browser();
   const draft = write("Dear me", { choice: "custom", custom: "2028-03-04" });
-  b.tab().save(robin, draft);
+  b.tab().save(robin, { ...draft, email: "robin@example.com", dm: true });
   const again = b.tab();
   assert.deepEqual(again.find(robin), draft);
   assert.ok(again.isSaved(robin, draft));
