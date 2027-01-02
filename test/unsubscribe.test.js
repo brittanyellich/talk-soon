@@ -88,6 +88,45 @@ test("the link is private, says nothing, and is the same in every reminder to an
   for (const m of s.sent.filter((m) => /Confirm/.test(m.subject))) assert.ok(!m.headers && !m.text.includes("unsubscribe?"));
 });
 
+test("an address gets its link when it's confirmed, before any reminder", async () => {
+  const s = setup();
+  await s.reminders.setEmail(robin, ADDRESS);
+  const confirmation = s.sent.at(-1).text;
+  assert.equal(s.token(robin), null);
+  s.reminders.confirmEmail(confirmation.match(/#\/confirm\/(\S+)/)[1]);
+  const token = s.token(robin);
+  assert.match(token, /^[\w-]{43}$/);
+  assert.ok(!confirmation.includes(token));
+  s.open();
+  assert.equal((await s.remind(robin)).token, token);
+  // A new address gets a new one, but only once it's confirmed too.
+  await s.reminders.setEmail(robin, "new@example.com");
+  assert.equal(s.token(robin), null);
+  s.reminders.confirmEmail(s.sent.at(-1).text.match(/#\/confirm\/(\S+)/)[1]);
+  assert.match(s.token(robin), /^[\w-]{43}$/);
+  assert.notEqual(s.token(robin), token);
+  gives(await s.click(token), GONE);
+  assert.equal(s.address(robin), "new@example.com");
+});
+
+test("addresses confirmed before that get a link once, when the site starts", async () => {
+  const s = setup();
+  await s.confirm(robin, ADDRESS);
+  await s.confirm(sam, "sam@example.com");
+  const kept = s.token(sam);
+  const kit = "did:plc:kkkkkkkkkkkkkkkkkkkkkkkk";
+  await s.reminders.setEmail(kit, "kit@example.com"); // Not confirmed.
+  s.db.run("UPDATE people SET unsubscribe = NULL WHERE did = ?", robin);
+  s.open();
+  const token = s.token(robin);
+  assert.match(token, /^[\w-]{43}$/);
+  assert.deepEqual([s.token(sam), s.token(kit)], [kept, null]);
+  s.open();
+  assert.equal(s.token(robin), token);
+  gives(await s.click(token), DONE);
+  assert.deepEqual([s.address(robin), s.token(robin)], [null, null]);
+});
+
 test("on this computer there's a link but no header, which has to be https", async () => {
   const { s, message, token } = await ready({ appUrl: "http://localhost:1" });
   assert.ok(!("headers" in message));
@@ -230,7 +269,11 @@ test("the link stops working whenever the address goes", async () => {
   for (const [what, go] of Object.entries(ways)) {
     const { s, token } = await ready();
     await go(s);
-    assert.equal(s.token(robin), null, what);
+    // An address that's confirmed after that has its own link.
+    if (["changed and confirmed", "deleted and added again"].includes(what)) {
+      assert.match(s.token(robin), /^[\w-]{43}$/, what);
+      assert.notEqual(s.token(robin), token, what);
+    } else assert.equal(s.token(robin), null, what);
     const address = s.address(robin);
     gives(await s.click(token), GONE);
     assert.equal(s.address(robin), address, what);
