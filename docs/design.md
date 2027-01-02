@@ -68,7 +68,7 @@ It stores:
 | waits | a channel whose service can't send for now, until when, and why |
 | sent_reminders | for a day: a keyed hash of the account, the channel, when it went out, and which attempt it was |
 | joined | a keyed hash of each account that has signed in and hasn't been deleted, and which key made it |
-| leaving | DID of someone who has asked to delete their account, until it's done or we've stopped looking for it, and the change's number and time |
+| leaving | DID of someone who has asked to delete their account, until it's done, and the change's number and time |
 | agents | DID, the agent's name, when it was connected, a hash of its token |
 | totals | week, what was counted, how many |
 
@@ -91,29 +91,17 @@ While it's paused, reminders wait and don't use up a try. New email addresses ca
 
 ### Who can use it
 
-`OPEN_TO_EVERYONE` is saved in Cloudflare as a Secret, like `FORCE_OFF`, so a deploy leaves it alone. It's read each time it's needed, so a change counts for everyone without a new sign-in.
+Everyone. Anyone can sign in, and get DMs at their own account and email at an address they've confirmed. No setting changes that, and being open never turns sending on.
 
-| Setting | Who can sign in and get messages |
-|---|---|
-| `yes` | Everyone |
-| `no new people` | Anyone who has joined, and people on the invite list |
-| Missing, or anything else | Only people on the invite list |
+The code can still close the site to new people, or to everyone but a list, but only tests use that. `INVITED_DIDS`, `ALLOWED_EMAILS`, `OPEN_TO_EVERYONE` and `ADMIN_OPEN_ON` were settings for it. If any are still in Cloudflare, they do nothing. The first two are needed to go back to an older version, so a deploy leaves them there.
 
-It has to match exactly, so a typing mistake never opens it. Everyone else's reminders wait, and go out if the setting is put right. It only says who can be reached. It can't turn sending on. Unsubscribing works whatever it says. Nobody can read a Secret back, so Admin is the only place that shows which of these counts now. If it's there as plain text, a deploy would remove it, so `deploy.js --again` stops. If it can't tell, it says so and carries on.
+To stop all messages in a hurry, set `FORCE_OFF`, or turn off sending in Admin.
 
-**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing, and the page ends that sign-in at the person's host. Deleting the account removes it in the same step, along with every session. So does the daily job when it finishes a deletion, unless they've chosen something newer. Tidying up what a deletion left behind never does, because they may have signed in again. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
+**Who has joined.** Someone joins when they sign in, until they delete their account. We save only a keyed hash, with no date, and it never goes to Admin or the log. A refused or unfinished sign-in saves nothing, and the page ends that sign-in at the person's host. Deleting the account removes it in the same step, along with every session. So does finishing a deletion later. Tidying up after one that was already done never does, because they may have signed in again. A page that's still open somewhere else can't add it back: it's signed out, and only signing in again can.
 
 The list was filled once, from everyone we already kept something for. A saved change of address isn't enough by itself, because one that was refused can be left after a deletion. If that fails, nothing is saved and the site stays closed until it works.
 
-While the ledger's key is being replaced, hashes made with either key count. Each time the office starts, it makes them again with the new key for everyone here who has joined. Someone who had only signed in, and isn't signed in now, gets theirs the next time their page gets a new session. Once the old key goes, so do the hashes made with it. Anyone who hasn't come back by the time the old key goes has to sign in again while the site is open to everyone. The same goes for everyone if the main database is lost, because the list goes with it.
-
-**When someone is refused,** the answer doesn't say who is on the invite list or has joined. While only the invite list counts, they're refused before they go to their account host, with the same answer as for a handle that doesn't exist. Under `no new people` that would let anyone find out who uses Talk Soon by trying handles. So everyone goes to their host first, and we only say no once we know it's really them.
-
-### The invite list
-
-Without `OPEN_TO_EVERYONE`, messages can only reach a few people. DMs only go to people on the invite list, and every kind of email only goes to addresses on a list kept in Cloudflare. If the list is missing, blank or has a mistake in it, no email goes out.
-
-It's checked when someone adds an address, before the ledger is asked, and again right before a message is handed over. A reminder for anyone else waits and doesn't use up a try, so a mistake in the list can't lose it. The list only says who can be reached. It can't turn sending on.
+While the ledger's key is being replaced, hashes made with either key count. Each time the office starts, it makes them again with the new key for everyone here who has joined. Someone who had only signed in, and isn't signed in now, gets theirs the next time their page gets a new session. Once the old key goes, so do the hashes made with it. Anyone who hasn't come back by the time the old key goes has to sign in again. The same goes for everyone if the main database is lost, because the list goes with it.
 
 ### If a database is lost
 
@@ -134,7 +122,7 @@ On Cloudflare there are three parts. The Worker meets every request first, count
 
 - **Waking up:** the office has one alarm, set for the next thing to do. It's set again after every request and every run, so a switch, a new date or connecting the DM account counts straight away. A daily job puts it back if it was ever lost.
 - **After a problem** it rests for a minute, or ten if the ledger won't let it in. The rest is saved, so neither a restart nor a visitor can cut it short. It only holds back the alarm. The daily job still runs at its own time, and sends what's due if the ledger lets it in.
-- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Four can be missing: the email list (no email goes to it), the day Admin is open (it's closed), `FORCE_OFF`, and `OPEN_TO_EVERYONE` (only the invite list counts).
+- **A missing setting or key** keeps the whole site closed, and then nothing is sent. Only `FORCE_OFF` can be missing.
 - **Only https:** every answer tells the browser to use only https for this address for the next day (`strict-transport-security`). It doesn't cover other names under ours. It can be made longer once it has worked for a while.
 - **`/health`** says "OK", "OK, but sending is paused" or "running late", and never why. A reminder that's more than 30 minutes late counts. While sending is paused for everyone it says so, and late reminders don't count for the first 24 hours. After that they do, so a forgotten pause gets noticed. `HEAD` gets the same answer with no words.
 
@@ -150,13 +138,28 @@ The newest choice wins. If a request to turn something on is still arriving when
 
 This deletes everything the server holds about the person, apart from what the limits on sending and the ledger keep, and a note that the account was deleted. The note is kept for 62 days, under a keyed hash of who it was. Without it, a tab left open from before could add a deleted letter's reminder again if the person comes back. A request that was already in progress can't add them back. If it was changing their email address, the address is never kept, and the daily job removes the rest: the account ID and the change's number. Letters stay in their own account unless they also choose to delete those. If some can't be deleted, the app says how many are left. If the person comes back, their letters appear again and reminders stay off until they turn them on.
 
-**If the ledger doesn't answer,** the person is told it didn't work, but the ledger may have it, or get it late. So the office keeps their account ID and the change's number before it asks, and the daily job looks for that deletion. If it's there, it's finished here, even if they've signed out. It's never asked for again by itself. If it isn't there after a week, it didn't happen: the account stays, and the note goes. So the account ID is kept for about a week at most, or longer if the ledger can't be asked. If they try again and it works, the note goes straight away.
+**Once someone asks, it's finished before anything else.** The office saves their account ID and the change's number before it asks the ledger. If the ledger doesn't answer, the person is told that it isn't finished and that we'll keep trying. There's no time limit, so their details stay until it's done. Until then:
 
-If the ledger got it even later than that, someone who had only signed in would still count as joined. They could still sign in under `no new people`, until they delete their account again.
+- **Nothing is sent to them:** no reminders and no confirmation emails. This is checked again right before each one leaves.
+- **Any change tries the deletion first.** If that works, they're signed out and the change isn't made. If it doesn't, the change is refused. They can still read their settings and sign out.
+- **Signing in tries it first too,** and is refused if it can't be finished. Once it's done, signing in is a new start, and who can use the site is checked again. A page that only renews its session is signed out instead.
+- **The daily job tries each one,** before its other work. One that fails doesn't hold up the others.
+
+Every try sends the same number, so it doesn't matter if the ledger already had it. Only when the person asks again themselves is it a newer deletion. Only the deletion we're waiting for can remove anything here, so a late answer can't touch someone who has come back. Nothing older than a finished deletion is saved again. If the ledger was restored in between, nothing is sent or changed for that person until the restore is settled.
+
+**Going back to the first release:** it doesn't know about unfinished deletions, and would send to those people and let them change things. So turn sending off with `FORCE_OFF` first. If Admin shows any unfinished deletions, don't go back: fix it in a new version. If it happened anyway, the next version finishes the deletion like this:
+
+- If they turned something on or added something since, that stays, along with whatever they turned off since. Everything older goes.
+- If they only turned things off, those are deleted too. The deletion gets a new number in the same step, so it's never forgotten in between.
+- Something they turned off that only reached the ledger stays there, under a keyed hash, like its other entries.
+
+Someone who deletes their account while the first release is back still counts as joined, because it doesn't know about that list, until they delete their account again.
+
+**Putting back an older copy of the office** could bring back someone who was deleted after it was made. So nobody restores one until that has been worked out.
 
 ### Totals
 
-One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It also says who can use the site now, and how many sends are unfinished: ones we've started and don't know the end of yet. Ones that are only waiting aren't counted. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. Online, both are also closed except on the day in the `ADMIN_OPEN_ON` setting, such as `2027-01-31`, in Pacific time. If it's missing, or isn't exactly one date, they stay closed. The day is checked on every request, and again once the whole request has arrived, as well as the sign-in and the list. When Admin is closed, the answer is the same "Not found" as for an address that doesn't exist. On an open day, anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` still answers "Not found" to anyone who isn't an admin. What an admin changed stays changed after the day ends, so `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
+One admin page shows how many letters were sealed (in the browser and by agents), how many are waiting, and how many reminders were sent or failed. It also says who can use the site now, how many sends are unfinished: ones we've started and don't know the end of yet. Ones that are only waiting aren't counted. It shows how many account deletions are unfinished too. It can't list people or letters. Admins are a comma-separated list of DIDs in `ADMIN_DIDS`. A blank list means no admins, and the server won't start if an entry isn't a DID. The page is at `/admin`, and everything that only an admin can do is under `/api/admin/`. The sign-in and the list are checked on every request, and again once the whole request has arrived. Anyone can load `/admin`, but it's the same page as the rest of the app, with nothing from Admin in it. Everything under `/api/admin/` answers the same "Not found" as an address that doesn't exist to anyone who isn't an admin. `FORCE_OFF` can pause sending at any time without Admin. The browser reports "a letter was sealed" and nothing about which one, so those counts are estimates.
 
 ### Test letters
 
@@ -275,7 +278,7 @@ We keep the time, and keyed hashes of the account and the address, for a day. De
 
 - **Each person:** 20 a day, DMs and emails together. The rest of theirs waits until there's room, without using up a try or a place in the run, so nobody else waits for them. Waiting for this limit doesn't count as late on `/health`, but waiting for one of the site's limits below does. Confirmation emails and the note to an old address have their own limits, above.
 - **The whole site:** 300 DMs a day, or whatever `dmsPerDay` says. If that's missing or makes no sense, it's 300. At the limit, every DM waits, the same as when Bluesky says it can't send.
-- **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits. Online it's the `EMAILS_PER_DAY` setting, 200 for now, so confirmations and notes can use at most 100 of those. Cloudflare's limit is for the whole account, so if another app there sends email too, ours has to be lower.
+- **All email together:** reminders, confirmations and notes to old addresses never go over the email service's daily limit in any 24 hours, if we've set it as `emailsPerDay`. At the limit, every email waits. Online it's the `EMAILS_PER_DAY` setting, 200 for now, so confirmations and notes can use at most 150 of those. Cloudflare's limit is for the whole account, so if another app there sends email too, ours has to be lower.
 - **Waiting letters:** 500 for each account. The next one is saved in the person's own account as usual, but gets no reminder. The app gives reminders to the soonest letters first, and adds the rest on a later visit, once there's room. A letter whose day has come keeps its place until its reminder has gone out or ended. One that's moving to a new day keeps its place until the ledger has settled it, so it can't be one too many.
 
 A reminder is counted before we ask the ledger, so one that may have gone out counts, even after a crash. Its day starts when it's handed over, which can be a few seconds later. Confirmation emails and notes work the same way. A reminder that was clearly refused doesn't count. Deleting an account doesn't remove these counts, or deleting and coming back would reset the limits.
@@ -315,7 +318,7 @@ rpc:at.talksoon.signIn?aud=did:web:talksoon.at%23talksoon
 If any of it isn't granted, the sign-in is ended and the person is told why.
 
 **Signing in**
-1. Our server looks up the handle. If only the invite list counts, it also checks they're on it, before they're sent anywhere. See [Who can use it](#who-can-use-it).
+1. Our server looks up the handle. See [Who can use it](#who-can-use-it).
 2. The browser goes to their account host and comes back. The browser holds the sign-in, and our server never sees it. A page to return to is only followed if it's one of ours.
 3. The browser asks the host for a token made out to our server, and swaps it for a cookie that lasts 12 hours. When that runs out, the browser does this again by itself.
 

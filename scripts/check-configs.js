@@ -51,7 +51,7 @@ const SETTINGS = {
     logs: { enabled: true, invocation_logs: false, persist: true },
     traces: { enabled: false },
   },
-  secrets: { required: ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY", "INVITED_DIDS", "ALLOWED_EMAILS"] },
+  secrets: { required: ["LEDGER_KEY", "DM_CLIENT_KEY", "DM_SESSION_KEY"] },
 };
 
 const FIXED = {
@@ -59,8 +59,8 @@ const FIXED = {
   SERVICE_DID: "did:web:talksoon.at",
   EMAILS_PER_DAY: "200",
 };
-// Set in Cloudflare's dashboard only. A deploy must never set any of them.
-const DASHBOARD = ["FORCE_OFF", "ADMIN_OPEN_ON", "OPEN_TO_EVERYONE"];
+// Set in Cloudflare's dashboard only. A deploy must never set it.
+const DASHBOARD = ["FORCE_OFF"];
 
 const didCount = (value) => {
   try {

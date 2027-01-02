@@ -219,7 +219,7 @@ test("a clear failure is retried, then gives up", async () => {
 
 test("someone who doesn't accept DMs is told, and a later refusal is final", async () => {
   const s = setup();
-  await assert.rejects(s.reminders.setDm(sam, true), /chat settings/);
+  await assert.rejects(s.reminders.setDm(sam, true), /Follow @talksoon\.at or allow messages from everyone/);
   await s.reminders.setDm(robin, true);
   await s.reminders.set(robin, KEY, when);
   s.senders.dm.send = async () => { throw Object.assign(new Error(), { code: "MessagesDisabled", final: true }); };

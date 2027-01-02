@@ -8,8 +8,8 @@
 // one refuses a Worker that has any, and --again refuses one that doesn't have
 // them all.
 //
-// The keys, the token and the email addresses are only ever in memory. They're
-// never in a file, in a command's arguments or on the screen.
+// The keys and the token are only ever in memory. They're never in a file, in a
+// command's arguments or on the screen.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -18,8 +18,6 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { JoseKey } from "@atproto/jwk-jose";
-import { readAdmins } from "../src/admins.js";
-import { isAddress, plain } from "../src/recipients.js";
 import { checkConfigs, parse, readFiles } from "./check-configs.js";
 import { askForToken, createTerminal, lineFor, look, problemWith, stop, tryToken } from "./check-token.js";
 
@@ -28,8 +26,8 @@ const CONFIG = "wrangler.live.jsonc";
 const WRANGLER = "node_modules/wrangler/wrangler-dist/cli.js";
 // Without --no-autoconfig, Wrangler can change the project to suit itself. We
 // don't use --strict: it refuses any Worker that was made in the dashboard, as
-// ours was. We check which keys it has instead. And we never use --keep-vars: a
-// deploy has to close Admin, and the settings should be what was approved.
+// ours was. We check which keys it has instead. And we never use --keep-vars: the
+// settings should be what was approved.
 const UPLOAD = ["deploy", "--config", CONFIG, "--no-autoconfig"];
 const NOTHING = "Nothing was uploaded.";
 const UNSURE = `It may be partly uploaded. Don't run this again. Do the "Close up" steps, then ask for help.`;
@@ -68,25 +66,6 @@ export function redact(text, values) {
   for (const form of forms.sort((a, b) => b.length - a.length))
     text = text.replace(new RegExp(RegExp.escape(form), "gi"), "[hidden]");
   return text;
-}
-
-function readDid(text, admin) {
-  let fine = false;
-  try {
-    fine = !text.includes(",") && readAdmins(text).size === 1;
-  } catch {}
-  if (!fine) throw stop("That has to be exactly one DID, like did:plc: and then 24 letters and numbers.");
-  // The admin has to be able to sign in, and until we open, nobody else can.
-  if (text !== admin) throw stop("That isn't the admin's DID in the approved settings.");
-  return text;
-}
-
-// Never says which address is wrong, because that would show it.
-function readEmails(text) {
-  const list = text.split(",").map(plain);
-  if (!list.every(isAddress)) throw stop("At least one of the email addresses isn't right, or there aren't any. Put a comma between them.");
-  if (new Set(list).size !== list.length) throw stop("One of the email addresses is there twice.");
-  return list;
 }
 
 // `run` starts a program and answers { code, stdout, stderr }. `settings` are
@@ -136,25 +115,13 @@ function expectEmpty(names) {
 function expectKeys(names, required) {
   const missing = required.filter((name) => !names.includes(name));
   if (missing.length) throw stop(`talk-soon doesn't have ${missing.join(", ")}. This command is only for later deploys, when everything is there.`);
-  // A deploy would keep it, and Admin would stay open on that day.
-  if (names.includes("ADMIN_OPEN_ON")) throw stop("ADMIN_OPEN_ON is saved as a secret, so this deploy wouldn't close Admin. Delete it in Cloudflare, then run this again. It always has to be added as plain text.");
-  return `All ${required.length} keys and lists are there: OK`;
+  return `All ${required.length} keys are there: OK`;
 }
 // A deploy keeps secrets, and removes plain settings that were only made in the
 // dashboard.
 const pauseNote = (names) => names.includes("FORCE_OFF")
   ? "FORCE_OFF is set. It stays set."
   : "FORCE_OFF isn't set as a secret. If it's there as plain text, this deploy removes it.";
-// `bindings` is every setting talk-soon has now, or undefined if we couldn't check.
-function openingNote(names, bindings) {
-  // Saved like that, this deploy would close the site to most people.
-  if (bindings?.some(({ name, type }) => name === "OPEN_TO_EVERYONE" && type !== "secret_text"))
-    throw stop("OPEN_TO_EVERYONE isn't saved as a Secret, so this deploy would remove it. Then only people on the invite list could sign in. Delete it in Cloudflare and add it again as a Secret, then run this again.");
-  if (names.includes("OPEN_TO_EVERYONE")) return "OPEN_TO_EVERYONE is set. It stays set. Only Admin shows what it says.";
-  return bindings
-    ? "OPEN_TO_EVERYONE isn't set, so only people on the invite list can sign in."
-    : "OPEN_TO_EVERYONE isn't set as a secret. We couldn't check if it's there as plain text. If it is, this deploy removes it, and then only people on the invite list can sign in.";
-}
 
 export async function deploy({ root, run, ask, log, settings, get = look, again = false, newKeys = makeKeys }) {
   const hidden = [];
@@ -162,9 +129,9 @@ export async function deploy({ root, run, ask, log, settings, get = look, again 
   try {
     const files = readFiles(root);
     const { commit, build } = await check({ root, run, log, settings });
-    const { vars, secrets: { required } } = parse(files[CONFIG]);
+    const { secrets: { required } } = parse(files[CONFIG]);
 
-    log(`\nNow a few questions. What you paste for the token${again ? "" : " and the email addresses"} stays hidden.\n`);
+    log(`\nNow a few questions. What you paste for the token stays hidden.\n`);
     const { token, account } = await askForToken(ask);
     hidden.push(token);
 
@@ -192,26 +159,15 @@ export async function deploy({ root, run, ask, log, settings, get = look, again 
     if (listed.code !== 0 || !names?.every((name) => typeof name === "string"))
       throw stop(`Cloudflare didn't say which keys talk-soon has.\n\n${said(listed)}`);
     log(again ? expectKeys(names, required) : `${expectEmpty(names)}\n`);
-    const opening = again && openingNote(names, answers.find(({ name }) => name === "settings")?.bindings);
-
-    let did, emails;
-    if (!again) {
-      did = readDid(await ask("DID that can sign in: "), vars.ADMIN_DIDS);
-      const answer = await ask("Email addresses for tests, with commas between them (hidden): ", { hide: true });
-      hidden.push(answer, ...answer.split(",").map(plain));
-      emails = readEmails(answer);
-    }
 
     log(`
 Ready to upload to talk-soon:
   Commit:              ${commit}
   Build fingerprint:   ${build}
-${again ? `  Keys and lists:      they stay as they are
+  Keys:                ${again ? `they stay as they are
 
-${pauseNote(names)}
-${opening}
-Admin closes, because a deploy removes ADMIN_OPEN_ON.` : `  Who can sign in:     ${did}
-  Email addresses:     ${emails.length}`}
+${pauseNote(names)}` : "new ones are made\n"}
+Anyone can sign in. Admin is open, only to the account in ADMIN_DIDS.
 `);
     if ((await ask("Does this all match? Type yes to upload, or no to stop: ")).toLowerCase() !== "yes") throw stop("You chose to stop.");
     await checkAgain({ root, run, settings, files }, { commit, build });
@@ -219,8 +175,8 @@ Admin closes, because a deploy removes ADMIN_OPEN_ON.` : `  Who can sign in:    
     let args = UPLOAD;
     let input;
     if (!again) {
-      const secrets = { ...await newKeys(), INVITED_DIDS: did, ALLOWED_EMAILS: emails.join(",") };
-      hidden.push(secrets.LEDGER_KEY, secrets.DM_SESSION_KEY, secrets.DM_CLIENT_KEY, JSON.parse(secrets.DM_CLIENT_KEY).d, secrets.ALLOWED_EMAILS);
+      const secrets = await newKeys();
+      hidden.push(secrets.LEDGER_KEY, secrets.DM_SESSION_KEY, secrets.DM_CLIENT_KEY, JSON.parse(secrets.DM_CLIENT_KEY).d);
       // JSON, because Wrangler changes some characters in the other format.
       args = [...UPLOAD, "--secrets-file", "/dev/stdin"];
       input = JSON.stringify(secrets);

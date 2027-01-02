@@ -257,6 +257,24 @@ test("500 letters can wait for a reminder, and the next is refused", async () =>
   assert.equal(s.reminders.room(robin), 0);
 });
 
+test("the list has each letter's own deliveries, in order", async () => {
+  const s = setup();
+  await s.reminders.setDm(robin, true);
+  await s.reminders.setDm(sam, true);
+  await s.add(robin, 0, 3);
+  await s.add(sam, 0, 1);
+  s.db.run("DELETE FROM deliveries");
+  for (const [did, n, channel, status, reason] of [
+    [robin, 1, "email", "failed", "Gone"], [robin, 0, "email", "sent", null], [sam, 0, "dm", "failed", "Hers"], [robin, 1, "dm", "sent", null],
+  ]) s.db.run("INSERT INTO deliveries (did, letter, channel, status, next_try, reason) VALUES (?, ?, ?, ?, 0, ?)", did, key(n), channel, status, reason);
+  const list = s.reminders.list(robin);
+  assert.deepEqual(list.map((r) => [r.letter, r.deliveries]).sort(([a], [b]) => a.localeCompare(b)), [
+    [key(0), [{ channel: "email", status: "sent", reason: null }]],
+    [key(1), [{ channel: "dm", status: "sent", reason: null }, { channel: "email", status: "failed", reason: "Gone" }]],
+    [key(2), []],
+  ]);
+});
+
 test("the last place can't be taken twice while the ledger is saving a date", async () => {
   const s = setup();
   await s.reminders.setDm(robin, true);
