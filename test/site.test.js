@@ -1816,6 +1816,28 @@ test("all email together stays within EMAILS_PER_DAY, and DMs carry on", async (
   assert.equal(s.emails.length, 2);
 });
 
+test("the plain address of a public page goes to it, and nothing typed is copied", async (t) => {
+  const s = await setup(t);
+  const headers = (answer) => Object.fromEntries([...answer.headers].filter(([name]) => !["content-type", "location"].includes(name)));
+  const home = headers(await s.ask("/"));
+  for (const page of ["privacy", "about", "letters", "settings", "write", "sign-in"])
+    for (const method of ["GET", "HEAD"]) for (const path of [`/${page}`, `/${page}/`, `/${page}?next=https://example.com`, `/${page}/?a=b&c`]) {
+      const answer = await s.ask(path, { method });
+      assert.deepEqual([answer.status, answer.headers.get("location"), await answer.text()], [302, `/#/${page}`, ""], `${method} ${path}`);
+      assert.deepEqual(headers(answer), home, "as safe as any other page");
+    }
+  for (const path of ["//example.com", "/privacy//example.com", "//privacy", "/privacy//", "/%70rivacy", "/privacy%2f", "/Privacy", "/privacy/more", "/write/5y",
+    "/agents", "/confirm", "/letter", "/letter/3kabcdefghij2", "/reminders", "/past", "/add", "/nothing", "/constructor", "/privacy.html"])
+    for (const method of ["GET", "HEAD"]) {
+      const answer = await s.ask(path, { method });
+      assert.deepEqual([answer.status, answer.headers.get("location")], [404, null], `${method} ${path}`);
+    }
+  for (const method of ["POST", "PUT", "DELETE", "OPTIONS"]) {
+    const answer = await s.ask("/privacy", { method, headers: { origin: "https://talksoon.at" } });
+    assert.deepEqual([answer.status, answer.headers.get("location")], [404, null], method);
+  }
+});
+
 test("every answer over https tells the browser to stay on https, for a day", async (t) => {
   const s = await setup(t);
   const is = (answer, status) => {

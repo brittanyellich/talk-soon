@@ -37,6 +37,12 @@ export const FILES = new Map([
   ]),
 ]);
 
+// Each page is part of "/", such as "/#/privacy". These are for people who type
+// the plain address. Nothing from the address they typed is ever copied, and
+// pages that need something more in the link, such as a letter, aren't here.
+const PLAIN = new Map(["privacy", "about", "letters", "settings", "write", "sign-in"]
+  .flatMap((page) => [`/${page}`, `/${page}/`].map((path) => [path, `/#/${page}`])));
+
 // Nothing the app sends us is near this. Letters go to the person's own account.
 const MAX_BODY = 16 * 1024;
 const MAX_LETTER_BODY = 1_000_000; // For what can have a whole letter in it.
@@ -293,6 +299,15 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     if (signIn.origin && request.headers.get("host") !== new URL(signIn.origin).host)
       throw Object.assign(new Error("Wrong address"), { status: 403 });
     const nowhere = () => reply(404, { error: "NotFound", message: "Not found." });
+    const safe = {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${signIn.connect ?? hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'`,
+    };
+    // Only these exact addresses. `allows` refuses any other with a slash at the end.
+    if (["GET", "HEAD"].includes(request.method) && PLAIN.has(path))
+      return new Response(null, { status: 302, headers: { ...safe, location: PLAIN.get(path) } });
     if (!(await allows(request))) return nowhere();
     if (path === UNSUBSCRIBE) return answerUnsubscribe(request, { unsubscribe: reminders.unsubscribe, log });
     // Everything but our own files waits until the ledger and the database agree.
@@ -349,12 +364,6 @@ export function createApp({ reminders, signIn, admins, clock, read, testRoutes =
     const [type, content] = written
       ? await written()
       : [TYPES[/\.\w+$/.exec(file)[0]], await (file === "public/index.html" ? page() : read(file))];
-    return new Response(content, { headers: {
-      "content-type": type,
-      "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
-      "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${signIn.connect ?? hostUrl}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'`,
-    } });
+    return new Response(content, { headers: { ...safe, "content-type": type } });
   });
 }

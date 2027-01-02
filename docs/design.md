@@ -26,6 +26,8 @@ To prove who is calling, the browser sends the reminder server a short-lived ser
 
 The older addresses `#/past`, `#/reminders` and `#/agents` still work.
 
+The plain addresses `/privacy`, `/about`, `/letters`, `/settings`, `/write` and `/sign-in` go to those pages, for anyone who types one. Pages that carry something in the link don't have one.
+
 ## Look
 
 Colors are CSS variables in `public/style.css`, each with a light and a dark value. `public/start.js` runs before the page is drawn and applies someone's own choice of light or dark, kept only in their browser. Shared pieces are `.mail` (the airmail banner), `.art` (a picture from `post.webp`), `.mark` (the postmark), `.label` and `.link`.
