@@ -1159,11 +1159,13 @@ test("an answer from before someone deleted their account brings nothing back", 
 });
 
 test("the ledger never has anyone's account ID, wherever a restore stops", async (t) => {
-  for (const at of ["lookAll", "lookSends", "confirm", "restoreAllApplied", "restoreFinish"]) {
+  // Which answer is lost. The last two are only asked once.
+  for (const [at, nth] of Object.entries({ lookAll: 2, lookSends: 2, confirm: 2, restoreAllApplied: 1, restoreFinish: 1 })) {
     const s = await ready(t);
     const time = await busy(s);
     let n = 0;
-    s.lose = (name, when) => name === at && when === "after" && ++n === 2;
+    let stopped = false;
+    s.lose = (name, when) => name === at && when === "after" && ++n === nth && (stopped = true);
     s.ledger.beginRestore({ id: "stops-partway", to: time });
     s.stop();
     for (let i = 0; i < 12 && s.ledger.state().restoring; i++) {
@@ -1174,6 +1176,7 @@ test("the ledger never has anyone's account ID, wherever a restore stops", async
       const all = s.ledgerDb.all("SELECT name FROM sqlite_schema WHERE type = 'table'").map(({ name }) => JSON.stringify(s.ledgerDb.all(`SELECT * FROM ${name}`))).join();
       assert.doesNotMatch(all, /did:|3n[a-z2-7]{11}/, at);
     }
+    assert.ok(stopped, at);
     await s.start();
     assert.deepEqual(s.db().all("SELECT name FROM times"), [], at); // Nor is it left here.
   }
