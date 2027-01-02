@@ -1320,8 +1320,11 @@ export function createReminders({
     // How many more letters this person can have a reminder waiting for.
     room,
 
-    list: (did) =>
-      q("SELECT letter, opens_on, time_zone, done, test FROM reminders WHERE did = ?")
+    list: (did) => {
+      const deliveries = new Map();
+      for (const { letter, ...delivery } of q("SELECT letter, channel, status, reason FROM deliveries WHERE did = ? ORDER BY channel").all(did))
+        deliveries.set(letter, [...(deliveries.get(letter) ?? []), delivery]);
+      return q("SELECT letter, opens_on, time_zone, done, test FROM reminders WHERE did = ?")
         .all(did)
         .map((r) => ({
           letter: r.letter,
@@ -1329,9 +1332,9 @@ export function createReminders({
           timeZone: r.time_zone || null,
           done: !!r.done,
           test: !!r.test,
-          deliveries: q(`SELECT channel, status, reason FROM deliveries
-            WHERE did = ? AND letter = ? ORDER BY channel`).all(did, r.letter),
-        })),
+          deliveries: deliveries.get(r.letter) ?? [],
+        }));
+    },
 
     //
     // For `seen`, here and in `turn`, see checkSeen.
